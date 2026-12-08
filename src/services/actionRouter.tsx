@@ -2,12 +2,13 @@ import { useEffect, useState } from 'react';
 import { ArrowUpRight, BookOpen, Code, FileText, NotebookPen } from 'lucide-react';
 import { externalAction } from '../../shared/actions.ts';
 import type { Resource } from '../../shared/actions.ts';
-import type { Course } from '../../shared/workspace.ts';
+import type { Course, Workspace } from '../../shared/workspace.ts';
 import type { RootGrant } from '../../shared/files.ts';
-import type { PluginLibrary } from '../../shared/plugins.ts';
+import type { PluginIntent, PluginLibrary } from '../../shared/plugins.ts';
 
 export type LocalResource = Extract<Resource, { kind: 'markdown' | 'pdf' }>;
 export type ActionContext = {
+  workspace?: Workspace;
   course: Course;
   courses: Course[];
   roots: RootGrant[];
@@ -16,6 +17,8 @@ export type ActionContext = {
   disabled: boolean;
   saveCourse: (course: Course) => Promise<boolean>;
   selectCourse: (id: string) => void;
+  onPluginIntent?: (intent: PluginIntent) => void;
+  onToast?: (text: string) => void;
   openFile: (file: LocalResource) => void;
 };
 
@@ -44,7 +47,8 @@ export function ResourceAction({ item, context }: { item: Resource; context: Pic
     <div className="resource-row">
       <a className="resource-open" href={action.href} target={action.newTab ? '_blank' : undefined}
         rel={action.newTab ? 'noopener noreferrer' : undefined}>{text}</a>
-      <button type="button" className="resource-copy" aria-label={'复制 ' + item.title + ' 的地址'} onClick={async () => {
+      <button type="button" className="resource-copy" data-copied={copyState === 'copied' ? 'true' : undefined}
+        aria-label={'复制 ' + item.title + ' 的地址'} onClick={async () => {
         try {
           await navigator.clipboard.writeText(action.copy);
           setCopyState('copied');

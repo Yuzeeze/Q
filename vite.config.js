@@ -24,9 +24,7 @@ const demoAssets = {
 export default defineConfig(({ mode }) => ({
   base: mode === 'pages' ? './' : '/',
   plugins: mode === 'pages' ? [demoAssets] : [],
-  resolve: { alias: { obsidian: fromRoot('src/features/home-pages/obsidian.mjs') } },
   build: {
     outDir: mode === 'pages' ? 'dist-pages' : 'dist',
-    rollupOptions: { input: { workspace: fromRoot('index.html'), homePages: fromRoot('home-pages.html') } },
   },
 }));

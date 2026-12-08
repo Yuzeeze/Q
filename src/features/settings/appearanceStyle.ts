@@ -97,7 +97,42 @@ export function appearanceVariables(appearance: Appearance) {
     '--glass-muted': readableTone(muted, glassBackgrounds, fallback),
     '--glass-accent': readableTone(highlight, glassBackgrounds, fallback),
     '--glass-danger': readableTone(danger, glassBackgrounds, fallback),
-    '--font-ui': fonts[fontFamily].stack, '--font-size': fontSize + 'px',
+    '--font-ui': fonts[fontFamily].stack,
+    '--font-num': fontFamily === 'serif' ? '"MLW Serif Digits", ' + fonts[fontFamily].stack : fonts[fontFamily].stack,
+    '--font-size': fontSize + 'px',
     '--scheme': dark ? 'dark' : 'light',
+    '--card-sheen': dark ? 'rgb(255 255 255 / .055)' : 'rgb(255 255 255 / .34)',
+    '--card-sheen-tint': dark ? 'color-mix(in srgb, var(--accent) 9%, transparent)' : 'color-mix(in srgb, var(--accent) 4.5%, transparent)',
+    '--card-rim-light': dark ? 'color-mix(in srgb, var(--accent) 44%, rgb(255 255 255 / .24))' : 'color-mix(in srgb, var(--accent) 26%, rgb(255 255 255 / .55))',
+    '--sky-base': dark ? mix('#1c1f27', background, 0.58) : mix('#ffffff', background, 0.22),
+    '--sky-mix-a': dark ? '24%' : '34%',
+    '--sky-mix-b': dark ? '19%' : '30%',
+    '--sky-mix-c': dark ? '15%' : '24%',
+    '--sky-pill-bg': dark ? 'rgb(255 255 255 / .08)' : 'rgb(255 255 255 / .50)',
+    '--sky-pill-bg-hover': dark ? 'rgb(255 255 255 / .15)' : 'rgb(255 255 255 / .74)',
+    '--sky-pill-border': dark ? 'rgb(255 255 255 / .15)' : 'rgb(255 255 255 / .78)',
+    '--sky-pill-highlight': dark ? 'rgb(255 255 255 / .16)' : 'rgb(255 255 255 / .82)',
+    '--sky-pill-shadow': dark
+      ? '0 1px 4px rgb(0 0 0 / .24)'
+      : '0 1px 3px rgb(16 32 24 / .06), 0 0 0 .5px color-mix(in srgb, var(--accent) 11%, transparent)',
+    '--sky-divider': dark ? 'rgb(255 255 255 / .08)' : 'color-mix(in srgb, var(--accent) 10%, rgb(255 255 255 / .46))',
+    '--sky-rain-core': dark ? 'rgb(186 222 255 / .38)' : 'rgb(70 128 172 / .44)',
+    '--sky-rain-tip': dark ? 'rgb(228 243 255 / .76)' : 'rgb(48 108 154 / .74)',
+    '--sky-rain-edge': dark ? 'drop-shadow(0 0 2.5px rgb(150 202 255 / .32))' : 'drop-shadow(0.9px 0 0 rgb(255 255 255 / .82))',
+    '--sky-snow-core': dark ? 'rgb(255 255 255 / .96)' : '#ffffff',
+    '--sky-snow-mid': dark ? 'rgb(206 232 255 / .68)' : 'rgb(154 200 234 / .88)',
+    '--sky-snow-shadow': dark
+      ? '0 0 6px rgb(196 228 255 / .56)'
+      : '0 0 0 .85px rgb(86 138 180 / .44), 0 1.5px 4px rgb(68 118 162 / .34)',
+    '--sky-mist-a': dark ? 'rgb(176 208 242 / .22)' : 'rgb(106 152 182 / .24)',
+    '--sky-mist-b': dark ? 'rgb(152 198 220 / .14)' : 'rgb(255 255 255 / .62)',
+    '--sky-mist-fog-a': dark ? 'rgb(190 218 246 / .32)' : 'rgb(96 142 172 / .32)',
+    '--sky-wind-core': dark ? 'rgb(196 232 252 / .64)' : 'rgb(56 122 154 / .56)',
+    '--sky-wind-edge': dark ? 'drop-shadow(0 0 5px rgb(162 216 246 / .28))' : 'drop-shadow(0 -1px 0 rgb(255 255 255 / .85))',
+    '--sky-star-core': dark ? 'rgb(244 248 255 / .96)' : 'rgb(76 104 182 / .82)',
+    '--sky-star-glow': dark
+      ? '0 0 7px rgb(198 220 255 / .72)'
+      : '0 0 0 1px rgb(255 255 255 / .65), 0 0 7px rgb(104 134 212 / .48)',
+    '--sky-flash': dark ? 'rgb(226 240 255 / .38)' : 'rgb(112 138 214 / .32)',
   };
 }

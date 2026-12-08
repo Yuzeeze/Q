@@ -2,7 +2,7 @@ import { useState } from 'react';
 import type { ReactNode } from 'react';
 import type { Resource } from '../../shared/actions.ts';
 import type { Widget, WidgetLayout, WidgetType } from '../../shared/workspace.ts';
-import { defaultSlot } from '../../shared/plugins.ts';
+import { defaultSlot, pluginMissingBuiltins, pluginSupportsSlot } from '../../shared/plugins.ts';
 import type { PluginLibrary } from '../../shared/plugins.ts';
 import { ResourceEditor, resourceKinds } from '../features/resources/ResourceEditor.tsx';
 import { FileLibrary, rootOptions } from '../features/resources/FileLibrary.tsx';
@@ -101,7 +101,9 @@ export function widgetChoices(library: PluginLibrary) {
   const builtins = (Object.entries(widgetRegistry) as [RegisteredWidget, Definition][])
     .filter(([id]) => !library.disabledBuiltins.includes(id))
     .map(([id, definition]) => ({ ...definition, id }));
-  const extensions = library.packages.filter(({ enabled }) => enabled).map(({ manifest }) => ({
+  const extensions = library.packages
+    .filter(({ enabled, manifest }) => enabled && pluginSupportsSlot(manifest, 'course') && pluginMissingBuiltins(manifest, library.disabledBuiltins).length === 0)
+    .map(({ manifest }) => ({
     id: 'plugin:' + manifest.id,
     label: manifest.name,
     description: manifest.description,

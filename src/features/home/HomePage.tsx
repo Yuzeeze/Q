@@ -1,24 +1,188 @@
-import { useEffect, useState } from 'react';
-import { ArrowRight, BookOpen, CalendarDays, LayoutGrid, ListTodo, PencilLine, Settings2, Sunrise } from 'lucide-react';
-import { finishFocus, getHomeLayout, localDay, pluginHomeId } from '../../../shared/home.ts';
-import type { Home, HomeCardId, HomeLayout } from '../../../shared/home.ts';
-import type { InstalledPlugin, PluginLibrary } from '../../../shared/plugins.ts';
-import type { Course } from '../../../shared/workspace.ts';
+import { useEffect, useRef, useState } from 'react';
+import type { CSSProperties } from 'react';
+import {
+  ArrowRight, BookOpen, CalendarDays, CheckCircle2, Cloud, CloudDrizzle, CloudFog,
+  CloudLightning, CloudMoon, CloudRain, CloudSnow, CloudSun, LayoutGrid, ListTodo,
+  MoonStar, PencilLine, RefreshCw, Settings2, Sun, Sunrise, Sunset, Wind,
+} from 'lucide-react';
+import { defaultWelcomeWeather, finishFocus, getHomeLayout, localDay, pluginHomeId, weatherConditions } from '../../../shared/home.ts';
+import type { Home, HomeCardId, HomeLayout, WeatherCondition, WelcomeWeather } from '../../../shared/home.ts';
+import { builtinPlugins, pluginMissingBuiltins, pluginSupportsSlot } from '../../../shared/plugins.ts';
+import type { InstalledPlugin, PluginBannerChip, PluginIntent, PluginLibrary } from '../../../shared/plugins.ts';
+import type { Course, Workspace } from '../../../shared/workspace.ts';
 import { Dialog } from '../../components/Dialog.tsx';
-import { message } from '../../services/api.ts';
+import { useSlidingPill } from '../../components/useSlidingPill.ts';
+import { isPagesDemo, message } from '../../services/api.ts';
+import { onCardSpotlightMove } from '../../services/useCardSpotlight.ts';
 import { FocusCard } from './FocusCard.tsx';
 import { HabitCard } from './HabitCard.tsx';
 import { HomePluginCard } from '../plugins/HomePluginCard.tsx';
+import { buildPluginContext } from '../plugins/contextBuilder.ts';
+import { workspaceKernel } from '../plugins/kernel.ts';
+import { resolvePluginIcon } from '../plugins/pluginIcons.tsx';
+import { cancelPluginJobs, isPluginCancelled, runPlugin } from '../plugins/runPlugin.ts';
 import { HomeLayoutGrid } from './HomeLayoutEditor.tsx';
 import type { HomeCardDefinition, HomeLayoutDraft } from './HomeLayoutEditor.tsx';
 import type { HomeWidgetContext } from './HomeWidgetFrame.tsx';
 import { extraHomeCards } from './homeWidgetRegistry.tsx';
+import { applyWeatherToSky, formatMinuteClock, getWelcomeSky, localMinuteOfDay, resolveSkyBoundaries } from './welcomeSky.ts';
+import type { SkyPhase, SkyTimeOptions, SolarSchedule } from './welcomeSky.ts';
+import { fetchLiveWeather, formatTemperature, useWelcomeWeather, weatherConditionMeta } from './welcomeWeather.ts';
 import './home.css';
+
+const skyIcons: Record<SkyPhase, typeof Sunrise> = {
+  dawn: Sunrise,
+  morning: Sun,
+  afternoon: Sun,
+  dusk: Sunset,
+  evening: CloudMoon,
+  night: MoonStar,
+};
+
+const weatherIcons: Record<WeatherCondition, typeof Sun> = {
+  clear: Sun,
+  partly: CloudSun,
+  cloudy: Cloud,
+  fog: CloudFog,
+  rain: CloudDrizzle,
+  heavyRain: CloudRain,
+  storm: CloudLightning,
+  snow: CloudSnow,
+  wind: Wind,
+};
+
+const rainDrops = [
+  { left: 5, delay: -0.4, duration: 2.1, height: 34, width: 1.15, opacity: 0.56 },
+  { left: 11, delay: -1.5, duration: 1.65, height: 46, width: 1.5, opacity: 0.78 },
+  { left: 17, delay: -0.9, duration: 2.25, height: 28, width: 1.1, opacity: 0.48 },
+  { left: 23, delay: -1.8, duration: 1.75, height: 42, width: 1.45, opacity: 0.72 },
+  { left: 29, delay: -0.2, duration: 2.05, height: 32, width: 1.15, opacity: 0.54 },
+  { left: 36, delay: -1.2, duration: 1.6, height: 48, width: 1.5, opacity: 0.8 },
+  { left: 42, delay: -2.0, duration: 2.2, height: 30, width: 1.1, opacity: 0.5 },
+  { left: 49, delay: -0.6, duration: 1.7, height: 44, width: 1.45, opacity: 0.74 },
+  { left: 55, delay: -1.6, duration: 2.15, height: 34, width: 1.15, opacity: 0.56 },
+  { left: 62, delay: -0.3, duration: 1.55, height: 50, width: 1.55, opacity: 0.82 },
+  { left: 68, delay: -1.3, duration: 2.1, height: 30, width: 1.1, opacity: 0.52 },
+  { left: 74, delay: -0.8, duration: 1.7, height: 44, width: 1.45, opacity: 0.76 },
+  { left: 80, delay: -1.9, duration: 2.2, height: 32, width: 1.15, opacity: 0.54 },
+  { left: 86, delay: -0.5, duration: 1.6, height: 46, width: 1.5, opacity: 0.78 },
+  { left: 91, delay: -1.4, duration: 2.0, height: 36, width: 1.2, opacity: 0.6 },
+  { left: 96, delay: -1.0, duration: 1.8, height: 40, width: 1.35, opacity: 0.68 },
+  // Extra layer shown for heavyRain and storm
+  { left: 8, delay: -0.7, duration: 1.25, height: 52, width: 1.6, opacity: 0.82 },
+  { left: 20, delay: -1.1, duration: 1.15, height: 54, width: 1.55, opacity: 0.8 },
+  { left: 33, delay: -0.35, duration: 1.3, height: 48, width: 1.5, opacity: 0.76 },
+  { left: 45, delay: -0.95, duration: 1.1, height: 56, width: 1.65, opacity: 0.86 },
+  { left: 58, delay: -0.15, duration: 1.25, height: 50, width: 1.55, opacity: 0.8 },
+  { left: 71, delay: -0.8, duration: 1.15, height: 54, width: 1.6, opacity: 0.84 },
+  { left: 83, delay: -0.5, duration: 1.2, height: 52, width: 1.55, opacity: 0.8 },
+  { left: 94, delay: -1.05, duration: 1.3, height: 46, width: 1.45, opacity: 0.74 },
+] as const;
+
+const snowFlakes = [
+  { left: 6, delay: -1.2, duration: 8.6, size: 5.2, drift: 16, opacity: 0.84 },
+  { left: 13, delay: -4.8, duration: 9.8, size: 3.8, drift: -12, opacity: 0.68 },
+  { left: 20, delay: -2.5, duration: 7.9, size: 6.0, drift: 18, opacity: 0.9 },
+  { left: 27, delay: -6.1, duration: 10.4, size: 4.0, drift: -14, opacity: 0.7 },
+  { left: 34, delay: -0.9, duration: 8.2, size: 5.4, drift: 14, opacity: 0.84 },
+  { left: 41, delay: -3.7, duration: 9.4, size: 3.6, drift: -10, opacity: 0.64 },
+  { left: 48, delay: -5.4, duration: 7.6, size: 6.4, drift: 20, opacity: 0.92 },
+  { left: 55, delay: -1.8, duration: 10.2, size: 4.4, drift: -16, opacity: 0.76 },
+  { left: 62, delay: -4.2, duration: 8.8, size: 5.5, drift: 14, opacity: 0.86 },
+  { left: 69, delay: -2.9, duration: 9.1, size: 4.2, drift: -12, opacity: 0.72 },
+  { left: 76, delay: -6.6, duration: 8.4, size: 5.8, drift: -15, opacity: 0.88 },
+  { left: 82, delay: -0.5, duration: 9.6, size: 4.0, drift: 12, opacity: 0.7 },
+  { left: 88, delay: -3.3, duration: 7.8, size: 6.2, drift: -18, opacity: 0.9 },
+  { left: 94, delay: -7.1, duration: 10.6, size: 3.8, drift: 10, opacity: 0.68 },
+  { left: 38, delay: -7.8, duration: 8.9, size: 4.8, drift: 14, opacity: 0.78 },
+  { left: 66, delay: -1.4, duration: 9.3, size: 4.6, drift: -14, opacity: 0.76 },
+] as const;
+
+const starPoints = [
+  { left: 46, top: 20, delay: -1.1, duration: 4.1, size: 3.2, glint: false },
+  { left: 54, top: 34, delay: -0.6, duration: 3.8, size: 4.0, glint: true },
+  { left: 61, top: 18, delay: -2.1, duration: 4.6, size: 2.8, glint: false },
+  { left: 67, top: 44, delay: -3.2, duration: 4.3, size: 3.0, glint: false },
+  { left: 72, top: 24, delay: -1.4, duration: 3.4, size: 4.4, glint: true },
+  { left: 78, top: 38, delay: -3.0, duration: 5.0, size: 3.0, glint: false },
+  { left: 83, top: 17, delay: -0.9, duration: 4.1, size: 3.6, glint: false },
+  { left: 88, top: 32, delay: -2.5, duration: 4.4, size: 4.2, glint: true },
+  { left: 93, top: 22, delay: -1.7, duration: 3.9, size: 2.8, glint: false },
+  { left: 95, top: 48, delay: -0.3, duration: 4.8, size: 3.2, glint: false },
+] as const;
+
+function WeatherSkyEffects({ condition, phase }: { condition: WeatherCondition; phase: SkyPhase }) {
+  const { atmosphere } = weatherConditionMeta[condition];
+  if (atmosphere === 'rain' || atmosphere === 'storm') {
+    const heavy = condition !== 'rain';
+    const drops = heavy ? rainDrops : rainDrops.slice(0, 16);
+    return <div className="welcome-weather-layer welcome-weather-rain" data-intensity={heavy ? 'heavy' : 'light'}>
+      {atmosphere === 'storm' && <span className="welcome-weather-flash" />}
+      {drops.map((drop, index) => <i key={index} style={{
+        left: `${drop.left}%`,
+        width: `${drop.width}px`,
+        height: `${drop.height}px`,
+        opacity: drop.opacity,
+        animationDelay: `${drop.delay}s`,
+        animationDuration: `${heavy ? (drop.duration * 0.78).toFixed(2) : drop.duration}s`,
+      }} />)}
+    </div>;
+  }
+  if (atmosphere === 'snow') {
+    return <div className="welcome-weather-layer welcome-weather-snow">
+      {snowFlakes.map((flake, index) => <i key={index} style={{
+        left: `${flake.left}%`,
+        width: `${flake.size}px`,
+        height: `${flake.size}px`,
+        opacity: flake.opacity,
+        animationDelay: `${flake.delay}s`,
+        animationDuration: `${flake.duration}s`,
+        '--snow-drift': `${flake.drift}px`,
+      } as CSSProperties} />)}
+    </div>;
+  }
+  if (atmosphere === 'cloudy' || atmosphere === 'fog') {
+    return <div className="welcome-weather-layer welcome-weather-mist" data-density={atmosphere}>
+      <span className="welcome-mist-band welcome-mist-a" />
+      <span className="welcome-mist-band welcome-mist-b" />
+      <span className="welcome-mist-band welcome-mist-c" />
+    </div>;
+  }
+  if (atmosphere === 'wind') {
+    return <div className="welcome-weather-layer welcome-weather-wind">
+      <i className="welcome-wind-a" />
+      <i className="welcome-wind-b" />
+      <i className="welcome-wind-c" />
+      <i className="welcome-wind-d" />
+    </div>;
+  }
+  if (condition === 'clear' && (phase === 'evening' || phase === 'night')) {
+    return <div className="welcome-weather-layer welcome-weather-stars">
+      {starPoints.map((star, index) => <i key={index} data-glint={star.glint ? 'true' : undefined} style={{
+        left: `${star.left}%`,
+        top: `${star.top}%`,
+        width: `${star.size}px`,
+        height: `${star.size}px`,
+        animationDelay: `${star.delay}s`,
+        animationDuration: `${star.duration}s`,
+      }} />)}
+    </div>;
+  }
+  return null;
+}
 
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' });
 const timeFormat = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 
-function greeting(now: Date) {
+function greeting(now: Date, solar?: SolarSchedule) {
+  const minute = now.getHours() * 60 + now.getMinutes();
+  if (solar) {
+    const b = resolveSkyBoundaries(solar);
+    if (minute < b.dawnStart || minute >= b.nightStart) return '夜深了';
+    if (minute < 12 * 60) return '早上好';
+    if (minute < b.eveningStart) return '下午好';
+    return '晚上好';
+  }
   const hour = now.getHours();
   if (hour < 5 || hour >= 22) return '夜深了';
   if (hour < 12) return '早上好';
@@ -28,29 +192,77 @@ function greeting(now: Date) {
 
 type SettingsTarget = 'all' | 'welcome' | 'habits';
 
-function HomeForm({ home, target, close, submit }: {
-  home: Home; target: SettingsTarget; close: () => void; submit: (next: Home) => Promise<boolean>;
+function HomeForm({ home, target, weatherPluginEnabled, skyPluginEnabled, close, submit }: {
+  home: Home; target: SettingsTarget; weatherPluginEnabled: boolean; skyPluginEnabled: boolean;
+  close: () => void; submit: (next: Home) => Promise<boolean>;
 }) {
   const [name, setName] = useState(home.name);
-  const [welcome, setWelcome] = useState(home.welcome ?? { clock: true, courseCount: true });
+  const [clock, setClock] = useState(home.welcome?.clock ?? true);
+  const [courseCount, setCourseCount] = useState(home.welcome?.courseCount ?? true);
+  const [weather, setWeather] = useState<WelcomeWeather>(() => ({
+    ...defaultWelcomeWeather,
+    mode: isPagesDemo ? 'manual' : defaultWelcomeWeather.mode,
+    ...home.welcome?.weather,
+  }));
+  const [probe, setProbe] = useState<{ kind: 'idle' | 'loading' | 'ok' | 'error'; text: string }>({ kind: 'idle', text: '' });
+  const probeAbort = useRef<AbortController | null>(null);
+  const cityInputRef = useRef<HTMLInputElement>(null);
+  const modePill = useSlidingPill<HTMLDivElement>("[aria-pressed='true']", `${weather.enabled}:${weather.mode}`);
   const [habits, setHabits] = useState(home.habits);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  useEffect(() => () => { probeAbort.current?.abort(); }, []);
+
+  async function testWeather() {
+    if (!weather.city.trim()) {
+      setProbe({ kind: 'error', text: '请先在左侧输入城市名称或经纬度（例如 南京、上海）。' });
+      cityInputRef.current?.focus();
+      return;
+    }
+    probeAbort.current?.abort();
+    const controller = new AbortController();
+    probeAbort.current = controller;
+    setProbe({ kind: 'loading', text: '正在查询…' });
+    try {
+      const live = await fetchLiveWeather(weather.city, weather.unit, true, controller.signal);
+      if (controller.signal.aborted) return;
+      const unitLabel = live.unit === 'f' ? '°F' : '°C';
+      const sunNote = live.sunrise && live.sunset ? `（日出 ${live.sunrise} · 日落 ${live.sunset}）` : '';
+      setProbe({ kind: 'ok', text: `已获取：${live.city} · ${live.label} ${live.temperature}${unitLabel}${sunNote}` });
+    } catch (failure) {
+      if (controller.signal.aborted) return;
+      setProbe({ kind: 'error', text: message(failure) });
+    }
+  }
+
   const title = target === 'all' ? '首页设置' : target === 'welcome' ? '欢迎横幅设置' : '习惯打卡设置';
   return <Dialog title={title} onClose={() => { if (!busy) close(); }}>
     <form className="form" onSubmit={async (event) => {
       event.preventDefault();
+      if (target !== 'habits' && weatherPluginEnabled && weather.enabled && weather.mode === 'auto' && !weather.city.trim()) {
+        return setError('请填写城市名称或经纬度，或切换为「手动自定义」。');
+      }
       const titles = habits.map(({ title }) => title.trim());
       if (titles.some((title) => !title)) return setError('请填写每项习惯的名称。');
       const ids = new Set(habits.map(({ id }) => id));
       const checkIns = Object.fromEntries(Object.entries(home.checkIns)
         .map(([date, values]) => [date, values.filter((id) => ids.has(id))] as const)
         .filter(([, values]) => values.length > 0));
+      const cleanedWeather: WelcomeWeather = {
+        ...weather,
+        city: weather.city.trim(),
+        temperature: weather.temperature.trim(),
+        note: weather.note.trim(),
+      };
+      const keepWeather = cleanedWeather.enabled || Boolean(home.welcome?.weather);
+      const nextWelcome = keepWeather
+        ? { clock, courseCount, weather: cleanedWeather }
+        : (home.welcome || !clock || !courseCount ? { clock, courseCount } : undefined);
       setBusy(true);
       setError('');
       try {
         if (await submit({
-          ...home, name: name.trim(), welcome: home.welcome || !welcome.clock || !welcome.courseCount ? welcome : undefined,
+          ...home, name: name.trim(), welcome: nextWelcome,
           habits: habits.map((habit, index) => ({ ...habit, title: titles[index] })), checkIns,
         })) {
           close();
@@ -63,10 +275,82 @@ function HomeForm({ home, target, close, submit }: {
     }}>
       {target !== 'habits' && <>
         <label>称呼（选填）<input value={name} maxLength={40} onChange={(event) => setName(event.target.value)} /></label>
-        <label className="check"><input type="checkbox" checked={welcome.clock} onChange={(event) =>
-          setWelcome({ ...welcome, clock: event.target.checked })} />显示时钟</label>
-        <label className="check"><input type="checkbox" checked={welcome.courseCount} onChange={(event) =>
-          setWelcome({ ...welcome, courseCount: event.target.checked })} />显示课程数量</label>
+        <label className="check"><input type="checkbox" checked={clock} onChange={(event) => setClock(event.target.checked)} />显示时钟</label>
+        <label className="check"><input type="checkbox" checked={courseCount} onChange={(event) => setCourseCount(event.target.checked)} />显示课程数量</label>
+        {weatherPluginEnabled && <label className="check"><input type="checkbox" checked={weather.enabled} onChange={(event) => {
+          setWeather({ ...weather, enabled: event.target.checked });
+          setError('');
+        }} />显示天气</label>}
+        {weatherPluginEnabled && <div className="welcome-weather-collapse" data-open={weather.enabled ? 'true' : 'false'}
+          inert={!weather.enabled} aria-hidden={!weather.enabled}>
+          <div>
+            <fieldset className="resource-form welcome-weather-fieldset">
+              <legend>天气设置</legend>
+              <div className="row welcome-weather-mode-row">
+                <div className="segmented" role="group" aria-label="天气来源" ref={modePill.containerRef}
+                  data-pill={modePill.ready ? 'ready' : undefined}>
+                  {modePill.ready && <span className="sliding-pill" aria-hidden="true"
+                    data-animated={modePill.animated || undefined} style={modePill.pillStyle} />}
+                  <button type="button" aria-pressed={weather.mode === 'auto'} onClick={() => {
+                    setWeather({ ...weather, mode: 'auto' });
+                    setProbe({ kind: 'idle', text: '' });
+                    setError('');
+                  }}>自动联网</button>
+                  <button type="button" aria-pressed={weather.mode === 'manual'} onClick={() => {
+                    setWeather({ ...weather, mode: 'manual' });
+                    setProbe({ kind: 'idle', text: '' });
+                    setError('');
+                  }}>手动自定义</button>
+                </div>
+                <label className="inline welcome-weather-unit">单位
+                  <select aria-label="温度单位" value={weather.unit} onChange={(event) => {
+                    setWeather({ ...weather, unit: event.target.value as 'c' | 'f' });
+                    setProbe({ kind: 'idle', text: '' });
+                  }}>
+                    <option value="c">°C</option>
+                    <option value="f">°F</option>
+                  </select>
+                </label>
+              </div>
+              {weather.mode === 'auto' ? <>
+                <div className="welcome-weather-city-row">
+                  <label>城市或经纬度
+                    <input ref={cityInputRef} value={weather.city} maxLength={40} placeholder="例如 南京、上海 或 31.23, 121.47"
+                      onChange={(event) => {
+                        setWeather({ ...weather, city: event.target.value });
+                        setProbe({ kind: 'idle', text: '' });
+                        setError('');
+                      }} />
+                  </label>
+                  <button type="button" disabled={busy || probe.kind === 'loading'}
+                    onClick={() => { void testWeather(); }}>{probe.kind === 'loading' ? '查询中…' : '测试获取'}</button>
+                </div>
+                {probe.text && <p className={probe.kind === 'error' ? 'error welcome-weather-probe' : 'muted welcome-weather-probe'}
+                  role={probe.kind === 'error' ? 'alert' : 'status'}>{probe.text}</p>}
+                <small className="muted">通过本机代理查询 Open-Meteo 实时天气，免 API Key，每 15 分钟自动更新；也可直接点下方保存自动获取。</small>
+              </> : <>
+                <div className="welcome-weather-manual-grid">
+                  <label>天气状态
+                    <select value={weather.condition} onChange={(event) =>
+                      setWeather({ ...weather, condition: event.target.value as WeatherCondition })}>
+                      {weatherConditions.map((code) => <option key={code} value={code}>{weatherConditionMeta[code].label}</option>)}
+                    </select>
+                  </label>
+                  <label>温度（选填）
+                    <input value={weather.temperature} maxLength={12} placeholder="例如 18 或 12~19"
+                      onChange={(event) => setWeather({ ...weather, temperature: event.target.value })} />
+                  </label>
+                </div>
+                <label>城市或短句（选填）
+                  <input value={weather.note} maxLength={30} placeholder="例如 上海 或 窗外微雨"
+                    onChange={(event) => setWeather({ ...weather, note: event.target.value })} />
+                </label>
+              </>}
+              {skyPluginEnabled && <label className="check"><input type="checkbox" checked={weather.linkSky} onChange={(event) =>
+                setWeather({ ...weather, linkSky: event.target.checked })} />柔和联动横幅天光氛围（含微雨 / 微雪 / 雾霭细节）</label>}
+            </fieldset>
+          </div>
+        </div>}
       </>}
       {target !== 'welcome' && <fieldset className="resource-form">
         <legend>打卡习惯</legend>
@@ -87,10 +371,12 @@ function HomeForm({ home, target, close, submit }: {
   </Dialog>;
 }
 
-export function HomePage({ home, courses, current, disabled, select, save, plugins, savePlugin, managePlugins, draft, layoutChanged, setDraft, saveLayout, roots, updateRoots, openFile, saveCourse }: {
-  home: Home; courses: Course[]; current?: Course; disabled: boolean;
+export function HomePage({ workspace, home, courses, current, disabled, select, save, plugins, savePlugin, onPluginIntent, onToast, managePlugins, draft, layoutChanged, setDraft, saveLayout, roots, updateRoots, openFile, saveCourse }: {
+  workspace: Workspace; home: Home; courses: Course[]; current?: Course; disabled: boolean;
   select: (id: string) => void; save: (data: Home) => Promise<boolean>;
-  plugins: PluginLibrary; savePlugin: (plugin: InstalledPlugin) => Promise<boolean>; managePlugins: () => void;
+  plugins: PluginLibrary; savePlugin: (plugin: InstalledPlugin) => Promise<boolean>;
+  onPluginIntent: (intent: PluginIntent) => void; onToast: (text: string) => void;
+  managePlugins: () => void;
   draft?: HomeLayoutDraft;
   layoutChanged: boolean; setDraft: (next?: HomeLayoutDraft) => void;
   saveLayout: (cards: HomeLayout, original: HomeLayout) => Promise<boolean>;
@@ -100,6 +386,26 @@ export function HomePage({ home, courses, current, disabled, select, save, plugi
   const [now, setNow] = useState(() => new Date());
   const [settings, setSettings] = useState<SettingsTarget>();
   const [layoutError, setLayoutError] = useState('');
+  const [bannerChips, setBannerChips] = useState<Record<string, PluginBannerChip | null>>({});
+  const [bannerBusy, setBannerBusy] = useState<Record<string, boolean>>({});
+  const mountedRef = useRef(true);
+  const prevBannerKeysRef = useRef<Map<string, string>>(new Map());
+  const bannerRunSeqRef = useRef<Map<string, number>>(new Map());
+  const bannerQueuesRef = useRef<Map<string, Promise<void>>>(new Map());
+  const latestHomeRef = useRef({ workspace, currentId: current?.id, weatherSummary: undefined as string | undefined, skyOptions: undefined as SkyTimeOptions | undefined, disabled, savePlugin, onToast, onPluginIntent });
+  latestHomeRef.current = { workspace, currentId: current?.id, weatherSummary: undefined as string | undefined, skyOptions: undefined as SkyTimeOptions | undefined, disabled, savePlugin, onToast, onPluginIntent };
+  const welcomePluginEnabled = !plugins.disabledBuiltins.includes('welcome');
+  const skyPluginEnabled = !plugins.disabledBuiltins.includes('sky');
+  const weatherPluginEnabled = !plugins.disabledBuiltins.includes('weather');
+  useEffect(() => {
+    mountedRef.current = true;
+    const keys = prevBannerKeysRef.current;
+    return () => {
+      mountedRef.current = false;
+      for (const id of keys.keys()) cancelPluginJobs(`banner:${id}`);
+      keys.clear();
+    };
+  }, []);
   useEffect(() => {
     const update = () => setNow(new Date());
     const interval = window.setInterval(update, 1000);
@@ -112,7 +418,10 @@ export function HomePage({ home, courses, current, disabled, select, save, plugi
   useEffect(() => {
     if (disabled) return;
     const complete = finishFocus(home, now.getTime());
-    if (complete !== home) void save(complete);
+    if (complete !== home) {
+      workspaceKernel.emit('focus:completed', undefined, 'core:focus', '完成 1 次专注');
+      void save(complete);
+    }
   }, [home, disabled, now, save]);
 
   const upcoming = courses.flatMap((course) => course.tasks.filter((task) => task.status !== 'done').map((task) => ({ course, task })))
@@ -126,33 +435,309 @@ export function HomePage({ home, courses, current, disabled, select, save, plugi
     roots, updateRoots, openFile, saveCourse, courses, disabled, now, selectCourse: select, configs: home.widgets ?? {},
     save: (id, config) => save({ ...home, widgets: { ...home.widgets, [id]: config } }),
   };
+  const todayKey = localDay(now);
+  const weatherConfig = weatherPluginEnabled ? home.welcome?.weather : undefined;
+  const liveWeather = useWelcomeWeather(weatherConfig);
+  const activeCondition: WeatherCondition | undefined = weatherConfig?.enabled
+    ? (weatherConfig.mode === 'manual' ? weatherConfig.condition : liveWeather.data?.condition)
+    : undefined;
+  const linkedCondition = skyPluginEnabled && weatherConfig?.enabled && weatherConfig.linkSky ? activeCondition : undefined;
+  const liveSolar: SolarSchedule | undefined = liveWeather.data?.sunriseMinute !== undefined && liveWeather.data?.sunsetMinute !== undefined
+    ? { sunriseMinute: liveWeather.data.sunriseMinute, sunsetMinute: liveWeather.data.sunsetMinute }
+    : undefined;
+  const skyOptions: SkyTimeOptions | undefined = liveWeather.data && (liveSolar || liveWeather.data.utcOffsetSeconds !== undefined)
+    ? { solar: liveSolar, utcOffsetSeconds: liveWeather.data.utcOffsetSeconds }
+    : undefined;
+  const deviceOffsetSeconds = -now.getTimezoneOffset() * 60;
+  const sameTimezone = liveWeather.data?.utcOffsetSeconds === undefined
+    || Math.abs(liveWeather.data.utcOffsetSeconds - deviceOffsetSeconds) < 60;
+  const liveSky = getWelcomeSky(now, skyOptions);
+  const sky = skyPluginEnabled ? applyWeatherToSky(liveSky, linkedCondition) : liveSky;
+  const skyTooltip = (() => {
+    const live = liveWeather.data;
+    const sunNote = live?.sunrise && live?.sunset ? `（今日日出 ${live.sunrise} · 日落 ${live.sunset}）` : '';
+    if (live && !sameTimezone) {
+      return `${live.city}当地 ${formatMinuteClock(localMinuteOfDay(now, live.utcOffsetSeconds))} · ${sky.label} · ${sky.poem}${sunNote}`;
+    }
+    if (live && sunNote) return `${live.city}当地 · ${sky.label} · ${sky.poem}${sunNote}`;
+    return `当地时间 · ${sky.label} · ${sky.poem}`;
+  })();
+  const SkyIcon = skyIcons[sky.phase];
+  const dayPercent = Math.round(sky.dayProgress * 100);
+  const formattedTime = timeFormat.format(now);
+  const [clockHour = formattedTime, clockMinute = ''] = formattedTime.split(':');
+  const welcomeSkyStyle = skyPluginEnabled ? ({
+    '--sky-a': sky.colorA,
+    '--sky-b': sky.colorB,
+    '--sky-c': sky.colorC,
+    '--day-progress': `${(sky.dayProgress * 100).toFixed(2)}%`,
+  } as CSSProperties) : ({ '--day-progress': `${(sky.dayProgress * 100).toFixed(2)}%` } as CSSProperties);
+
+  const weatherSummary = weatherConfig?.enabled
+    ? (weatherConfig.mode === 'manual'
+      ? [weatherConfig.note, weatherConditionMeta[weatherConfig.condition].label, formatTemperature(weatherConfig.temperature, weatherConfig.unit)].filter(Boolean).join(' ')
+      : liveWeather.data ? `${liveWeather.data.city} ${liveWeather.data.label} ${liveWeather.data.temperature}°${liveWeather.data.unit === 'f' ? 'F' : 'C'}` : undefined)
+    : undefined;
+
+  latestHomeRef.current.weatherSummary = weatherSummary;
+  latestHomeRef.current.skyOptions = skyOptions;
+
+  const bannerPlugins = welcomePluginEnabled
+    ? plugins.packages.filter((pkg) => pkg.enabled
+      && pluginSupportsSlot(pkg.manifest, 'banner')
+      && (pkg.showOnBanner ?? true)
+      && pluginMissingBuiltins(pkg.manifest, plugins.disabledBuiltins).length === 0)
+    : [];
+  const bannerEntries = bannerPlugins.map((pkg) => {
+    const ctx = buildPluginContext(workspace, pkg.manifest.permissions, { now, currentCourseId: current?.id, weatherSummary, skyOptions });
+    const key = JSON.stringify({
+      id: pkg.manifest.id,
+      v: pkg.manifest.version,
+      code: pkg.manifest.code,
+      perms: pkg.manifest.permissions ?? [],
+      home: pkg.home,
+      ctx,
+    });
+    return { pkg, ctx, key };
+  });
+  const bannerSignature = bannerEntries.map((entry) => entry.key).join('\n');
+  useEffect(() => {
+    if (isPagesDemo) return;
+    const activeIds = new Set(bannerEntries.map((entry) => entry.pkg.manifest.id));
+    const prevKeys = prevBannerKeysRef.current;
+    for (const staleId of [...prevKeys.keys()]) {
+      if (!activeIds.has(staleId)) {
+        prevKeys.delete(staleId);
+        bannerRunSeqRef.current.set(staleId, (bannerRunSeqRef.current.get(staleId) ?? 0) + 1);
+        cancelPluginJobs(`banner:${staleId}`);
+      }
+    }
+    setBannerChips((prev) => {
+      const next: Record<string, PluginBannerChip | null> = {};
+      for (const [k, v] of Object.entries(prev)) if (activeIds.has(k)) next[k] = v;
+      return Object.keys(next).length === Object.keys(prev).length ? prev : next;
+    });
+    for (const { pkg, ctx, key } of bannerEntries) {
+      const id = pkg.manifest.id;
+      if (prevKeys.get(id) === key) continue;
+      prevKeys.set(id, key);
+      const seq = (bannerRunSeqRef.current.get(id) ?? 0) + 1;
+      bannerRunSeqRef.current.set(id, seq);
+      void runPlugin(pkg.manifest.code, pkg.home, null, {
+        context: ctx,
+        priority: 'background',
+        coalesceKey: `banner:${id}`,
+      }).then(
+        (res) => {
+          if (!mountedRef.current || bannerRunSeqRef.current.get(id) !== seq) return;
+          setBannerChips((prev) => ({ ...prev, [id]: res.bannerChip ?? null }));
+        },
+        (failure) => {
+          if (!mountedRef.current || bannerRunSeqRef.current.get(id) !== seq || isPluginCancelled(failure)) return;
+          setBannerChips((prev) => ({ ...prev, [id]: null }));
+        },
+      );
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bannerSignature]);
+
+  function triggerBannerClick(pluginId: string) {
+    const previous = bannerQueuesRef.current.get(pluginId) ?? Promise.resolve();
+    const run = previous.then(async () => {
+      const snap = latestHomeRef.current;
+      if (!mountedRef.current || snap.disabled) return;
+      const pkg = snap.workspace.plugins.packages.find((entry) => entry.manifest.id === pluginId);
+      if (!pkg || !pkg.enabled || !pluginSupportsSlot(pkg.manifest, 'banner') || !(pkg.showOnBanner ?? true)) return;
+      if (snap.workspace.plugins.disabledBuiltins.includes('welcome')) return;
+      if (pluginMissingBuiltins(pkg.manifest, snap.workspace.plugins.disabledBuiltins).length > 0) return;
+
+      const beforeSlot = JSON.stringify(pkg.home);
+      const beforeState = JSON.stringify(pkg.home.state);
+      const beforeCode = pkg.manifest.code;
+      setBannerBusy((prev) => ({ ...prev, [pluginId]: true }));
+      try {
+        const ctx = buildPluginContext(snap.workspace, pkg.manifest.permissions, {
+          currentCourseId: snap.currentId,
+          weatherSummary: snap.weatherSummary,
+          skyOptions: snap.skyOptions,
+        });
+        const res = await runPlugin(beforeCode, pkg.home, 'banner-click', {
+          context: ctx,
+          priority: 'interactive',
+        });
+        const after = latestHomeRef.current;
+        if (!mountedRef.current || after.disabled) return;
+        const fresh = after.workspace.plugins.packages.find((entry) => entry.manifest.id === pluginId);
+        if (!fresh || !fresh.enabled || fresh.manifest.code !== beforeCode) return;
+        if (pluginMissingBuiltins(fresh.manifest, after.workspace.plugins.disabledBuiltins).length > 0) return;
+
+        if (res.state && JSON.stringify(res.state) !== beforeState) {
+          if (JSON.stringify(fresh.home) !== beforeSlot) {
+            after.onToast('插件状态已发生并发变更，请重试。');
+            return;
+          }
+          const saved = await after.savePlugin({ ...fresh, home: { ...fresh.home, state: res.state } });
+          if (!mountedRef.current) return;
+          if (!saved) {
+            after.onToast('插件状态保存失败。');
+            return;
+          }
+        }
+        const post = latestHomeRef.current;
+        if (!mountedRef.current) return;
+        const postPkg = post.workspace.plugins.packages.find((entry) => entry.manifest.id === pluginId);
+        if (!postPkg || !postPkg.enabled || postPkg.manifest.code !== beforeCode) return;
+        setBannerChips((prev) => ({ ...prev, [pluginId]: res.bannerChip ?? null }));
+        if (res.toast) post.onToast(res.toast);
+        if (res.intent && postPkg.manifest.permissions?.includes('action:navigate')) {
+          post.onPluginIntent(res.intent);
+        }
+      } catch (failure) {
+        if (mountedRef.current && !isPluginCancelled(failure)) {
+          latestHomeRef.current.onToast(message(failure));
+        }
+      } finally {
+        if (mountedRef.current) {
+          setBannerBusy((prev) => {
+            if (!prev[pluginId]) return prev;
+            const next = { ...prev };
+            delete next[pluginId];
+            return next;
+          });
+        }
+      }
+    });
+    const settled = run.then(() => undefined, () => undefined);
+    bannerQueuesRef.current.set(pluginId, settled);
+    void settled.finally(() => {
+      if (bannerQueuesRef.current.get(pluginId) === settled) bannerQueuesRef.current.delete(pluginId);
+    });
+  }
+
+  const weatherBadge = (() => {
+    if (!weatherConfig?.enabled) return null;
+    if (weatherConfig.mode === 'manual') {
+      const Icon = weatherIcons[weatherConfig.condition];
+      const label = weatherConditionMeta[weatherConfig.condition].label;
+      const temp = formatTemperature(weatherConfig.temperature, weatherConfig.unit);
+      const parts = [weatherConfig.note, temp ? `${label} ${temp}` : label].filter(Boolean);
+      return {
+        icon: <Icon className="welcome-weather-icon" aria-hidden="true" />,
+        text: parts.join(' · '),
+        title: `手动天气：${parts.join(' · ')}（点击编辑）`,
+        status: 'ready' as const,
+        onClick: () => setSettings('welcome'),
+      };
+    }
+    if (!weatherConfig.city.trim()) {
+      return {
+        icon: <CloudSun className="welcome-weather-icon" aria-hidden="true" />,
+        text: '未设城市',
+        title: '点击在欢迎横幅设置中填写城市',
+        status: 'empty' as const,
+        onClick: () => setSettings('welcome'),
+      };
+    }
+    if (liveWeather.data) {
+      const live = liveWeather.data;
+      const Icon = live.condition === 'clear' && !live.isDay ? MoonStar
+        : live.condition === 'partly' && !live.isDay ? CloudMoon
+        : weatherIcons[live.condition];
+      const unitLabel = live.unit === 'f' ? '°F' : '°C';
+      const updated = timeFormat.format(new Date(live.fetchedAt));
+      const feels = live.feelsLike !== undefined ? `（体感 ${live.feelsLike}${unitLabel}）` : '';
+      const staleNote = liveWeather.error ? ` · 上次刷新失败：${liveWeather.error}` : '';
+      return {
+        icon: liveWeather.loading
+          ? <RefreshCw className="welcome-weather-icon spinning" aria-hidden="true" />
+          : <Icon className="welcome-weather-icon" aria-hidden="true" />,
+        text: `${live.city} · ${live.label} ${live.temperature}${unitLabel}`,
+        title: `${live.city} · ${live.label} ${live.temperature}${unitLabel}${feels} · 更新于 ${updated}${staleNote}（点击刷新）`,
+        status: 'ready' as const,
+        onClick: () => liveWeather.refresh(),
+      };
+    }
+    if (liveWeather.loading) {
+      return {
+        icon: <RefreshCw className="welcome-weather-icon spinning" aria-hidden="true" />,
+        text: '获取天气…',
+        title: `正在获取「${weatherConfig.city}」的实时天气`,
+        status: 'loading' as const,
+        onClick: () => liveWeather.refresh(),
+      };
+    }
+    return {
+      icon: <Cloud className="welcome-weather-icon" aria-hidden="true" />,
+      text: '天气暂不可用',
+      title: `${liveWeather.error || '暂时无法获取天气'}（点击重试）`,
+      status: 'error' as const,
+      onClick: () => liveWeather.refresh(),
+    };
+  })();
+
   const definitions = new Map<HomeCardId, HomeCardDefinition>([
-    ['welcome', { title: '欢迎横幅', render: () => <section className="home-card home-welcome" aria-labelledby="home-welcome-title">
+    ['welcome', { title: '欢迎横幅', render: () => <section className="home-card home-welcome"
+      data-sky={skyPluginEnabled ? sky.phase : 'static'}
+      data-weather={linkedCondition} style={welcomeSkyStyle} aria-labelledby="home-welcome-title" onPointerMove={onCardSpotlightMove}>
+      {skyPluginEnabled && <div className="welcome-sky" aria-hidden="true">
+        <span className="welcome-sky-orb welcome-sky-orb-a" />
+        <span className="welcome-sky-orb welcome-sky-orb-b" />
+        <span className="welcome-sky-orb welcome-sky-orb-c" />
+        {linkedCondition && <WeatherSkyEffects condition={linkedCondition} phase={sky.phase} />}
+      </div>}
       <header className="home-card-header">
         <div className="home-card-heading">
-          <span className="home-card-icon"><Sunrise aria-hidden="true" /></span>
+          <span className="home-card-icon welcome-sky-icon"><SkyIcon aria-hidden="true" /></span>
           <h2 id="home-welcome-title">欢迎横幅</h2>
         </div>
-        <button type="button" className="quiet-button home-icon-button" aria-label="欢迎横幅设置" title="欢迎横幅设置"
-          disabled={disabled} onClick={() => setSettings('welcome')}><Settings2 className="tool-icon" aria-hidden="true" /></button>
+        <div className="row welcome-header-tools">
+          {bannerPlugins.map((pkg) => {
+            const chip = bannerChips[pkg.manifest.id];
+            if (!chip) return null;
+            const ChipIcon = resolvePluginIcon(pkg.manifest.icon);
+            return <button key={pkg.manifest.id} type="button" className="quiet-button welcome-sky-pill welcome-plugin-chip"
+              disabled={disabled || !!bannerBusy[pkg.manifest.id]} data-busy={bannerBusy[pkg.manifest.id] ? 'true' : undefined}
+              title={chip.title ?? pkg.manifest.name}
+              onClick={() => triggerBannerClick(pkg.manifest.id)}>
+              <ChipIcon className="welcome-weather-icon" aria-hidden="true" />
+              <span>{chip.text}</span>
+            </button>;
+          })}
+          {weatherBadge && <button type="button" className="quiet-button welcome-sky-pill welcome-weather-pill"
+            data-status={weatherBadge.status} disabled={disabled} title={weatherBadge.title} onClick={weatherBadge.onClick}>
+            {weatherBadge.icon}
+            <span>{weatherBadge.text}</span>
+          </button>}
+          {skyPluginEnabled && <span className="welcome-sky-pill welcome-sky-status" title={skyTooltip}>
+            <span className="welcome-sky-dot" aria-hidden="true" />
+            <span>{sky.label}</span>
+          </span>}
+          <button type="button" className="quiet-button home-icon-button" aria-label="欢迎横幅设置" title="欢迎横幅设置"
+            disabled={disabled} onClick={() => setSettings('welcome')}><Settings2 className="tool-icon" aria-hidden="true" /></button>
+        </div>
       </header>
       <div className="home-welcome-body">
         <div className="welcome-intro">
-          <h3>{greeting(now)}{home.name && <>，<span>{home.name}</span></>}</h3>
-          {(home.welcome?.courseCount ?? true) && <p><BookOpen className="tool-icon" aria-hidden="true" />{courses.length} 门课程</p>}
+          <h3>{greeting(now, sameTimezone ? liveSolar : undefined)}{home.name && <>，<span>{home.name}</span></>}</h3>
+          {(home.welcome?.courseCount ?? true) && <p><BookOpen className="tool-icon" aria-hidden="true" />{courses.length} 门课程{skyPluginEnabled && <span className="welcome-poem" aria-hidden="true">· {sky.poem}</span>}</p>}
           {current && <button type="button" className="welcome-continue" disabled={disabled} onClick={() => select(current.id)}>
             继续学习 <span className="welcome-course">{current.name}</span><ArrowRight className="tool-icon" aria-hidden="true" />
           </button>}
         </div>
-        {(home.welcome?.clock ?? true) && <time className="welcome-clock" dateTime={localDay(now) + 'T' + timeFormat.format(now)}>
-          <strong>{timeFormat.format(now)}</strong><span><CalendarDays className="tool-icon" aria-hidden="true" />{dateFormat.format(now)}</span>
+        {(home.welcome?.clock ?? true) && <time className="welcome-clock" dateTime={todayKey + 'T' + formattedTime}>
+          <strong>{clockMinute ? <>{clockHour}<span className="clock-colon">:</span>{clockMinute}</> : formattedTime}</strong>
+          <span><CalendarDays className="tool-icon" aria-hidden="true" />{dateFormat.format(now)}</span>
         </time>}
       </div>
+      {skyPluginEnabled && <div className="welcome-day-track" aria-hidden="true" title={`今日已过 ${dayPercent}% · ${sky.label}（${sky.poem}）`}>
+        <span className="welcome-day-fill" />
+        <span className="welcome-day-marker" />
+      </div>}
     </section> }],
     ['habits', { title: '习惯打卡', render: () =>
       <HabitCard home={home} now={now} disabled={disabled} save={save} edit={() => setSettings('habits')} /> }],
     ['focus', { title: '番茄钟', render: () => <FocusCard home={home} now={now} disabled={disabled} save={save} /> }],
-    ['tasks', { title: '学习待办', render: () => <section className="home-card home-tasks" aria-labelledby="home-tasks-title">
+    ['tasks', { title: '学习待办', render: () => <section className="home-card home-tasks" aria-labelledby="home-tasks-title" onPointerMove={onCardSpotlightMove}>
       <header className="home-card-header">
         <div className="home-card-heading">
           <span className="home-card-icon"><ListTodo aria-hidden="true" /></span>
@@ -160,23 +745,55 @@ export function HomePage({ home, courses, current, disabled, select, save, plugi
         </div>
         <span className="home-card-meta">{upcoming.length} 项未完成</span>
       </header>
-      {upcoming.length ? <ul className="plain-list home-task-list">{upcoming.slice(0, 5).map(({ course, task }) =>
-        <li key={course.id + ':' + task.id}><button type="button" className="quiet-button" disabled={disabled} onClick={() => select(course.id)}>
-          <span>{task.title}</span><small>{course.name}{task.dueAt ? ' · ' + task.dueAt : ''}</small>
+      {upcoming.length ? <ul className="plain-list home-task-list">{upcoming.slice(0, 5).map(({ course, task }) => {
+        const urgency = task.dueAt ? (task.dueAt < todayKey ? 'overdue' : task.dueAt === todayKey ? 'today' : undefined) : undefined;
+        return <li key={course.id + ':' + task.id}><button type="button" className="quiet-button" disabled={disabled} onClick={() => select(course.id)}>
+          <span className="home-task-title">{urgency && <i className="home-task-dot" data-urgency={urgency} aria-hidden="true" />}{task.title}</span>
+          <small>{course.name}{task.dueAt ? ' · ' + task.dueAt : ''}</small>
           <ArrowRight className="tool-icon" aria-hidden="true" />
-        </button></li>)}</ul> : <p className="muted home-task-empty">暂无待办。</p>}
+        </button></li>;
+      })}</ul> : <p className="muted home-task-empty"><CheckCircle2 className="tool-icon" aria-hidden="true" />暂无待办。</p>}
     </section> }],
     ...extraHomeCards(widgetContext),
   ]);
   if (plugins.disabledBuiltins.includes('quickLinks')) definitions.delete('shortcuts');
   if (plugins.disabledBuiltins.includes('tasks')) definitions.delete('kanban');
-  for (const id of ['welcome', 'habits', 'focus', 'tasks'] as const) {
+  for (const id of ['welcome', 'habits', 'focus', 'tasks', 'stopwatch'] as const) {
     if (plugins.disabledBuiltins.includes(id)) definitions.delete(id);
   }
   for (const plugin of plugins.packages) {
-    if (plugin.enabled) definitions.set(pluginHomeId(plugin.manifest.id), {
-      title: plugin.manifest.name, group: '插件', render: () => <HomePluginCard plugin={plugin} disabled={disabled} save={savePlugin} />,
-    });
+    if (plugin.enabled && pluginSupportsSlot(plugin.manifest, 'home')) {
+      const missing = pluginMissingBuiltins(plugin.manifest, plugins.disabledBuiltins);
+      const Icon = resolvePluginIcon(plugin.manifest.icon);
+      const ctx = missing.length === 0
+        ? buildPluginContext(workspace, plugin.manifest.permissions, { now, currentCourseId: current?.id, weatherSummary, skyOptions })
+        : undefined;
+      const canBanner = missing.length === 0 && welcomePluginEnabled
+        && pluginSupportsSlot(plugin.manifest, 'banner') && (plugin.showOnBanner ?? true);
+      definitions.set(pluginHomeId(plugin.manifest.id), {
+        title: plugin.manifest.name,
+        description: plugin.manifest.description,
+        group: '插件',
+        render: () => missing.length > 0
+          ? <section className="home-card" onPointerMove={onCardSpotlightMove}>
+              <header className="home-card-header">
+                <div className="home-card-heading">
+                  <span className="home-card-icon"><Icon aria-hidden="true" /></span>
+                  <h2>{plugin.manifest.name}</h2>
+                </div>
+                <span className="home-card-meta">已休眠</span>
+              </header>
+              <div className="home-plugin-body">
+                <p className="muted">依赖的内置插件「{missing.map((id) => builtinPlugins[id]).join('、')}」已停用，当前已自动休眠。</p>
+              </div>
+            </section>
+          : <HomePluginCard plugin={plugin} disabled={disabled} context={ctx}
+              save={savePlugin} onIntent={onPluginIntent} onToast={onToast}
+              onBannerChip={canBanner
+                ? (chip) => setBannerChips((prev) => ({ ...prev, [plugin.manifest.id]: chip }))
+                : undefined} />,
+      });
+    }
   }
 
   function changeLayout(next: HomeLayout) {
@@ -203,7 +820,6 @@ export function HomePage({ home, courses, current, disabled, select, save, plugi
             <button type="button" className="quiet-button" disabled={disabled} onClick={() => select(current.id)}>
               继续学习 · {current.name}<ArrowRight className="tool-icon" aria-hidden="true" />
             </button>}
-          <a href="#home-pages" className="quiet-button button-like">Home Pages 原版</a>
           <button type="button" className="quiet-button" onClick={managePlugins}>
             <LayoutGrid className="tool-icon" aria-hidden="true" />管理组件
           </button>
@@ -218,6 +834,7 @@ export function HomePage({ home, courses, current, disabled, select, save, plugi
     </header>
     {layoutError && <p className="error" role="alert">{layoutError}</p>}
     <HomeLayoutGrid cards={cards} definitions={definitions} change={draft ? changeLayout : undefined} busy={disabled} />
-    {settings && <HomeForm home={home} target={settings} submit={save} close={() => setSettings(undefined)} />}
+    {settings && <HomeForm home={home} target={settings} weatherPluginEnabled={weatherPluginEnabled}
+      skyPluginEnabled={skyPluginEnabled} submit={save} close={() => setSettings(undefined)} />}
   </div>;
 }

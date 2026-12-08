@@ -1,7 +1,7 @@
 import { useId, useRef, useState } from 'react';
 import { DEMO_ROOT_ID, rootSchema } from '../../../shared/files.ts';
 import type { RootGrant } from '../../../shared/files.ts';
-import { ApiError, api, isPagesDemo } from '../../services/api.ts';
+import { ApiError, isPagesDemo, requestRoots } from '../../services/api.ts';
 import type { LocalResource } from '../../services/actionRouter.tsx';
 import { LocalPickerButton } from '../../components/LocalPickerButton.tsx';
 import { useFileList } from '../resources/FileLibrary.tsx';
@@ -70,12 +70,12 @@ export function RootPanel({ roots, update, loadError, refresh, missing, openFile
     editForm.current?.querySelector<HTMLButtonElement>('.folder-selection button')?.focus();
   }
 
-  async function perform(method: 'POST' | 'PUT' | 'DELETE', body: unknown, nextFeedback: string) {
+  async function perform(method: 'POST' | 'PUT' | 'DELETE', body: RootGrant | string, nextFeedback: string) {
     setBusy(true);
     setError('');
     setFeedback('');
     try {
-      update(await api<RootGrant[]>('/api/roots', method, body));
+      update(await requestRoots(method, body));
       setFeedback(nextFeedback);
       return true;
     } catch (failure) {

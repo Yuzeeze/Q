@@ -1,15 +1,10 @@
-/* Native dialogs in the workbench and the Home Pages host. */
+/* Native dialogs in the workbench. */
 dialog.glass-dialog {
   --glass-fill: var(--glass-base, var(--surface, var(--background-primary, Canvas)));
   --text: var(--glass-text, CanvasText);
   --muted: var(--glass-muted, CanvasText);
   --accent: var(--glass-accent, LinkText);
   --danger: var(--glass-danger, CanvasText);
-  /* Home Pages uses Obsidian's names for the same foreground colors. */
-  --text-normal: var(--text);
-  --text-muted: var(--muted);
-  --text-error: var(--danger);
-  --interactive-accent: var(--accent);
   color: var(--text);
   background-color: var(--glass-fill);
   border-color: color-mix(in srgb, var(--glass-fill) 42%, rgb(255 255 255 / .64));
@@ -22,6 +17,10 @@ dialog.glass-dialog {
 
 dialog.glass-dialog::backdrop {
   background-color: var(--glass-scrim, rgb(20 26 20 / .36));
+}
+
+dialog.glass-dialog :is(input, textarea)::placeholder {
+  opacity: .44;
 }
 
 @supports (backdrop-filter: blur(1px)) {

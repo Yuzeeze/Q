@@ -6,7 +6,7 @@ export const DEMO_ROOT_ID = 'demo';
 export const MAX_NOTE_BYTES = 1024 * 1024;
 export const MAX_PDF_BYTES = 128 * 1024 * 1024;
 
-export const fileKindSchema = z.enum(['markdown', 'pdf']);
+const fileKindSchema = z.enum(['markdown', 'pdf']);
 export type FileKind = z.infer<typeof fileKindSchema>;
 export const localPickerSchema = z.strictObject({
   kind: z.enum(['markdown', 'pdf', 'obsidian-note', 'obsidian-vault', 'vscode-file', 'vscode-folder', 'root-folder']),

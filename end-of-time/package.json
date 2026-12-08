@@ -1,0 +1,16 @@
+{
+  "name": "end-of-time",
+  "version": "1.0.0",
+  "private": true,
+  "description": "时间的尽头 — an interactive Three.js piece",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "dev": "node build.mjs --watch --serve"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "playwright-core": "^1.65.2",
+    "three": "^0.187.0"
+  }
+}

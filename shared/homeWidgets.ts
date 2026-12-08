@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { fileLocationSchema, idSchema, relativePathSchema, resourceSchema } from './actions.ts';
 
 export const homeWidgetCatalog = {
+  stopwatch: { title: '计时器', description: '记录用时，可暂停和继续', group: '学习', columns: 4 },
   shortcuts: { title: '快捷入口', description: '固定课程、网站和笔记', group: '学习', columns: 6 },
   countdown: { title: '倒计时与纪念日', description: '距离目标日或纪念日的天数', group: '学习', columns: 4 },
   quote: { title: '每日一言', description: '按日期轮换自定义语录', group: '学习', columns: 4 },
@@ -35,15 +36,14 @@ export const dashboardEntrySchema = z.strictObject({
 });
 export type DashboardEntry = z.infer<typeof dashboardEntrySchema>;
 export const dashboardEntryLimit = 120;
-export const publicHomeFeeds = {
-  nasa: { title: 'NASA · 最新资讯', url: 'https://www.nasa.gov/feed/' },
-  github: { title: 'GitHub · 更新日志', url: 'https://github.blog/changelog/feed/' },
-} as const;
-export const publicHomeFeedSchema = z.enum(Object.keys(publicHomeFeeds) as (keyof typeof publicHomeFeeds)[]);
 const records = z.array(dashboardEntrySchema).max(dashboardEntryLimit)
   .refine((items) => new Set(items.map(({ id }) => id)).size === items.length, '导入记录 ID 重复');
 const importConfig = z.strictObject({ source: z.string().min(1).max(240), entries: records, rootId: idSchema.optional() });
 export const homeWidgetsSchema = z.strictObject({
+  stopwatch: z.strictObject({
+    elapsedMs: z.number().int().nonnegative(),
+    startedAt: z.number().int().nonnegative().nullable(),
+  }).optional(),
   shortcuts: z.array(resourceSchema).max(40).refine((items) => new Set(items.map(({ id }) => id)).size === items.length).optional(),
   countdown: z.strictObject({ title: z.string().trim().min(1).max(120), date: day, elapsed: z.boolean() }).optional(),
   quote: z.strictObject({ text: z.string().max(8000), note: noteLocation.optional() }).optional(),

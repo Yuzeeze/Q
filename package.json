@@ -7,7 +7,7 @@
     "node": ">=24"
   },
   "scripts": {
-    "dev": "node --watch server/main.ts --dev",
+    "dev": "node --watch --watch-path=server --watch-path=shared --watch-path=vite.config.js server/main.ts --dev",
     "typecheck": "tsc --noEmit",
     "build": "npm run typecheck && vite build",
     "build:pages": "npm run typecheck && vite build --mode pages",

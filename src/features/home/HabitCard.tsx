@@ -1,12 +1,16 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { CalendarCheck, Flame, Settings2 } from 'lucide-react';
 import type { CSSProperties } from 'react';
 import { localDay, recordDay, shiftDay, streak } from '../../../shared/home.ts';
 import type { Home } from '../../../shared/home.ts';
+import { useSlidingPill } from '../../components/useSlidingPill.ts';
+import { onCardSpotlightMove } from '../../services/useCardSpotlight.ts';
 
 type Update = (next: Home) => Promise<boolean>;
 
-function Heatmap({ home, now, days }: { home: Home; now: Date; days: number }) {
+function Heatmap({ home, now, days, highlightLevel }: { home: Home; now: Date; days: number; highlightLevel: number | null }) {
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const [tooltip, setTooltip] = useState<{ label: string; left: number; top: number; align: 'start' | 'center' | 'end' } | null>(null);
   const today = localDay(now);
   const firstDay = shiftDay(now, -(days - 1));
   const offset = (firstDay.getDay() + 6) % 7;
@@ -22,21 +26,37 @@ function Heatmap({ home, now, days }: { home: Home; now: Date; days: number }) {
     const month = week.find((cell) => cell?.date.getDate() === 1) ?? (index === 0 && days <= 30 ? week.find(Boolean) : null);
     return month ? month.date.getMonth() + 1 + '月' : '';
   });
-  return <div className="habit-scroll" role="region" tabIndex={0} aria-label={'近 ' + days + ' 天的打卡记录'}>
-    <div className={'habit-calendar' + (days > 100 ? ' habit-calendar-year' : '')}
-      style={{ '--weeks': weeks } as CSSProperties}>
-      <div className="habit-months" aria-hidden="true">{months.map((month, index) => <span key={index}>{month}</span>)}</div>
-      <div className="habit-weekdays" aria-hidden="true">{['一', '', '三', '', '五', '', '日'].map((name, index) =>
-        <span key={index}>{name}</span>)}</div>
-      <div className="habit-grid" aria-hidden="true">
-        {cells.map((cell, index) => {
-          const level = cell?.count ? Math.ceil((cell.count / home.habits.length) * 4) : 0;
-          return <span key={index} data-level={level} data-current={cell?.key === today}
-            className={cell ? 'habit-day' : 'habit-day habit-day-empty'}
-            title={cell ? cell.key + ' · ' + cell.count + ' 项打卡' : undefined} />;
-        })}
+  return <div ref={wrapRef} className="habit-heatmap-wrap" onPointerLeave={() => setTooltip(null)}>
+    <div className="habit-scroll" role="region" tabIndex={0} aria-label={'近 ' + days + ' 天的打卡记录'} onScroll={() => setTooltip(null)}>
+      <div className={'habit-calendar' + (days > 100 ? ' habit-calendar-year' : '')}
+        style={{ '--weeks': weeks } as CSSProperties}>
+        <div className="habit-months" aria-hidden="true">{months.map((month, index) => <span key={index}>{month}</span>)}</div>
+        <div className="habit-weekdays" aria-hidden="true">{['一', '', '三', '', '五', '', '日'].map((name, index) =>
+          <span key={index}>{name}</span>)}</div>
+        <div className="habit-grid" aria-hidden="true" data-filtering={highlightLevel !== null ? 'true' : undefined}>
+          {cells.map((cell, index) => {
+            const level = cell?.count ? Math.ceil((cell.count / home.habits.length) * 4) : 0;
+            const label = cell ? cell.key + ' · ' + cell.count + ' 项打卡' : undefined;
+            return <span key={index} data-level={level} data-current={cell?.key === today}
+              data-match={highlightLevel !== null && cell && level === highlightLevel ? 'true' : undefined}
+              className={cell ? 'habit-day' : 'habit-day habit-day-empty'}
+              onPointerEnter={label ? (event) => {
+                if (event.pointerType !== 'mouse' || !wrapRef.current) return;
+                const host = wrapRef.current.getBoundingClientRect();
+                const box = event.currentTarget.getBoundingClientRect();
+                const center = box.left - host.left + box.width / 2;
+                const align = center < 92 ? 'start' : center > host.width - 92 ? 'end' : 'center';
+                const left = align === 'start' ? Math.max(0, box.left - host.left)
+                  : align === 'end' ? Math.min(host.width, box.right - host.left)
+                  : center;
+                setTooltip({ label, left, top: box.top - host.top, align });
+              } : undefined} />;
+          })}
+        </div>
       </div>
     </div>
+    {tooltip && <span className="habit-tooltip" data-align={tooltip.align} aria-hidden="true"
+      style={{ left: tooltip.left + 'px', top: tooltip.top + 'px' }}>{tooltip.label}</span>}
   </div>;
 }
 
@@ -44,17 +64,21 @@ export function HabitCard({ home, now, disabled, save, edit }: {
   home: Home; now: Date; disabled: boolean; save: Update; edit: () => void;
 }) {
   const [days, setDays] = useState(365);
+  const [highlightLevel, setHighlightLevel] = useState<number | null>(null);
+  const pill = useSlidingPill<HTMLDivElement>("[aria-pressed='true']", days);
   const today = localDay(now);
   const selected = home.checkIns[today] ?? [];
+  const allDone = home.habits.length > 0 && selected.length === home.habits.length;
   const total = Object.entries(home.checkIns).filter(([day, items]) => day >= localDay(shiftDay(now, 1 - days)) && day <= today && items.length > 0).length;
-  return <section className="home-card habit-card" aria-labelledby="habit-title">
+  return <section className="home-card habit-card" aria-labelledby="habit-title" onPointerMove={onCardSpotlightMove}>
     <header className="home-card-header">
       <div className="home-card-heading">
         <span className="home-card-icon"><CalendarCheck aria-hidden="true" /></span>
         <h2 id="habit-title">习惯打卡</h2>
       </div>
       <div className="row">
-        <div className="segmented" aria-label="打卡记录范围">
+        <div className="segmented" aria-label="打卡记录范围" ref={pill.containerRef} data-pill={pill.ready ? 'ready' : undefined}>
+          {pill.ready && <span className="sliding-pill" aria-hidden="true" data-animated={pill.animated || undefined} style={pill.pillStyle} />}
           <button type="button" aria-pressed={days === 30} onClick={() => setDays(30)}>近 30 天</button>
           <button type="button" aria-pressed={days === 365} onClick={() => setDays(365)}>近一年</button>
         </div>
@@ -64,21 +88,26 @@ export function HabitCard({ home, now, disabled, save, edit }: {
       </div>
     </header>
     <div className="habit-actions">
-      <span className="habit-streak"><Flame className="tool-icon" aria-hidden="true" />连续 {streak(home, now)} 天</span>
+      <span className="habit-streak" data-complete={allDone ? 'true' : undefined}><Flame className="tool-icon" aria-hidden="true" />连续 {streak(home, now)} 天</span>
       <span className="muted">今日</span>
       {home.habits.map(({ id, title }) => {
         const checked = selected.includes(id);
         return <button type="button" disabled={disabled} aria-pressed={checked} key={id} onClick={() => {
           const next = checked ? selected.filter((entry) => entry !== id) : [...selected, id];
           void save({ ...home, checkIns: recordDay(home.checkIns, today, next) });
-        }}><span aria-hidden="true">{checked ? '✓' : '○'}</span> {title}</button>;
+        }}><span className="habit-check-icon" aria-hidden="true">{checked ? '✓' : '○'}</span><span>{title}</span></button>;
       })}
+      {allDone && <span className="habit-complete-badge" aria-hidden="true">今日全勤</span>}
       {home.habits.length === 0 && <span className="muted">在首页设置中添加习惯。</span>}
     </div>
-    <Heatmap key={days} home={home} now={now} days={days} />
+    <Heatmap key={days} home={home} now={now} days={days} highlightLevel={highlightLevel} />
     <div className="habit-footer"><span>记录了 {total} 天</span>
-      <span className="habit-legend" aria-label="打卡强度从少到多">少 {Array.from({ length: 5 }, (_, value) =>
-        <i key={value} className="habit-day" data-level={value} aria-hidden="true" />)} 多</span>
+      <span className="habit-legend" aria-label="打卡强度从少到多" onPointerLeave={() => setHighlightLevel(null)}>少 {Array.from({ length: 5 }, (_, value) =>
+        <i key={value} className="habit-day" data-level={value}
+          data-active={highlightLevel === value ? 'true' : undefined}
+          title={value === 0 ? '高亮未打卡日期' : `高亮强度 ${value} 的日期`}
+          onPointerEnter={(event) => { if (event.pointerType === 'mouse') setHighlightLevel(value); }}
+          aria-hidden="true" />)} 多</span>
     </div>
   </section>;
 }

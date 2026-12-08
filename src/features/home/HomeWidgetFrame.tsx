@@ -10,6 +10,7 @@ import type { RootGrant } from '../../../shared/files.ts';
 import type { Course } from '../../../shared/workspace.ts';
 import { rootOptions } from '../resources/FileLibrary.tsx';
 import type { ActionContext } from '../../services/actionRouter.tsx';
+import { onCardSpotlightMove } from '../../services/useCardSpotlight.ts';
 
 export type HomeWidgetContext = Pick<ActionContext, 'courses' | 'roots' | 'updateRoots' | 'disabled' | 'selectCourse' | 'openFile' | 'saveCourse'> & {
   configs: HomeWidgetConfigs;
@@ -23,7 +24,7 @@ export function HomeWidgetFrame({ title, icon: Icon, disabled, settings, childre
 }) {
   const id = useId();
   const [open, setOpen] = useState(false);
-  return <section className="home-card" aria-labelledby={id}>
+  return <section className="home-card" aria-labelledby={id} onPointerMove={onCardSpotlightMove}>
     <header className="home-card-header">
       <div className="home-card-heading">
         <span className="home-card-icon"><Icon aria-hidden="true" /></span><h2 id={id}>{title}</h2>

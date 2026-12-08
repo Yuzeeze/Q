@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Plus } from 'lucide-react';
+import { useLayoutEffect, useRef, useState } from 'react';
+import { Archive, ArchiveRestore, Check, Plus, Undo2 } from 'lucide-react';
 import { courseResources } from '../../../shared/workspace.ts';
 import type { Course, StudyState, Task } from '../../../shared/workspace.ts';
 import { Dialog } from '../../components/Dialog.tsx';
@@ -14,31 +14,49 @@ export function TasksWidget({ course, context }: { course: Course; context: Acti
   const [draft, setDraft] = useState<Task>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [showArchive, setShowArchive] = useState(false);
+  const [completion, setCompletion] = useState<{ id: string; previousStatus: 'todo' | 'doing' }>();
+  const archiveButton = useRef<HTMLButtonElement>(null);
+  const archiveContent = useRef<HTMLDivElement>(null);
   const resources = courseResources(course);
+  const activeTasks = course.tasks.filter(({ status }) => status !== 'done');
+  const archivedTasks = course.tasks.filter(({ status }) => status === 'done');
+  const completedTask = archivedTasks.find(({ id }) => id === completion?.id);
+  const blocked = context.disabled || busy;
+
+  useLayoutEffect(() => {
+    if (completion && document.activeElement === document.body) archiveButton.current?.focus();
+  }, [completion]);
+
   async function store(tasks: Task[]) {
     setError('');
     setBusy(true);
     try {
-      if (await context.saveCourse({ ...course, tasks })) setDraft(undefined);
-      else setError('任务未能保存。当前内容已保留，请处理保存冲突后重试。');
+      if (await context.saveCourse({ ...course, tasks })) {
+        setDraft(undefined);
+        setCompletion(undefined);
+        return true;
+      }
+      setError('任务未能保存。当前内容已保留，请处理保存冲突后重试。');
     } catch (failure) {
       setError(message(failure));
     } finally {
       setBusy(false);
     }
+    return false;
   }
 
-  function update(task: Task) {
-    const exists = course.tasks.some((entry) => entry.id === task.id);
-    return store(exists ? course.tasks.map((entry) => entry.id === task.id ? task : entry) : [...course.tasks, task]);
+  async function update(task: Task) {
+    const previous = course.tasks.find(({ id }) => id === task.id);
+    const previousStatus = previous?.status ?? 'todo';
+    const tasks = previous ? course.tasks.map((entry) => entry.id === task.id ? task : entry) : [...course.tasks, task];
+    if (await store(tasks) && task.status === 'done' && previousStatus !== 'done') {
+      setCompletion({ id: task.id, previousStatus });
+    }
   }
 
-  return <>
-    <button type="button" className="task-add" disabled={context.disabled || course.tasks.length >= 300} onClick={() => { setError(''); setDraft(blankTask()); }}>
-      <Plus className="tool-icon" aria-hidden="true" />新建任务
-    </button>
-    {course.tasks.length === 0 && <p className="muted">暂无任务。</p>}
-    <ul className="plain-list course-tasks">{course.tasks.map((task) => {
+  function taskList(tasks: Task[]) {
+    return <ul className="plain-list course-tasks">{tasks.map((task) => {
       const resource = resources.find((item) => item.id === task.resourceId);
       return <li className="task" key={task.id}>
         <div className="row task-row">
@@ -46,18 +64,56 @@ export function TasksWidget({ course, context }: { course: Course; context: Acti
             <strong>{task.title}</strong>
             {task.dueAt && <small className="muted">截止日期 {task.dueAt}</small>}
           </div>
-          <select className="task-status" aria-label={task.title + '状态'} disabled={context.disabled || busy} value={task.status} onChange={(event) => {
-            void update({ ...task, status: event.target.value as Task['status'] });
-          }}>
-            {Object.entries(statuses).map(([key, label]) => <option value={key} key={key}>{label}</option>)}
-          </select>
-          <button type="button" className="quiet-button" disabled={context.disabled || busy} onClick={() => { setError(''); setDraft(task); }}>编辑任务</button>
+          {task.status === 'done' ? (
+            <button type="button" className="task-action task-restore" disabled={blocked}
+              aria-label={'恢复任务：' + task.title} onClick={() => {
+                archiveContent.current?.focus({ preventScroll: true });
+                void update({ ...task, status: 'todo' });
+              }}><ArchiveRestore className="tool-icon" aria-hidden="true" />恢复待办</button>
+          ) : (
+            <select className="task-status" aria-label={task.title + '状态'} disabled={blocked} value={task.status} onChange={(event) => {
+              const status = event.target.value as Task['status'];
+              if (status === 'done') archiveButton.current?.focus({ preventScroll: true });
+              void update({ ...task, status });
+            }}>
+              {Object.entries(statuses).map(([key, label]) => <option value={key} key={key}>{label}</option>)}
+            </select>
+          )}
+          <button type="button" className="quiet-button" disabled={blocked} onClick={() => { setError(''); setDraft(task); }}>编辑任务</button>
         </div>
         {task.notes && <p className="preserve-lines">{task.notes}</p>}
         {resource && <ResourceAction item={resource} context={context} />}
       </li>;
-    })}</ul>
-    {!draft && error && <p role="alert" className="error">{error}</p>}
+    })}</ul>;
+  }
+
+  return <>
+    <div className="task-toolbar">
+      <div className="row task-toolbar-actions">
+        <button type="button" className="task-action" disabled={blocked || course.tasks.length >= 300} onClick={() => { setError(''); setDraft(blankTask()); }}>
+          <Plus className="tool-icon" aria-hidden="true" />新建任务
+        </button>
+        <button ref={archiveButton} type="button" className="quiet-button task-action task-archive-trigger" aria-haspopup="dialog"
+          onClick={() => setShowArchive(true)}>
+          <Archive className="tool-icon" aria-hidden="true" />归档 <span className="task-archive-count">{archivedTasks.length}</span>
+        </button>
+      </div>
+      <div className="row task-feedback">
+        <span role="status">{completedTask && <><Check className="tool-icon" aria-hidden="true" />已归档「{completedTask.title}」</>}</span>
+        {completedTask && completion && <button type="button" className="quiet-button task-action" disabled={blocked} onClick={() => {
+          archiveButton.current?.focus({ preventScroll: true });
+          void update({ ...completedTask, status: completion.previousStatus });
+        }}><Undo2 className="tool-icon" aria-hidden="true" />撤销归档</button>}
+      </div>
+    </div>
+    {activeTasks.length ? taskList(activeTasks) : <p className="muted">{archivedTasks.length ? '暂无未完成任务。' : '暂无任务。'}</p>}
+    {!showArchive && !draft && error && <p role="alert" className="error">{error}</p>}
+    {showArchive && <Dialog title="已归档任务" className="task-archive-dialog" onClose={() => setShowArchive(false)}>
+      <div ref={archiveContent} tabIndex={-1}>
+        {archivedTasks.length ? taskList(archivedTasks) : <p className="muted">完成的任务会出现在这里。</p>}
+      </div>
+      {!draft && error && <p role="alert" className="error">{error}</p>}
+    </Dialog>}
     {draft && <Dialog title={course.tasks.some((item) => item.id === draft.id) ? '编辑任务' : '新建任务'}
       onClose={() => { if (!busy) setDraft(undefined); }}>
       <form className="form" onSubmit={(event) => {

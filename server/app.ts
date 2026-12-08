@@ -13,8 +13,6 @@ import { createRootStore } from './roots.ts';
 import { createResources } from './resources.ts';
 import { runnerCsp, runnerHtml } from './pluginRunner.ts';
 import { createLocalPicker } from './localPicker.ts';
-import { publicHomeFeedSchema } from '../shared/homeWidgets.ts';
-import { readPublicHomeFeed } from './homeFeeds.ts';
 import { readHomePagesSource } from './homePagesSource.ts';
 import type { ChooseLocalPath } from './localPicker.ts';
 
@@ -107,7 +105,6 @@ export function createApp(options: AppOptions): FastifyInstance {
       reply.raw.off('close', abort);
     }
   });
-  app.post('/api/home/feed', async (request) => readPublicHomeFeed(validate(z.strictObject({ id: publicHomeFeedSchema }), request.body).id));
   app.post('/api/home-pages/public-source', async (request) =>
     readHomePagesSource(validate(z.strictObject({ url: z.string().max(2000) }), request.body).url));
   app.get('/api/files', async (request) => resources.list(validate(librarySchema, request.query)));
@@ -131,9 +128,8 @@ export function createApp(options: AppOptions): FastifyInstance {
 
   if (options.staticDirectory) {
     app.addHook('onSend', async (_request, reply, payload) => {
-      const ancestors = _request.url.split('?')[0] === '/home-pages.html' ? "'self'" : "'none'";
       if (!reply.hasHeader('Content-Security-Policy')) reply.header('Content-Security-Policy',
-        "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors " + ancestors + "; form-action 'self'; "
+        "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; "
         + "style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; img-src 'self' data: blob:; "
         + "script-src 'self' 'wasm-unsafe-eval'; frame-src 'self'");
       return payload;

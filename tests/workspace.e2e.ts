@@ -115,6 +115,24 @@ try {
   const heading = (name: string) => page.getByRole('heading', { name, exact: true });
   const saved = () => page.getByText('已保存', { exact: true }).waitFor();
   const workspaceApi = origin + '/api/workspace';
+  const readerFailure = await browser.newPage();
+  try {
+    await readerFailure.route(/\/assets\/(NoteViewer|PdfViewer)-[^/]+\.js$/u, (route) => route.abort());
+    await readerFailure.goto(origin + '/#course/linear-algebra');
+    for (const title of ['示例笔记', '示例教材']) {
+      await readerFailure.getByRole('button', { name: title, exact: true }).click();
+      const reader = readerFailure.getByRole('dialog', { name: title, exact: true });
+      await reader.getByRole('alert').filter({ hasText: '无法打开阅读器' }).waitFor({ timeout: 4000 });
+      await reader.getByRole('button', { name: '关闭', exact: true }).click();
+      await readerFailure.getByRole('heading', { name: '线性代数', exact: true }).waitFor();
+    }
+    await readerFailure.locator('#course-sidebar').getByRole('link', { name: '首页', exact: true }).click();
+    await readerFailure.getByRole('heading', { name: '首页', exact: true }).waitFor();
+  } finally {
+    await readerFailure.close();
+  }
+  console.log('Edge E2E · 阅读器资源加载失败后可关闭并继续使用工作台。');
+
   const inspectWorkspaceWrite = async (action: () => Promise<void>, inspect: () => Promise<void>) => {
     const release = Promise.withResolvers<void>();
     await page.route(workspaceApi, async (route) => {
@@ -241,6 +259,9 @@ try {
       value: async (url: string) => { document.body.dataset.copiedAddress = url; },
     });
   });
+  await copy.hover();
+  await page.waitForFunction(() => !document.getAnimations().some((animation) => animation instanceof CSSTransition
+    && animation.playState === 'running' && animation.transitionProperty === 'translate'));
   const copyPosition = await copy.boundingBox();
   const linkPosition = await vsCode.boundingBox();
   assert.equal(await copy.textContent(), '复制');
@@ -343,7 +364,17 @@ try {
   assert.deepEqual(await cardOrder(), ['welcome', 'focus', 'habits', 'tasks']);
   await button('移动番茄钟').press('ArrowUp');
   assert.deepEqual(await cardOrder(), ['focus', 'welcome', 'habits', 'tasks']);
-  await page.getByLabel('番茄钟宽度').selectOption('8');
+  await button('移动番茄钟').press('Shift+ArrowRight');
+  await button('移动番茄钟').press('Shift+ArrowRight');
+  const focusSlot = page.locator('[data-home-card="focus"]');
+  await focusSlot.evaluate((element) => Promise.all(element.getAnimations().map((animation) => animation.finished.catch(() => undefined))));
+  const focusCorner = page.locator('[data-home-resize="focus"]');
+  await focusCorner.scrollIntoViewIfNeeded();
+  const focusBeforeResize = await focusSlot.boundingBox();
+  assert.ok(focusBeforeResize);
+  await move(focusCorner, 0, 72, 13);
+  const focusAfterResize = await focusSlot.boundingBox();
+  assert.ok(focusAfterResize && focusAfterResize.height >= focusBeforeResize.height + 56);
   await button('移出首页 · 习惯打卡').click();
   assert.deepEqual(await cardOrder(), ['focus', 'welcome', 'tasks']);
   assert.deepEqual((await read()).workspace.home, savedHomeBeforeEdit, 'Homepage editing stays in the draft');
@@ -355,7 +386,11 @@ try {
   await page.reload();
   await heading('番茄钟').waitFor();
   assert.deepEqual(await cardOrder(), ['focus', 'welcome', 'tasks']);
-  assert.deepEqual((await read()).workspace.home.layout?.[0], { id: 'focus', columns: 8, hidden: false });
+  const savedFocusLayout = (await read()).workspace.home.layout?.[0];
+  assert.equal(savedFocusLayout?.id, 'focus');
+  assert.equal(savedFocusLayout?.columns, 8);
+  assert.equal(savedFocusLayout?.hidden, false);
+  assert.ok(typeof savedFocusLayout?.height === 'number' && savedFocusLayout.height >= Math.round(focusBeforeResize.height + 56));
   await button('编辑首页').click();
   await button('添加组件').click();
   await page.getByRole('menuitem', { name: '习惯打卡', exact: true }).click();
@@ -963,6 +998,35 @@ try {
   await editor.getByText('独立磁盘更改').waitFor();
   await button('关闭').click();
 
+  const releaseFirstNote = Promise.withResolvers<void>();
+  let noteGetCalls = 0;
+  const noteRoute = async (route: Route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    noteGetCalls += 1;
+    if (noteGetCalls === 1) await releaseFirstNote.promise;
+    await route.continue();
+  };
+  await page.route(origin + '/api/note*', noteRoute);
+  try {
+    await button('测试笔记').click();
+    await page.getByText('正在读取笔记…', { exact: true }).waitFor();
+    await button('重新加载笔记').click();
+    await editor.waitFor();
+    await editor.click();
+    await page.keyboard.press('Control+End');
+    await page.keyboard.insertText('\n防乱序覆盖测试');
+    await page.getByText('有未保存的笔记修改', { exact: true }).waitFor();
+    releaseFirstNote.resolve();
+    await delay(200);
+    await editor.getByText('防乱序覆盖测试').waitFor();
+    await page.getByText('有未保存的笔记修改', { exact: true }).waitFor();
+    await button('关闭').click();
+  } finally {
+    releaseFirstNote.resolve();
+    await page.unroute(origin + '/api/note*', noteRoute);
+  }
+  console.log('Edge E2E · 笔记首载延迟后被重载与编辑，旧响应迟到不覆盖草稿通过。');
+
   await button('教材示例.pdf').click();
   await page.getByText('第 1 / 2 页', { exact: true }).waitFor();
   await page.waitForFunction(() => {
@@ -994,8 +1058,24 @@ try {
   await button('保存任务').click();
   await saved();
   const taskStatus = page.getByLabel('验证课后习题状态');
+  const taskArchive = page.getByRole('dialog', { name: '已归档任务' });
+  const archivedTask = taskArchive.getByRole('listitem').filter({ hasText: '验证课后习题' });
+  await taskStatus.selectOption('doing');
+  await saved();
   await taskStatus.selectOption('done');
   await saved();
+  await taskStatus.waitFor({ state: 'detached' });
+  await page.getByRole('status').getByText('已归档「验证课后习题」', { exact: true }).waitFor();
+  await button('撤销归档').click();
+  await saved();
+  assert.equal(await taskStatus.inputValue(), 'doing');
+
+  const taskRow = page.locator('.course-tasks > li').filter({ hasText: '验证课后习题' });
+  await taskRow.getByRole('button', { name: '编辑任务' }).click();
+  await page.getByLabel('任务状态').selectOption('done');
+  await button('保存任务').click();
+  await saved();
+  await taskStatus.waitFor({ state: 'detached' });
   await page.setViewportSize({ width: 1280, height: 620 });
   const workspaceScroll = page.locator('.workspace');
   await workspaceScroll.evaluate((element) => { element.scrollTop = element.scrollHeight; });
@@ -1016,13 +1096,26 @@ try {
   await stop(child);
   child = await start(directory, port);
   await page.reload();
-  await page.getByText('验证课后习题', { exact: true }).waitFor();
-  assert.equal(await page.getByLabel('验证课后习题状态').inputValue(), 'done');
+  await page.getByRole('button', { name: /^归档 \d+$/u }).click();
+  await archivedTask.getByText('验证课后习题', { exact: true }).waitFor();
+  await archivedTask.getByText('使用本地测试笔记', { exact: true }).waitFor();
+  await archivedTask.getByText('截止日期 2026-12-01', { exact: true }).waitFor();
+  await archivedTask.getByRole('button', { name: '测试笔记', exact: true }).waitFor();
+  assert.equal(await taskStatus.count(), 0);
+  await archivedTask.getByRole('button', { name: '编辑任务' }).click();
+  await page.getByLabel('任务备注').fill('归档后更新的备注');
+  await button('保存任务').click();
+  await archivedTask.getByText('归档后更新的备注', { exact: true }).waitFor();
+  await archivedTask.getByRole('button', { name: '恢复任务：验证课后习题' }).click();
+  await archivedTask.waitFor({ state: 'detached' });
+  await taskArchive.getByRole('button', { name: '关闭' }).click();
+  await saved();
+  assert.equal(await taskStatus.inputValue(), 'todo');
   await page.getByText('标准基下的表示', { exact: false }).waitFor();
   await button('教材示例.pdf').click();
   await page.getByText('第 2 / 2 页', { exact: true }).waitFor();
   await button('关闭').click();
-  console.log('Edge E2E · C/D 通过：授权目录、两种原生 URI、Markdown 写入和对照冲突、PDF 页码、任务与进度重启。');
+  console.log('Edge E2E · C/D 通过：授权目录、两种原生 URI、Markdown 写入和对照冲突、PDF 页码、任务自动归档、撤销、恢复与重启。');
 
   const qiushiCatalog = 'https://www.qstheory.cn/20251231/2d916da295774130ac2fb223fd208895/c.html';
   const qiushiIssue = 'https://www.qstheory.cn/20261116/qiushi-issue/c.html';
@@ -1041,24 +1134,11 @@ try {
     assert.ok(pages.has(url), 'unexpected publisher address: ' + url);
     await route.fulfill({ json: { text: pages.get(url), status: 200 } });
   };
-  let publishersAvailable = false;
-  const homePages = await browser.newPage();
-  await homePages.route(origin + '/api/home-pages/public-source', (route) => publishersAvailable
-    ? servePublisher(route)
-    : route.fulfill({ status: 502, json: { code: 'source_unavailable', message: '资讯来源暂时无法访问。' } }));
-  await homePages.goto(origin + '/home-pages.html');
-  const mainMedia = homePages.locator('.hp-card').filter({ has: homePages.getByText('主流媒体', { exact: true }) });
-  await mainMedia.locator('.hp-card-subtitle').getByText('暂无文章', { exact: true }).waitFor();
-  assert.equal(await mainMedia.locator('.hp-media-skeleton').count(), 0);
-  publishersAvailable = true;
-  await mainMedia.getByRole('button', { name: '立即刷新', exact: true }).click();
-  await mainMedia.getByText('求是测试文章', { exact: true }).waitFor();
-  await mainMedia.getByText('浙江宣传丨' + zjxcTitle, { exact: true }).waitFor();
-  await homePages.close();
-  console.log('Edge E2E · Home Pages 媒体来源失败后结束占位，刷新可恢复两个频道。');
-
   await page.route(origin + '/api/home-pages/public-source', servePublisher);
-  await homeLink().click();
+  await page.goto(origin + '/#home-pages');
+  await button('管理组件').waitFor();
+  assert.equal(await page.getByRole('link', { name: 'Home Pages 原版' }).count(), 0);
+  assert.equal((await page.request.get(origin + '/home-pages.html')).status(), 404);
   await button('编辑首页').click();
   await button('添加组件').click();
   if (process.env.MLW_HOME_WIDGET_MENU) await page.screenshot({ path: process.env.MLW_HOME_WIDGET_MENU, animations: 'disabled' });
@@ -1087,6 +1167,27 @@ try {
     await saveCard(title);
   }
   const within = (title: string) => page.getByRole('region', { name: title, exact: true });
+  const stopwatch = within('计时器');
+  const stopwatchButton = (name: string) => stopwatch.getByRole('button', { name, exact: true });
+  const elapsed = stopwatch.getByRole('timer', { name: '累计用时' });
+  await stopwatchButton('开始').click();
+  await stopwatchButton('暂停').waitFor();
+  await page.clock.fastForward(65_000);
+  await page.reload();
+  await stopwatchButton('暂停').waitFor();
+  assert.match(await elapsed.innerText(), /^00:01:/u);
+  await stopwatchButton('暂停').click();
+  await stopwatchButton('继续').waitFor();
+  const pausedTime = await elapsed.innerText();
+  await page.clock.fastForward(60_000);
+  assert.equal(await elapsed.innerText(), pausedTime);
+  await stopwatchButton('继续').click();
+  await stopwatchButton('暂停').waitFor();
+  await page.clock.fastForward(60_000);
+  assert.match(await elapsed.innerText(), /^00:02:/u);
+  await stopwatchButton('重置').click();
+  await stopwatchButton('开始').waitFor();
+  assert.equal(await elapsed.innerText(), '00:00:00');
   await within('最近笔记').getByRole('button', { name: '2025-11-16 往年例子' }).waitFor();
   await within('全库统计').getByText('Markdown 笔记', { exact: true }).waitFor();
   await within('那年今日').getByRole('button', { name: '2025-11-16 往年例子' }).waitFor();
@@ -1127,10 +1228,22 @@ try {
   const boardTaskStatus = async () => (await read()).workspace.courses
     .find(({ id }) => id === 'linear-algebra')?.tasks.find(({ title }) => title === '看板新增测试')?.status;
   assert.equal(await boardTaskStatus(), 'doing');
-  await board.locator('li').filter({ hasText: '看板新增测试' })
-    .dragTo(board.getByRole('region', { name: '完成', exact: true }), { sourcePosition: { x: 5, y: 5 } });
+  const doneColumn = board.getByRole('region', { name: '完成', exact: true });
+  const [boardSave] = await Promise.all([
+    page.waitForResponse((response) => response.url() === workspaceApi && response.request().method() === 'PUT'),
+    board.locator('li').filter({ hasText: '看板新增测试' })
+      .dragTo(doneColumn, { sourcePosition: { x: 5, y: 5 } }),
+  ]);
+  assert.ok(boardSave.ok());
+  await doneColumn.getByText('看板新增测试', { exact: true }).waitFor();
   await saved();
   assert.equal(await boardTaskStatus(), 'done');
+  await courseLink('线性代数').click();
+  assert.equal(await page.getByLabel('看板新增测试状态').count(), 0);
+  await page.getByRole('button', { name: /^归档 \d+$/u }).click();
+  await taskArchive.getByText('看板新增测试', { exact: true }).waitFor();
+  await taskArchive.getByRole('button', { name: '关闭' }).click();
+  await homeLink().click();
 
   const sourceFixtures = [
     { title: '待办与日程', name: '计划.duowei', data: { fields: [{ id: 'title', name: '标题' }], records: [{ id: 'row', values: { title: '桌面计划测试' } }] }, rendered: '桌面计划测试' },
@@ -1182,7 +1295,7 @@ try {
   assert.ok(catalog.every(([id]) => savedCards.some((card) => card.id === id && !card.hidden)));
   await courseLink('线性代数').click();
   await heading('线性代数').waitFor();
-  console.log('Edge E2E · 13 种新增首页组件可添加，真实文件、任务联动、导入和刷新持久化通过。');
+  console.log('Edge E2E · 首页组件可添加，计时器、真实文件、任务联动、导入和刷新持久化通过。');
 
   await button('设置').click();
   await tab('备份与恢复').click();

@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>时间的尽头 · THE END OF TIME</title>
+<style>
+  :root {
+    --ink: #ece6d8;
+    --dim: rgba(236, 230, 216, 0.52);
+    --faint: rgba(236, 230, 216, 0.22);
+    --gold: #f3c27a;
+    --cold: #9cc0ff;
+    --serif: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", "SimSun", "Noto Serif", Georgia, serif;
+    --latin: "Cormorant Garamond", "EB Garamond", "Times New Roman", serif;
+    --mono: "SF Mono", "Cascadia Mono", Consolas, "Roboto Mono", monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%; overflow: hidden;
+    background: #000; color: var(--ink);
+    font-family: var(--serif);
+    -webkit-font-smoothing: antialiased;
+    user-select: none; -webkit-user-select: none;
+  }
+  #stage { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
+  #stage.dragging { cursor: grabbing; }
+  #stage.aim { cursor: pointer; }
+
+  #veil {
+    position: fixed; inset: 0; background: #000; pointer-events: none;
+    opacity: 1; transition: opacity 3.2s cubic-bezier(.2, .6, .2, 1); z-index: 5;
+  }
+  #veil.clear { opacity: 0; }
+
+  #ui {
+    position: fixed; inset: 0; pointer-events: none; z-index: 4;
+    transition: opacity 1.2s ease;
+  }
+  #ui.hidden > *:not(.tools) { opacity: 0 !important; pointer-events: none !important; }
+  #ui.hidden .tools { opacity: 0.34 !important; }
+
+  .title {
+    position: absolute; left: clamp(22px, 3.4vw, 56px); top: clamp(20px, 3.4vw, 52px);
+    opacity: 0; animation: rise 3.4s 1.2s cubic-bezier(.2, .7, .2, 1) forwards;
+  }
+  .title h1 {
+    margin: 0; font-weight: 400; font-size: clamp(26px, 3.1vw, 46px);
+    letter-spacing: 0.42em; margin-right: -0.42em;
+    text-shadow: 0 0 28px rgba(243, 194, 122, 0.35), 0 0 2px rgba(0, 0, 0, 0.6);
+  }
+  .title p {
+    margin: 14px 0 0; font-family: var(--latin); font-size: clamp(10px, 0.95vw, 13px);
+    letter-spacing: 0.72em; color: var(--dim); text-transform: uppercase;
+  }
+  .title .rule {
+    margin-top: 16px; width: 64px; height: 1px;
+    background: linear-gradient(90deg, var(--gold), transparent);
+  }
+
+  .tools {
+    position: absolute; right: clamp(22px, 3.4vw, 56px); top: clamp(22px, 3.6vw, 56px);
+    display: flex; gap: 22px; pointer-events: auto;
+    opacity: 0; animation: rise 3.4s 1.8s cubic-bezier(.2, .7, .2, 1) forwards;
+  }
+  .tools button {
+    all: unset; cursor: pointer; font-family: var(--serif); font-size: 12px; letter-spacing: 0.3em;
+    color: var(--dim); padding: 6px 2px; position: relative; transition: color .4s;
+  }
+  .tools button::after {
+    content: ""; position: absolute; left: 0; right: 0.3em; bottom: 2px; height: 1px;
+    background: currentColor; transform: scaleX(0); transform-origin: left; transition: transform .5s cubic-bezier(.2, .7, .2, 1);
+  }
+  .tools button:hover { color: var(--ink); }
+  .tools button:hover::after, .tools button.on::after { transform: scaleX(1); }
+  .tools button.on { color: var(--gold); }
+
+  .readout {
+    position: absolute; left: clamp(22px, 3.4vw, 56px); bottom: clamp(22px, 3.6vw, 54px);
+    font-size: 12px; line-height: 2.1; letter-spacing: 0.24em; color: var(--dim);
+    opacity: 0; animation: rise 3.4s 2.2s cubic-bezier(.2, .7, .2, 1) forwards;
+  }
+  .readout .k { display: inline-block; min-width: 5.2em; color: var(--faint); }
+  .readout .v { font-family: var(--mono); letter-spacing: 0.08em; color: var(--ink); font-size: 11.5px; }
+  .readout .v sup { font-size: 8px; }
+
+  .timeline {
+    position: absolute; left: 50%; bottom: clamp(26px, 4.4vw, 62px); transform: translateX(-50%);
+    width: min(46vw, 640px); min-width: 300px; pointer-events: auto;
+    opacity: 0; animation: rise 3.4s 2.4s cubic-bezier(.2, .7, .2, 1) forwards;
+  }
+  .era {
+    text-align: center; font-size: 15px; letter-spacing: 0.6em; margin-right: -0.6em;
+    height: 1.6em; margin-bottom: 18px; color: var(--ink);
+    text-shadow: 0 0 18px rgba(0, 0, 0, 0.9);
+    transition: opacity .6s ease, letter-spacing 1.6s ease, color 1.2s ease;
+  }
+  .era.swap { opacity: 0; letter-spacing: 1.1em; }
+  .era.final { color: var(--gold); text-shadow: 0 0 24px rgba(243, 194, 122, 0.55); }
+  .track { position: relative; height: 26px; cursor: ew-resize; touch-action: none; }
+  .track .line {
+    position: absolute; left: 0; right: 0; top: 50%; height: 1px;
+    background: linear-gradient(90deg, rgba(243, 194, 122, 0.75), rgba(236, 230, 216, 0.3) 55%, rgba(156, 192, 255, 0.7));
+  }
+  .track .ticks {
+    position: absolute; left: 0; right: 0; top: 50%; height: 7px; transform: translateY(-50%);
+    background: repeating-linear-gradient(90deg, var(--faint) 0 1px, transparent 1px 10%);
+    -webkit-mask-image: linear-gradient(90deg, #000 0 1px, transparent 1px);
+    mask-image: linear-gradient(90deg, #000 0 1px, transparent 1px);
+    opacity: 0.55;
+  }
+  .track .fill {
+    position: absolute; left: 0; top: 50%; height: 1px; width: 0;
+    background: #fff; box-shadow: 0 0 10px 1px rgba(255, 255, 255, 0.7);
+  }
+  .track .knob {
+    position: absolute; top: 50%; left: 0; width: 9px; height: 9px; margin: -4.5px 0 0 -4.5px;
+    transform: rotate(45deg); background: #fff;
+    box-shadow: 0 0 14px 3px rgba(255, 244, 224, 0.85), 0 0 40px 8px rgba(243, 194, 122, 0.35);
+    transition: transform .3s ease;
+  }
+  .track:hover .knob, .track.active .knob { transform: rotate(45deg) scale(1.35); }
+  .ends {
+    display: flex; justify-content: space-between; margin-top: 8px;
+    font-size: 11px; letter-spacing: 0.5em; color: var(--faint);
+  }
+  .ends span:first-child { color: rgba(243, 194, 122, 0.75); }
+  .ends span:last-child { color: rgba(156, 192, 255, 0.75); margin-right: -0.5em; }
+
+  .hints {
+    position: absolute; right: clamp(22px, 3.4vw, 56px); bottom: clamp(22px, 3.6vw, 54px);
+    font-size: 12px; line-height: 2.1; letter-spacing: 0.24em; color: var(--dim); text-align: right;
+    opacity: 0; animation: rise 3.4s 2.6s cubic-bezier(.2, .7, .2, 1) forwards;
+  }
+  .hints b { font-weight: 400; color: var(--ink); margin-left: 1em; }
+
+  .rewind {
+    position: absolute; left: 50%; top: clamp(26px, 4.6vw, 70px); transform: translateX(-50%);
+    font-size: 12px; letter-spacing: 0.6em; color: var(--cold); opacity: 0;
+    transition: opacity .5s ease; text-shadow: 0 0 16px rgba(156, 192, 255, 0.7);
+  }
+  .rewind.on { opacity: 1; }
+
+  #fallback {
+    position: fixed; inset: 0; display: none; align-items: center; justify-content: center;
+    text-align: center; padding: 10vw; font-size: 15px; line-height: 2.2; letter-spacing: 0.3em; color: var(--dim); z-index: 9;
+    background: radial-gradient(ellipse at center, #0b0d14, #000 70%);
+  }
+
+  @keyframes rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+  .timeline { animation-name: rise-c; }
+  @keyframes rise-c { from { opacity: 0; transform: translate(-50%, 10px); } to { opacity: 1; transform: translate(-50%, 0); } }
+
+  @media (max-width: 860px) {
+    .hints, .readout { display: none; }
+    .timeline { width: 82vw; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .title, .tools, .readout, .timeline, .hints { animation-duration: 0.01s; animation-delay: 0s; }
+  }
+</style>
+</head>
+<body>
+<canvas id="stage" aria-label="时间的尽头 — 交互式三维场景"></canvas>
+<div id="veil"></div>
+
+<div id="ui">
+  <header class="title">
+    <h1>时间的尽头</h1>
+    <div class="rule"></div>
+    <p>The End of Time</p>
+  </header>
+
+  <nav class="tools">
+    <button id="btn-sound" type="button" title="声音 (M)">声音</button>
+    <button id="btn-auto" type="button" class="on" title="自动演化 (A)">自动</button>
+    <button id="btn-hud" type="button" title="隐藏界面 (H)">界面</button>
+  </nav>
+
+  <div class="rewind" id="rewind">◁◁&nbsp;&nbsp;回溯</div>
+
+  <div class="readout">
+    <div><span class="k">熵</span><span class="v" id="ro-entropy">0.000</span></div>
+    <div><span class="k">宇宙年龄</span><span class="v" id="ro-age">10<sup>6</sup> 年</span></div>
+    <div><span class="k">时间流速</span><span class="v" id="ro-rate">×1.00</span></div>
+  </div>
+
+  <div class="timeline">
+    <div class="era" id="era">创生 · 第一缕光</div>
+    <div class="track" id="track">
+      <div class="line"></div>
+      <div class="ticks"></div>
+      <div class="fill" id="fill"></div>
+      <div class="knob" id="knob"></div>
+    </div>
+    <div class="ends"><span>创生</span><span>尽头</span></div>
+  </div>
+
+  <div class="hints">
+    <div>拖拽<b>环绕</b></div>
+    <div>滚轮<b>远近</b></div>
+    <div>长按<b>回溯</b></div>
+    <div>点击奇点<b>坍缩</b></div>
+  </div>
+</div>
+
+<div id="fallback">此作品需要 WebGL 2。<br>请使用较新版本的 Chrome、Edge 或 Firefox，并确认已启用硬件加速。</div>
+
+<script>/*__APP_JS__*/</script>
+</body>
+</html>

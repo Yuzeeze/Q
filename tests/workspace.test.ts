@@ -1,12 +1,17 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs/promises';
+import { mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout } from 'node:timers/promises';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { externalAction, resourceSchema } from '../shared/actions.ts';
 import { snapshotSchema, workspaceSchema } from '../shared/workspace.ts';
 import { createApp } from '../server/app.ts';
+import { atomicWrite, withWriteLock } from '../server/filesystem.ts';
 import { createStore } from '../server/store.ts';
 import { applyCourseTreeAction } from '../src/features/courses/courseExplorer.ts';
 
@@ -68,6 +73,122 @@ test('corrupt primary and missing primary with a backup never seed over existing
   await rm(primary);
   await assert.rejects(createStore(directory).load(), { code: 'missing_workspace' });
   await assert.rejects(readFile(primary), { code: 'ENOENT' });
+});
+
+test('stale write locks are recovered while live locks still reject concurrent writes', async (t) => {
+  const fresh = async () => {
+    const directory = await temporaryDirectory(t);
+    return { store: createStore(directory), lock: join(directory, 'workspace.lock') };
+  };
+
+  const dead = await fresh();
+  await writeFile(dead.lock, JSON.stringify({ pid: 999_999_999, at: Date.now() }));
+  assert.equal((await dead.store.load()).workspace.courses.length, 5);
+  await assert.rejects(readFile(dead.lock), { code: 'ENOENT' });
+
+  const oldLive = await fresh();
+  const oldHolder = JSON.stringify({ pid: process.pid, at: Date.now() - 60_000 });
+  await writeFile(oldLive.lock, oldHolder);
+  await assert.rejects(oldLive.store.load(), { code: 'store_busy' });
+  assert.equal(await readFile(oldLive.lock, 'utf8'), oldHolder);
+
+  const legacy = await fresh();
+  await writeFile(legacy.lock, '');
+  const past = new Date(Date.now() - 60_000);
+  await utimes(legacy.lock, past, past);
+  assert.equal((await legacy.store.load()).workspace.courses.length, 5);
+
+  const live = await fresh();
+  await writeFile(live.lock, JSON.stringify({ pid: process.pid, at: Date.now() }));
+  await assert.rejects(live.store.load(), { code: 'store_busy' });
+
+  const acquiring = await fresh();
+  await writeFile(acquiring.lock, '');
+  await assert.rejects(acquiring.store.load(), { code: 'store_busy' });
+
+  const held = await fresh();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const first = withWriteLock(held.lock, async () => {
+    await gate;
+    return 'done';
+  });
+  let acquired = false;
+  for (let i = 0; i < 200 && !acquired; i += 1) {
+    const contents = await readFile(held.lock, 'utf8').catch(() => '');
+    acquired = contents.includes(`"pid":${process.pid}`);
+    if (!acquired) await setTimeout(5);
+  }
+  assert.ok(acquired);
+  await assert.rejects(withWriteLock(held.lock, async () => 'intruder'), { code: 'store_busy' });
+  release();
+  assert.equal(await first, 'done');
+  await assert.rejects(readFile(held.lock), { code: 'ENOENT' });
+});
+
+test('concurrent processes recovering the same stale write lock allow only one writer', async (t) => {
+  const directory = await temporaryDirectory(t);
+  const workerScript = `
+    import { pathToFileURL } from 'node:url';
+    import { setTimeout } from 'node:timers/promises';
+    const { withWriteLock } = await import(pathToFileURL(process.env.FS_MODULE).href);
+    const wait = Number(process.env.START_AT) - Date.now();
+    if (wait > 0) await setTimeout(wait);
+    try {
+      await withWriteLock(process.env.LOCK_PATH, async () => {
+        await setTimeout(90);
+      });
+      process.stdout.write('ENTERED\\n');
+    } catch (error) {
+      process.stdout.write((error?.code || 'ERR') + '\\n');
+    }
+  `;
+  const fsModule = join(process.cwd(), 'server', 'filesystem.ts');
+  for (let round = 0; round < 3; round += 1) {
+    const lock = join(directory, `race-${round}.lock`);
+    await writeFile(lock, JSON.stringify({ pid: 999_999, at: Date.now() - 60_000 }));
+    const startAt = Date.now() + 180;
+    const outcomes = await Promise.all(Array.from({ length: 4 }, () => new Promise<string>((resolve, reject) => {
+      const child = spawn(process.execPath, ['--input-type=module', '-e', workerScript], {
+        env: { ...process.env, FS_MODULE: fsModule, LOCK_PATH: lock, START_AT: String(startAt) },
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      let out = '';
+      let err = '';
+      child.stdout.on('data', (chunk) => { out += String(chunk); });
+      child.stderr.on('data', (chunk) => { err += String(chunk); });
+      child.once('error', reject);
+      child.once('exit', (code) => code === 0 ? resolve(out.trim()) : reject(new Error(err || 'exit ' + code)));
+    })));
+    assert.equal(outcomes.filter((value) => value === 'ENTERED').length, 1, 'round ' + round + ': ' + outcomes.join(','));
+    assert.equal(outcomes.filter((value) => value === 'store_busy').length, 3, 'round ' + round + ': ' + outcomes.join(','));
+    await assert.rejects(readFile(lock), { code: 'ENOENT' });
+  }
+});
+
+test('atomic replacement checks the file again after a transient rename failure', async (t) => {
+  const directory = await temporaryDirectory(t);
+  const target = join(directory, 'document.md');
+  await writeFile(target, 'opened text');
+  const rename = t.mock.method(fs, 'rename', async () => {
+    await writeFile(target, 'external edit');
+    throw Object.assign(new Error('temporarily busy'), { code: 'EBUSY' });
+  });
+  syncBuiltinESMExports();
+  let checks = 0;
+  try {
+    await assert.rejects(atomicWrite(target, 'draft text', undefined, async () => {
+      checks += 1;
+      if (await readFile(target, 'utf8') !== 'opened text') throw new Error('file changed');
+    }), /file changed/u);
+    assert.equal(checks, 2);
+    assert.equal(rename.mock.callCount(), 1);
+    assert.equal(await readFile(target, 'utf8'), 'external edit');
+  } finally {
+    rename.mock.restore();
+    syncBuiltinESMExports();
+  }
 });
 
 test('API rejects untrusted Host/Origin and stale concurrent edits', async (t) => {

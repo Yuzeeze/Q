@@ -12,7 +12,7 @@ export const loadNote = (location: FileLocation, signal?: AbortSignal) => api<No
 export const saveNote = (location: FileLocation, text: string, version: string) =>
   api<NoteSaveResult>('/api/note', 'PUT', { rootId: location.rootId, path: location.path, text, version });
 
-export function pdfResourceUrl(location: FileLocation) {
+function pdfResourceUrl(location: FileLocation) {
   if (!isPagesDemo) return '/api/pdf?' + query(location);
   return location.rootId === DEMO_ROOT_ID && location.path === '教材示例.pdf'
     ? import.meta.env.BASE_URL + 'demo-material.pdf' : '';

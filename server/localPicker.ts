@@ -58,6 +58,7 @@ function startWindowsPicker(systemRoot: string) {
   child.once('exit', stop);
   child.stdin.on('error', stop);
   const lines = createInterface({ input: child.stdout });
+  lines.on('error', stop);
   lines.once('close', stop);
   lines.on('line', (line) => {
     if (line === 'ready') {

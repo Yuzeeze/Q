@@ -1,7 +1,7 @@
 import type { MouseEvent } from 'react';
 import type { Course, ExplorerDates } from '../../shared/workspace.ts';
 
-export type WorkspaceRoute = { page: 'home' } | { page: 'home-pages' } | { page: 'course'; id?: string };
+export type WorkspaceRoute = { page: 'home' } | { page: 'course'; id?: string };
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
 
@@ -29,7 +29,6 @@ export function courseAddresses(courses: Course[], dates?: Record<string, Explor
 }
 
 export function readWorkspaceRoute(hash: string): WorkspaceRoute {
-  if (hash === '#home-pages') return { page: 'home-pages' };
   if (hash === '#course') return { page: 'course' };
   if (hash.startsWith('#course/') && hash.length < 1800) {
     try {

@@ -407,8 +407,14 @@ export function CourseSidebar({ visible, courses, explorer = emptyExplorer, curr
     onSelect={() => { menuAction.current = action; }}>
     <Icon className="tool-icon" aria-hidden="true" />{label}
   </DropdownMenu.Item>;
-  const clipboard = (value: string) => void navigator.clipboard.writeText(value).then(
-    () => setNotice('已复制'), () => setNotice('无法复制到剪贴板。'));
+  async function clipboard(value: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      setNotice('已复制');
+    } catch {
+      setNotice('无法复制到剪贴板。');
+    }
+  }
   const bookmarks = explorer.bookmarks.flatMap((key) => {
     const item = itemFromKey(key);
     const course = item.kind === 'course' ? courses.find(({ id, archived }) => id === item.key && !archived) : undefined;
@@ -417,7 +423,7 @@ export function CourseSidebar({ visible, courses, explorer = emptyExplorer, curr
     return [];
   });
 
-  return <aside className="sidebar" id="course-sidebar" hidden={!visible} ref={sidebar}
+  return <aside className="sidebar" id="course-sidebar" data-open={visible ? 'true' : 'false'} ref={sidebar}
     onContextMenu={(event) => {
       if (!(event.target as HTMLElement).closest('input, button, a, summary, dialog, [role=menu]')) rowContext(event);
     }}

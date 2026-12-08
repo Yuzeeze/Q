@@ -60,7 +60,7 @@ export const resourceSchema = z.discriminatedUnion('kind', [
 ]);
 export type Resource = z.infer<typeof resourceSchema>;
 
-export function obsidianOpenUri(vault: string, file = ''): string {
+function obsidianOpenUri(vault: string, file = ''): string {
   const uri = 'obsidian://open?vault=' + encodeURIComponent(vault);
   return file ? uri + '&file=' + encodeURIComponent(file) : uri;
 }

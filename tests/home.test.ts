@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { appearanceSchema, defaultAppearance } from '../shared/appearance.ts';
-import { defaultHome, finishFocus, focusRemaining, getHomeLayout, homeSchema, localDay, recordDay, streak } from '../shared/home.ts';
+import { defaultHome, defaultWelcomeWeather, finishFocus, focusRemaining, getHomeLayout, homeSchema, localDay, recordDay, stopwatchElapsed, streak } from '../shared/home.ts';
 import { homeWidgetIds } from '../shared/homeWidgets.ts';
 import { parseDashboardImport } from '../src/features/home/homeImport.ts';
 import { noteSection } from '../src/features/home/homeNotes.ts';
+import { findBestDropTarget, packHomeGrid } from '../src/features/home/packHomeGrid.ts';
+import { applyWeatherToSky, formatMinuteClock, getWelcomeSky, getWelcomeSkyAtMinute, localMinuteOfDay, skyPresets } from '../src/features/home/welcomeSky.ts';
+import { fetchLiveWeather, formatTemperature, mapWmoCode, parseCoordinates } from '../src/features/home/welcomeWeather.ts';
 import { defaultPluginLibrary, installPlugin } from '../shared/plugins.ts';
 import { emptyCourse, workspaceSchema } from '../shared/workspace.ts';
 import { appearanceVariables, contrast, fonts } from '../src/features/settings/appearanceStyle.ts';
@@ -31,16 +34,20 @@ test('home layout preserves card choices and validates persisted entries', () =>
   const library = { ...defaultPluginLibrary, packages: [plugin] };
   const layout = getHomeLayout(undefined, library);
   assert.deepEqual(layout.map(({ id }) => id), ['welcome', 'habits', 'focus', 'tasks', ...homeWidgetIds, 'plugin:counter']);
-  assert.equal(homeWidgetIds.length, 13);
+  assert.equal(homeWidgetIds.length, 14);
+  assert.deepEqual(layout.find(({ id }) => id === 'stopwatch'), { id: 'stopwatch', columns: 4, hidden: true });
   assert.ok(layout.slice(4).every(({ hidden }) => hidden));
   assert.equal(layout.at(-1)?.hidden, true);
-  const options = { ...defaultHome, layout: [{ id: 'habits', columns: 8, hidden: true }, ...layout.filter(({ id }) => id !== 'habits')] };
+  const options = { ...defaultHome, layout: [{ id: 'habits', columns: 7, height: 320, hidden: true }, ...layout.filter(({ id }) => id !== 'habits')] };
   const restored = homeSchema.parse(JSON.parse(JSON.stringify(options)));
   assert.deepEqual(restored, options);
   assert.deepEqual(getHomeLayout(restored.layout, { ...library, packages: [{ ...plugin, showOnHome: true }] }).at(-1),
     { id: 'plugin:counter', columns: 6, hidden: false });
   assert.equal(homeSchema.safeParse({ ...options, layout: [...layout, layout[0]] }).success, false);
+  assert.equal(homeSchema.safeParse({ ...options, layout: [{ ...layout[0], columns: 2 }] }).success, false);
   assert.equal(homeSchema.safeParse({ ...options, layout: [{ ...layout[0], columns: 13 }] }).success, false);
+  assert.equal(homeSchema.safeParse({ ...options, layout: [{ ...layout[0], height: 80 }] }).success, false);
+  assert.equal(homeSchema.safeParse({ ...options, layout: [{ ...layout[0], height: 1400 }] }).success, false);
 });
 
 test('homepage imports actual field shapes from the three Obsidian integration sources', () => {
@@ -103,6 +110,28 @@ test('focus completion uses the saved deadline and counts each focus session onc
   assert.deepEqual(finishFocus(breakTimer, end + 1000).focusHistory, completed.focusHistory);
 });
 
+test('focus remains pausable when the clock moves backward', () => {
+  const now = Date.UTC(2026, 10, 16, 12);
+  const home = homeSchema.parse({ ...defaultHome, timer: {
+    mode: 'short', deadline: now + 3_600_000, seconds: 300, label: '',
+  } });
+  const paused = { ...home.timer, deadline: null, seconds: focusRemaining(home.timer, now) };
+  assert.equal(paused.seconds, 300);
+  assert.equal(focusRemaining({ ...paused, seconds: 9999 }, now), 300);
+  assert.equal(homeSchema.safeParse({ ...home, timer: paused }).success, true);
+});
+
+test('running stopwatch can be paused at the saved duration limit', () => {
+  const now = Date.UTC(2026, 10, 16, 12);
+  const stopwatch = { elapsedMs: Number.MAX_SAFE_INTEGER - 10, startedAt: now };
+  const home = homeSchema.parse({ ...defaultHome, widgets: { stopwatch } });
+  assert.equal(stopwatchElapsed(stopwatch, now - 30), stopwatch.elapsedMs);
+  assert.equal(stopwatchElapsed(stopwatch, now + 5), stopwatch.elapsedMs + 5);
+  const elapsedMs = stopwatchElapsed(stopwatch, now + 30);
+  assert.equal(elapsedMs, Number.MAX_SAFE_INTEGER);
+  assert.equal(homeSchema.safeParse({ ...home, widgets: { stopwatch: { elapsedMs, startedAt: null } } }).success, true);
+});
+
 test('appearance font choices have distinct Chinese faces before their shared fallbacks', () => {
   assert.equal(new Set(Object.values(fonts).map(({ stack }) => stack)).size, 4);
   for (const [key, family] of Object.entries({ system: '"Microsoft YaHei UI"', sans: 'DengXian', serif: 'SimSun', mono: 'SimHei' })) {
@@ -151,4 +180,226 @@ test('glass dialog foreground colors retain contrast at maximum transparency', (
       }
     }
   }
+});
+
+test('welcome sky interpolates valid colors across 24 hours and wraps midnight smoothly', () => {
+  const hex = /^#[0-9a-f]{6}$/u;
+  const rgb = (value: string) => [1, 3, 5].map((i) => parseInt(value.slice(i, i + 2), 16));
+  const dist = (a: string, b: string) => rgb(a).reduce((sum, channel, i) => sum + Math.abs(channel - rgb(b)[i]), 0);
+
+  for (let minute = 0; minute < 1440; minute += 15) {
+    const sky = getWelcomeSkyAtMinute(minute);
+    assert.match(sky.colorA, hex);
+    assert.match(sky.colorB, hex);
+    assert.match(sky.colorC, hex);
+    assert.ok(sky.dayProgress >= 0 && sky.dayProgress <= 1);
+  }
+  const beforeMidnight = getWelcomeSkyAtMinute(1439);
+  const atMidnight = getWelcomeSkyAtMinute(0);
+  assert.ok(dist(beforeMidnight.colorA, atMidnight.colorA) <= 3);
+  assert.ok(dist(beforeMidnight.colorB, atMidnight.colorB) <= 3);
+
+  const dawn = getWelcomeSkyAtMinute(skyPresets.find((p) => p.phase === 'dawn')!.minute);
+  const dusk = getWelcomeSkyAtMinute(skyPresets.find((p) => p.phase === 'dusk')!.minute);
+  const night = getWelcomeSkyAtMinute(skyPresets.find((p) => p.phase === 'night')!.minute);
+  assert.equal(skyPresets.length, 6);
+  assert.ok(dist(dawn.colorA, night.colorA) > 120);
+  assert.ok(dist(dusk.colorA, night.colorA) > 120);
+
+  const rainyAfternoon = applyWeatherToSky(getWelcomeSkyAtMinute(810), 'rain');
+  assert.match(rainyAfternoon.colorA, hex);
+  assert.notEqual(rainyAfternoon.colorA, getWelcomeSkyAtMinute(810).colorA);
+  assert.equal(rainyAfternoon.poem, '细雨微凉');
+  const [dr, , db] = rgb(applyWeatherToSky(getWelcomeSkyAtMinute(1080), 'rain').colorA);
+  assert.ok(db > dr, 'rainy dusk primary sky stays cool & clear instead of muddy brown');
+  assert.equal(applyWeatherToSky(getWelcomeSkyAtMinute(810), 'cloudy').poem, '云淡风轻');
+  assert.equal(applyWeatherToSky(night, 'clear').colorA, night.colorA);
+
+  // Real local sunrise/sunset adapts phases accurately across seasons & longitudes.
+  const nanjingWinter = { sunriseMinute: 6 * 60 + 51, sunsetMinute: 17 * 60 + 1 };
+  assert.equal(getWelcomeSkyAtMinute(6 * 60 + 40, nanjingWinter).phase, 'dawn');
+  assert.equal(getWelcomeSkyAtMinute(10 * 60, nanjingWinter).phase, 'morning');
+  assert.equal(getWelcomeSkyAtMinute(14 * 60, nanjingWinter).phase, 'afternoon');
+  assert.equal(getWelcomeSkyAtMinute(17 * 60 + 1, nanjingWinter).phase, 'dusk');
+  assert.equal(getWelcomeSkyAtMinute(18 * 60, nanjingWinter).phase, 'evening');
+  assert.equal(getWelcomeSkyAtMinute(18 * 60, nanjingWinter).label, '入夜');
+  assert.equal(getWelcomeSkyAtMinute(22 * 60 + 21, nanjingWinter).phase, 'night');
+  assert.equal(getWelcomeSkyAtMinute(22 * 60 + 21, nanjingWinter).label, '深夜');
+  for (let minute = 0; minute < 1440; minute += 15) {
+    const s = getWelcomeSkyAtMinute(minute, nanjingWinter);
+    assert.match(s.colorA, hex);
+    assert.match(s.colorB, hex);
+    assert.match(s.colorC, hex);
+  }
+  assert.ok(dist(getWelcomeSkyAtMinute(1439, nanjingWinter).colorA, getWelcomeSkyAtMinute(0, nanjingWinter).colorA) <= 3);
+
+  const urumqiWinter = { sunriseMinute: 9 * 60 + 42, sunsetMinute: 18 * 60 + 34 };
+  assert.equal(getWelcomeSkyAtMinute(8 * 60 + 30, urumqiWinter).phase, 'night');
+  assert.equal(getWelcomeSkyAtMinute(9 * 60 + 30, urumqiWinter).phase, 'dawn');
+  assert.equal(getWelcomeSkyAtMinute(18 * 60 + 30, urumqiWinter).phase, 'dusk');
+
+  const utcMoment = new Date('2026-12-08T14:21:00Z'); // 22:21 UTC+8, 14:21 UTC+0
+  assert.equal(formatMinuteClock(localMinuteOfDay(utcMoment, 8 * 3600)), '22:21');
+  assert.equal(formatMinuteClock(localMinuteOfDay(utcMoment, 0)), '14:21');
+  assert.equal(getWelcomeSky(utcMoment, { solar: nanjingWinter, utcOffsetSeconds: 8 * 3600 }).phase, 'night');
+  assert.equal(getWelcomeSky(utcMoment, { solar: { sunriseMinute: 7 * 60 + 53, sunsetMinute: 15 * 60 + 52 }, utcOffsetSeconds: 0 }).phase, 'afternoon');
+});
+
+test('welcome weather validates schema, parses WMO codes and fetches via public-source proxy', async (t) => {
+  const valid = homeSchema.parse({
+    ...defaultHome,
+    welcome: { clock: true, courseCount: true, weather: { ...defaultWelcomeWeather, enabled: true, mode: 'manual', condition: 'rain', temperature: '14', note: '上海' } },
+  });
+  assert.equal(valid.welcome?.weather?.condition, 'rain');
+  assert.equal(homeSchema.safeParse({
+    ...defaultHome,
+    welcome: { clock: true, courseCount: true, weather: { ...defaultWelcomeWeather, condition: 'tornado' } },
+  }).success, false);
+
+  assert.equal(mapWmoCode(0).condition, 'clear');
+  assert.equal(mapWmoCode(0, 40).condition, 'wind');
+  assert.equal(mapWmoCode(61).condition, 'rain');
+  assert.equal(mapWmoCode(73).condition, 'snow');
+  assert.equal(mapWmoCode(95).condition, 'storm');
+  assert.deepEqual(parseCoordinates('31.23， 121.47'), { latitude: 31.23, longitude: 121.47 });
+  assert.equal(parseCoordinates('95, 120'), null);
+  assert.equal(formatTemperature('18', 'c'), '18°C');
+  assert.equal(formatTemperature('12~19', 'f'), '12~19°F');
+  assert.equal(formatTemperature('21℃', 'c'), '21℃');
+
+  const urls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (_input: unknown, init?: RequestInit) => {
+    const payload = JSON.parse(String(init?.body ?? '{}')) as { url: string };
+    urls.push(payload.url);
+    if (payload.url.startsWith('https://geocoding-api.open-meteo.com/')) {
+      return Response.json({ text: JSON.stringify({ results: [{ name: '上海', latitude: 31.23, longitude: 121.47 }] }) });
+    }
+    return Response.json({
+      text: JSON.stringify({
+        utc_offset_seconds: 28800,
+        current: { temperature_2m: 16.4, apparent_temperature: 14.8, weather_code: 61, wind_speed_10m: 12, is_day: 1 },
+        daily: { sunrise: ['2026-12-08T06:41'], sunset: ['2026-12-08T16:52'] },
+      }),
+    });
+  });
+
+  const live = await fetchLiveWeather('上海', 'c', true);
+  assert.equal(live.city, '上海');
+  assert.equal(live.condition, 'rain');
+  assert.equal(live.temperature, 16);
+  assert.equal(live.feelsLike, 15);
+  assert.equal(live.sunrise, '06:41');
+  assert.equal(live.sunset, '16:52');
+  assert.equal(live.sunriseMinute, 6 * 60 + 41);
+  assert.equal(live.sunsetMinute, 16 * 60 + 52);
+  assert.equal(live.utcOffsetSeconds, 28800);
+  assert.match(urls[1], /daily=sunrise,sunset&forecast_days=1/u);
+  assert.equal(urls.length, 2);
+  // Cached hit avoids extra network requests.
+  const cached = await fetchLiveWeather('上海', 'c', false);
+  assert.equal(cached.temperature, 16);
+  assert.equal(urls.length, 2);
+});
+
+test('packHomeGrid fills right-column space under short cards and aligns symmetric sibling rows', () => {
+  // Tall left RSS (560px) + short right pulse (220px) + hydro (290px) -> hydro packs right under pulse!
+  const dense = packHomeGrid([
+    { id: 'media', columns: 6, height: 560, locked: false },
+    { id: 'plugin:today-pulse', columns: 6, height: 220, locked: true },
+    { id: 'plugin:hydration-break', columns: 6, height: 290, locked: false },
+    { id: 'plugin:ebbinghaus-review', columns: 6, height: 280, locked: false },
+  ], 16, 12);
+  const byId = new Map(dense.slots.map((s) => [s.id, s]));
+  assert.deepEqual(byId.get('plugin:today-pulse'), {
+    id: 'plugin:today-pulse', colStart: 6, colSpan: 6, top: 0, height: 220, stretched: false,
+  });
+  assert.deepEqual(byId.get('plugin:hydration-break'), {
+    id: 'plugin:hydration-break', colStart: 6, colSpan: 6, top: 236, height: 290, stretched: false,
+  });
+  assert.equal(byId.get('plugin:ebbinghaus-review')?.top, 542);
+
+  // Default balanced 4-card home stretches unlocked short sibling (delta 90 <= 180)
+  const sym = packHomeGrid([
+    { id: 'welcome', columns: 12, height: 220, locked: false },
+    { id: 'habits', columns: 12, height: 260, locked: false },
+    { id: 'focus', columns: 6, height: 240, locked: false },
+    { id: 'tasks', columns: 6, height: 150, locked: false },
+  ], 16, 12);
+  const tasksSlot = sym.slots.find((s) => s.id === 'tasks')!;
+  assert.equal(tasksSlot.height, 240);
+  assert.equal(tasksSlot.stretched, true);
+
+  // Does not bloat a short card beside a very tall neighbor (delta > 180)
+  const asym = packHomeGrid([
+    { id: 'media', columns: 6, height: 560, locked: false },
+    { id: 'tasks', columns: 6, height: 180, locked: false },
+  ], 16, 12);
+  assert.equal(asym.slots.find((s) => s.id === 'tasks')?.height, 180);
+});
+
+test('findBestDropTarget supports left-grip overlap, direct pointer hit, and empty right-column pocket snap', () => {
+  // User drags left card via far-left grip (cursor still in left column at x=160), right 30% overlaps right card
+  const overlapHit = findBestDropTarget({
+    dragId: 'plugin:hydration-break',
+    pointer: { x: 160, y: 610 },
+    dragRect: { left: 140, top: 580, width: 500, height: 280 },
+    sourceRect: { left: 0, top: 580, width: 500, height: 280 },
+    candidates: [
+      { id: 'media', left: 0, top: 0, width: 500, height: 560 },
+      { id: 'plugin:today-pulse', left: 516, top: 0, width: 500, height: 220 },
+      { id: 'plugin:ebbinghaus-review', left: 516, top: 580, width: 500, height: 280 },
+    ],
+    packItems: [],
+    gridWidth: 1016,
+    gap: 16,
+  });
+  assert.equal(overlapHit?.id, 'plugin:ebbinghaus-review');
+  assert.equal(overlapHit?.reason, 'overlap');
+
+  // Dragging into empty right-column pocket below a short card separated by a full-width card
+  const packItems = [
+    { id: 'media' as const, columns: 6, height: 560, locked: false },
+    { id: 'plugin:today-pulse' as const, columns: 6, height: 220, locked: true },
+    { id: 'habits' as const, columns: 12, height: 240, locked: false },
+    { id: 'plugin:hydration-break' as const, columns: 6, height: 280, locked: false },
+  ];
+  const pocketHit = findBestDropTarget({
+    dragId: 'plugin:hydration-break',
+    pointer: { x: 540, y: 270 },
+    dragRect: { left: 520, top: 240, width: 500, height: 280 },
+    sourceRect: { left: 0, top: 832, width: 500, height: 280 },
+    candidates: [
+      { id: 'media', left: 0, top: 0, width: 500, height: 560 },
+      { id: 'plugin:today-pulse', left: 516, top: 0, width: 500, height: 220 },
+      { id: 'habits', left: 0, top: 576, width: 1016, height: 240 },
+    ],
+    packItems,
+    gridWidth: 1016,
+    gap: 16,
+  });
+  assert.equal(pocketHit?.id, 'habits');
+  assert.equal(pocketHit?.reason, 'pocket');
+
+  // Grazing bottom-right edge of tall left card `media` while dragging right-column card does NOT yank it to top-left
+  const packedPocket = [
+    { id: 'media' as const, columns: 6, height: 560, locked: false },
+    { id: 'focus' as const, columns: 6, height: 224, locked: true },
+    { id: 'stopwatch' as const, columns: 6, height: 240, locked: true },
+    { id: 'habits' as const, columns: 12, height: 240, locked: false },
+  ];
+  const graze = findBestDropTarget({
+    dragId: 'stopwatch',
+    pointer: { x: 460, y: 380 },
+    dragRect: { left: 440, top: 356, width: 500, height: 240 },
+    sourceRect: { left: 516, top: 240, width: 500, height: 240 },
+    candidates: [
+      { id: 'media', left: 0, top: 0, width: 500, height: 560 },
+      { id: 'focus', left: 516, top: 0, width: 500, height: 224 },
+      { id: 'habits', left: 0, top: 576, width: 1016, height: 240 },
+    ],
+    packItems: packedPocket,
+    gridWidth: 1016,
+    gap: 16,
+  });
+  assert.equal(graze, undefined);
 });

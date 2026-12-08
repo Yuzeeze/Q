@@ -5,6 +5,7 @@ import { PluginPanel } from '../plugins/PluginPanel.tsx';
 import { MAX_CONFIG_BYTES, workspaceSchema } from '../../../shared/workspace.ts';
 import type { Workspace } from '../../../shared/workspace.ts';
 import { Dialog } from '../../components/Dialog.tsx';
+import { useSlidingPill } from '../../components/useSlidingPill.ts';
 import type { LocalResource } from '../../services/actionRouter.tsx';
 import type { RootGrant } from '../../../shared/files.ts';
 import { RootPanel } from './RootPanel.tsx';
@@ -20,17 +21,19 @@ const sections = { appearance: '外观', plugins: '插件', roots: '资料文件
 export type SettingsSection = keyof typeof sections;
 const sectionKeys = Object.keys(sections) as SettingsSection[];
 
-export function ConfigPanel({ workspace, disabled, close, restore, roots, rootsError, refreshRoots, updateRoots, openFile, previewAppearance, initialSection, onImported }: {
+export function ConfigPanel({ workspace, disabled, close, restore, roots, rootsError, refreshRoots, updateRoots, openFile, previewAppearance, initialSection, initialPluginTab, onImported }: {
   workspace: Workspace; disabled: boolean; close: () => void; restore: (workspace: Workspace) => Promise<boolean>;
   roots: RootGrant[]; rootsError: string; refreshRoots: () => void; updateRoots: (roots: RootGrant[]) => void;
   openFile: (file: LocalResource) => void;
   previewAppearance: (value: Appearance | undefined) => void;
   initialSection: SettingsSection;
+  initialPluginTab?: 'manage' | 'presets' | 'studio' | 'kernel';
   onImported: (workspace: Workspace) => void;
 }) {
   const id = useId();
   const fileRead = useRef(0);
   const [section, setSection] = useState(initialSection);
+  const pill = useSlidingPill<HTMLDivElement>("[aria-selected='true']", section);
   const [candidate, setCandidate] = useState<Workspace>();
   const [fileName, setFileName] = useState('');
   const [error, setError] = useState('');
@@ -44,7 +47,8 @@ export function ConfigPanel({ workspace, disabled, close, restore, roots, rootsE
   }
 
   return <Dialog title="设置" onClose={close} className="settings-dialog">
-    <div className="settings-nav" role="tablist" aria-label="设置分类">
+    <div className="settings-nav" role="tablist" aria-label="设置分类" ref={pill.containerRef} data-pill={pill.ready ? 'ready' : undefined}>
+      {pill.ready && <span className="sliding-pill" aria-hidden="true" data-animated={pill.animated || undefined} style={pill.pillStyle} />}
       {sectionKeys.map((key, index) => <button type="button" key={key} className="quiet-button" role="tab"
         id={id + '-tab-' + key} aria-controls={id + '-panel-' + key} aria-selected={section === key}
         tabIndex={section === key ? 0 : -1} onClick={() => selectSection(key)}
@@ -70,7 +74,10 @@ export function ConfigPanel({ workspace, disabled, close, restore, roots, rootsE
           save={(appearance) => restore({ ...workspace, appearance })} />}
         {section === 'plugins' && (isPagesDemo
           ? <p className="muted">自定义插件请在本机完整版中使用。</p>
-          : <PluginPanel library={workspace.plugins} disabled={disabled} save={(plugins) => restore({ ...workspace, plugins })} />)}
+          : <PluginPanel workspace={workspace} library={workspace.plugins} disabled={disabled}
+              initialTab={initialPluginTab}
+              applyWorkspace={restore}
+              save={(plugins) => restore({ ...workspace, plugins })} />)}
         {section === 'roots' && <RootPanel roots={roots} loadError={rootsError} refresh={refreshRoots} update={updateRoots}
           openFile={openFile} missing={foldersToReconnect(workspace, roots)} />}
         {section === 'backup' && <div className="form">

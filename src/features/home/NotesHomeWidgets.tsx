@@ -1,5 +1,6 @@
 import { lazy, Suspense } from 'react';
 import { BookOpen, CalendarClock, Database, History, RefreshCw } from 'lucide-react';
+import { ErrorBoundary } from '../../components/ErrorBoundary.tsx';
 import { localDay } from '../../../shared/home.ts';
 import { homeWidgetCatalog } from '../../../shared/homeWidgets.ts';
 import type { ListedFile } from '../../../shared/files.ts';
@@ -92,9 +93,13 @@ export function EmbeddedNoteCard({ context }: { context: HomeWidgetContext }) {
       </div>
       {error ? <p role="alert" className="error">{error}</p> : data === undefined ? <p role="status">正在读取笔记…</p>
         : text === undefined ? <p className="muted">没有找到指定章节。</p>
-        : text.trim() ? <div className="home-embedded-note"><Suspense fallback={<p role="status">正在加载预览…</p>}>
-          <MarkdownPreview text={text} />
-        </Suspense></div> : <p className="muted">这篇笔记没有可预览的内容。</p>}
+        : text.trim() ? <div className="home-embedded-note">
+          <ErrorBoundary fallback={<p className="error" role="alert">无法加载预览。可以打开原笔记。</p>}>
+            <Suspense fallback={<p role="status">正在加载预览…</p>}>
+              <MarkdownPreview text={text} />
+            </Suspense>
+          </ErrorBoundary>
+        </div> : <p className="muted">这篇笔记没有可预览的内容。</p>}
     </> : <p className="muted">在卡片设置中选择要嵌入的笔记。</p>}
   </HomeWidgetFrame>;
 }

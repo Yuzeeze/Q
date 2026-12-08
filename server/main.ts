@@ -28,6 +28,20 @@ const app = createApp({
 });
 const apiAddress = await app.listen({ host, port: dev ? 0 : port });
 if (dev) {
+  // 端口被占用时立即退出：第二实例一旦创建 Vite 就会写共享依赖缓存，触发运行中实例的 --watch 重启风暴。
+  const { createServer: createProbe } = await import('node:net');
+  const occupied = await new Promise<boolean>((resolve) => {
+    const probe = createProbe();
+    probe.once('error', () => resolve(true));
+    probe.listen(port, host, () => probe.close(() => resolve(false)));
+  });
+  if (occupied) {
+    console.log('My Learning Workspace · ' + origin + ' 已在运行，本次启动退出。');
+    await app.close();
+    // --watch 父进程在子进程退出后仍会等待文件变化并复活实例，需一并结束。
+    if (process.execArgv.some((flag) => flag.startsWith('--watch-'))) process.kill(process.ppid);
+    process.exit(0);
+  }
   const { createServer } = await import('vite');
   try {
     const vite = await createServer({

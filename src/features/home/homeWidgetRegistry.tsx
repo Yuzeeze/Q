@@ -3,11 +3,13 @@ import { homeWidgetCatalog, homeWidgetIds } from '../../../shared/homeWidgets.ts
 import type { HomeWidgetId } from '../../../shared/homeWidgets.ts';
 import { CountdownCard, KanbanCard, QuoteCard, ShortcutsCard } from './StudyHomeWidgets.tsx';
 import { EmbeddedNoteCard, FolderHomeCard } from './NotesHomeWidgets.tsx';
+import { StopwatchCard } from './StopwatchCard.tsx';
 import { FeedCard, ImportedHomeCard, InsightsCard } from './ImportedHomeWidgets.tsx';
 import type { HomeWidgetContext } from './HomeWidgetFrame.tsx';
 import type { HomeCardDefinition } from './HomeLayoutEditor.tsx';
 
 const views: Record<HomeWidgetId, (context: HomeWidgetContext) => ReactNode> = {
+  stopwatch: (context) => <StopwatchCard context={context} />,
   shortcuts: (context) => <ShortcutsCard context={context} />,
   countdown: (context) => <CountdownCard context={context} />,
   quote: (context) => <QuoteCard context={context} />,

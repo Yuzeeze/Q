@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import { appearanceSchema } from '../../shared/appearance.ts';
+import { rootSchema } from '../../shared/files.ts';
+import type { RootGrant } from '../../shared/files.ts';
 import { snapshotSchema } from '../../shared/workspace.ts';
 import type { Snapshot, Workspace } from '../../shared/workspace.ts';
 
@@ -28,9 +30,28 @@ export async function api<T>(url: string, method = 'GET', body?: unknown, signal
     headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  const data = await response.json().catch(() => null);
-  if (!response.ok) throw new ApiError(data?.message ?? '本地服务请求失败。', response.status, data?.code ?? 'request_failed');
+  if (!response.ok) {
+    const data = await response.json().catch(() => null);
+    throw new ApiError(data?.message ?? '本地服务请求失败。', response.status, data?.code ?? 'request_failed');
+  }
+  const data = await response.json().catch((failure: unknown) => {
+    if (failure instanceof SyntaxError) throw invalidResponse(response.status);
+    throw failure;
+  });
+  if (data === null) throw invalidResponse(response.status);
   return data as T;
+}
+
+function invalidResponse(status: number) {
+  return new ApiError('本地服务返回了无效的数据。请重试。', status, 'invalid_response');
+}
+
+const rootsSchema = z.array(rootSchema);
+
+export async function requestRoots(method: 'GET' | 'POST' | 'PUT' | 'DELETE' = 'GET', body?: RootGrant | string) {
+  const result = rootsSchema.safeParse(await api('/api/roots', method, body));
+  if (!result.success) throw invalidResponse(200);
+  return result.data;
 }
 
 const legacyDialogKey = 'mlw-dialog-appearance';

@@ -6,10 +6,14 @@ import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import { GRID_COLUMNS, MAX_LAYOUT_ROWS, overlaps } from '../../shared/workspace.ts';
 import type { Widget } from '../../shared/workspace.ts';
+import { builtinPlugins, pluginMissingBuiltins } from '../../shared/plugins.ts';
 import type { PluginValues } from '../../shared/plugins.ts';
 import { CourseActionsMenu } from '../components/CourseActionsMenu.tsx';
 import { PluginWidget } from '../features/plugins/PluginWidget.tsx';
+import { buildPluginContext } from '../features/plugins/contextBuilder.ts';
+import { resolvePluginIcon } from '../features/plugins/pluginIcons.tsx';
 import type { ActionContext } from '../services/actionRouter.tsx';
+import { onCardSpotlightMove } from '../services/useCardSpotlight.ts';
 import { widgetRegistry } from './registry.tsx';
 import { moveWidget } from './moveWidget.ts';
 import 'react-grid-layout/css/styles.css';
@@ -30,7 +34,15 @@ function WidgetContent({ widget, context, save }: {
   const pluginId = widget.config.pluginId;
   const found = context.plugins.packages.find(({ manifest }) => manifest.id === pluginId);
   if (!found || !found.enabled) return <p className="muted">插件 {pluginId} 尚未安装或已停用。</p>;
-  return <PluginWidget manifest={found.manifest} slot={widget.config} disabled={context.disabled} saveState={save} />;
+  const missing = pluginMissingBuiltins(found.manifest, context.plugins.disabledBuiltins);
+  if (missing.length > 0) {
+    return <p className="muted">插件已休眠：等待启用「{missing.map((id) => builtinPlugins[id]).join('、')}」。</p>;
+  }
+  const pluginContext = context.workspace
+    ? buildPluginContext(context.workspace, found.manifest.permissions, { currentCourseId: context.course.id })
+    : undefined;
+  return <PluginWidget manifest={found.manifest} slot={widget.config} disabled={context.disabled}
+    context={pluginContext} onIntent={context.onPluginIntent} onToast={context.onToast} saveState={save} />;
 }
 
 export function WidgetGrid({ widgets, editing, disabled, fontSize, context, onLayout, configure, toggle, remove, savePluginState }: {
@@ -49,6 +61,7 @@ export function WidgetGrid({ widgets, editing, disabled, fontSize, context, onLa
   useLayoutEffect(() => { if (!mounted) measureWidth(); }, [mounted, measureWidth]);
   const drag = useRef<{ layout: Layout; id: string }>(undefined);
   const [dragging, setDragging] = useState(false);
+  const [resizing, setResizing] = useState<{ id: string; w: number; h: number }>();
   const pointer = useRef<{ id: string; offsetX: number; offsetY: number }>(undefined);
   const dragCompactor = useMemo(() => ({
     ...dragGrid,
@@ -87,12 +100,16 @@ export function WidgetGrid({ widgets, editing, disabled, fontSize, context, onLa
   }
 
   const entries = [...visible].sort((a, b) => a.layout.y - b.layout.y || a.layout.x - b.layout.x).map((widget) => {
-    const Icon = widgetIcons[widget.type];
+    const pluginManifest = widget.type === 'plugin'
+      ? context.plugins.packages.find(({ manifest }) => manifest.id === widget.config.pluginId)?.manifest
+      : undefined;
+    const Icon = widget.type === 'plugin' ? resolvePluginIcon(pluginManifest?.icon) : widgetIcons[widget.type];
     const resourceAction = widget.type === 'quickLinks'
       ? (widget.config.items.length ? '编辑入口' : '添加入口')
       : widget.type === 'fileLibrary' ? '配置目录' : undefined;
     return (
-      <article key={widget.id} className="widget" data-widget-id={widget.id} data-widget-type={widget.type}>
+      <article key={widget.id} className="widget" data-widget-id={widget.id} data-widget-type={widget.type}
+        onPointerMove={!editing ? onCardSpotlightMove : undefined}>
         <header className={'widget-header' + (editing && !narrow && !disabled ? ' drag-handle' : '')}
           tabIndex={editing && !disabled ? 0 : undefined} onKeyDown={(event) => keyboardAdjust(event, widget)}
           onPointerDownCapture={(event) => {
@@ -116,6 +133,9 @@ export function WidgetGrid({ widgets, editing, disabled, fontSize, context, onLa
         </header>
         <div className="widget-content" inert={editing}><WidgetContent widget={widget} context={context}
           save={(value) => savePluginState(widget.id, value)} /></div>
+        {resizing?.id === widget.id && <span className="widget-resize-badge" aria-hidden="true">
+          {resizing.w}/{GRID_COLUMNS} 列 · {resizing.h} 行
+        </span>}
       </article>
     );
   });
@@ -157,7 +177,17 @@ export function WidgetGrid({ widgets, editing, disabled, fontSize, context, onLa
         setDragging(false);
         onLayout(items);
       }}
-      onResizeStop={onLayout}
+      onResizeStart={(_items, _original, item) => {
+        if (item) setResizing({ id: item.i, w: item.w, h: item.h });
+      }}
+      onResize={(_items, _original, item) => {
+        if (item) setResizing((current) => current && current.id === item.i && current.w === item.w && current.h === item.h
+          ? current : { id: item.i, w: item.w, h: item.h });
+      }}
+      onResizeStop={(items) => {
+        setResizing(undefined);
+        onLayout(items);
+      }}
     >{entries}</ReactGridLayout>}
     {editing && hidden.length > 0 && <section className="panel">
       <h3>隐藏的组件</h3>

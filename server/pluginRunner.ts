@@ -11,7 +11,7 @@ addEventListener('message', (event) => {
     return;
   }
   if (message?.type !== 'run' || typeof message.id !== 'string'
-    || typeof message.code !== 'string' || message.code.length > 24000) return;
+    || typeof message.code !== 'string' || message.code.length > 48000) return;
 
   let worker;
   let url;
@@ -35,8 +35,52 @@ addEventListener('message', (event) => {
     worker.onmessageerror = () => reply({ error: '插件返回了无法传输的数据。' });
     worker.onmessage = (event) => {
       try {
+        let nodes = 0;
+        let chars = 0;
+        const MAX_NODES = 4000;
+        const MAX_CHARS = 120000;
+        const MAX_DEPTH = 14;
+        const check = (value, depth) => {
+          if (depth > MAX_DEPTH || ++nodes > MAX_NODES) throw new Error('size');
+          if (value === null || value === undefined) return;
+          const kind = typeof value;
+          if (kind === 'string') {
+            chars += value.length + 2;
+            if (chars > MAX_CHARS) throw new Error('size');
+            return;
+          }
+          if (kind === 'number') {
+            if (!Number.isFinite(value)) return;
+            chars += 16;
+            if (chars > MAX_CHARS) throw new Error('size');
+            return;
+          }
+          if (kind === 'boolean') {
+            chars += 5;
+            if (chars > MAX_CHARS) throw new Error('size');
+            return;
+          }
+          if (kind !== 'object') throw new Error('type');
+          if (Array.isArray(value)) {
+            if (value.length > MAX_NODES) throw new Error('size');
+            for (let i = 0; i < value.length; i++) check(value[i], depth + 1);
+            return;
+          }
+          const proto = Object.getPrototypeOf(value);
+          if (proto !== Object.prototype && proto !== null) throw new Error('type');
+          const keys = Object.keys(value);
+          if (keys.length > MAX_NODES) throw new Error('size');
+          for (let i = 0; i < keys.length; i++) {
+            const key = keys[i];
+            if (key === '__proto__' || key === 'constructor' || key === 'prototype') throw new Error('key');
+            chars += key.length + 4;
+            if (chars > MAX_CHARS) throw new Error('size');
+            check(value[key], depth + 1);
+          }
+        };
+        check(event.data, 0);
         const serialized = JSON.stringify(event.data);
-        if (!serialized || serialized.length > 72000) throw new Error('size');
+        if (!serialized || serialized.length > MAX_CHARS) throw new Error('size');
         reply({ result: JSON.parse(serialized) });
       } catch {
         reply({ error: '插件返回的数据无效或过大。' });

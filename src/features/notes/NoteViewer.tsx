@@ -7,6 +7,7 @@ import Preview from './MarkdownPreview.tsx';
 import type { FileLocation } from '../../../shared/actions.ts';
 import type { NoteDocument } from '../../../shared/files.ts';
 import { Dialog } from '../../components/Dialog.tsx';
+import { ErrorBoundary } from '../../components/ErrorBoundary.tsx';
 import { ApiError, message } from '../../services/api.ts';
 import { loadNote, saveNote } from '../../services/fileApi.ts';
 import { useBeforeUnloadWarning } from '../../services/useBeforeUnloadWarning.ts';
@@ -73,7 +74,17 @@ export default function NoteViewer({ location, title, close }: {
   const [showPreview, setShowPreview] = useState(false);
   const [conflicted, setConflicted] = useState(false);
   const [disk, setDisk] = useState<NoteDocument>();
+  const requestId = useRef(0);
+  const mounted = useRef(true);
   const dirty = !!loaded && draft !== loaded.text;
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      requestId.current += 1;
+    };
+  }, []);
 
   function openVersion(note: NoteDocument) {
     setLoaded(note);
@@ -87,44 +98,53 @@ export default function NoteViewer({ location, title, close }: {
   }
 
   useEffect(() => {
-    let done = false;
-    void loadNote(location).then((note) => { if (!done) openVersion(note); }, (failure) => {
-      if (!done) setError(message(failure));
-    });
-    return () => { done = true; };
+    const id = ++requestId.current;
+    void loadNote(location).then(
+      (note) => { if (mounted.current && requestId.current === id) openVersion(note); },
+      (failure) => { if (mounted.current && requestId.current === id) setError(message(failure)); },
+    );
+    return () => {
+      if (requestId.current === id) requestId.current += 1;
+    };
   }, [location]);
 
   useBeforeUnloadWarning(dirty);
 
   async function reload() {
     if (dirty && !window.confirm('放弃编辑器里未保存的修改，并重新读取当前磁盘版本？')) return;
+    const id = ++requestId.current;
     setBusy(true);
     try {
-      openVersion(await loadNote(location));
+      const note = await loadNote(location);
+      if (mounted.current && requestId.current === id) openVersion(note);
     } catch (failure) {
-      setError(message(failure));
+      if (mounted.current && requestId.current === id) setError(message(failure));
     } finally {
-      setBusy(false);
+      if (mounted.current && requestId.current === id) setBusy(false);
     }
   }
 
   async function save() {
     if (!loaded || !dirty || conflicted) return;
+    const id = ++requestId.current;
     setBusy(true);
     setError('');
     setFeedback('');
     try {
       const result = await saveNote(location, draft, loaded.version);
+      if (!mounted.current || requestId.current !== id) return;
       setLoaded(result.note);
       setFeedback('Markdown 已保存。上一个版本备份于 ' + result.backupFile);
     } catch (failure) {
+      if (!mounted.current || requestId.current !== id) return;
       setError(message(failure));
       if (failure instanceof ApiError && failure.code === 'note_conflict') {
         setConflicted(true);
-        setDisk(await loadNote(location).catch(() => undefined));
+        const latest = await loadNote(location).catch(() => undefined);
+        if (mounted.current && requestId.current === id) setDisk(latest);
       }
     } finally {
-      setBusy(false);
+      if (mounted.current && requestId.current === id) setBusy(false);
     }
   }
 
@@ -158,7 +178,9 @@ export default function NoteViewer({ location, title, close }: {
         {!loaded.writable && <p className="muted">当前目录仅授权读取。</p>}
         <small className="muted">打开 Obsidian 需要已注册该 URI 协议，且目标文件在已打开或已注册的 Vault 内。</small>
         <NoteEditor key={generation} initial={initial} writable={loaded.writable} update={setDraft} />
-        {showPreview && <Preview text={draft} />}
+        {showPreview && <ErrorBoundary fallback={<p className="error" role="alert">无法显示预览。可以继续编辑或保存原文。</p>}>
+          <Preview text={draft} />
+        </ErrorBoundary>}
         {conflicted && (disk ? <ConflictView draft={draft} disk={disk.text} />
           : <p className="muted">无法读取磁盘版本。编辑器仍保留你的修改，可复制后重新加载。</p>)}
       </>}
