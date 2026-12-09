@@ -74,6 +74,7 @@ interface IndexedDocument {
 }
 
 interface RootIndexCache {
+  directory: string;
   docs: IndexedDocument[];
   limited: boolean;
   expiresAt: number;
@@ -246,12 +247,15 @@ export function createSearchIndexService(
   const cacheTtlMs = Math.max(0, Math.floor(options.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS));
   const nowFn = options.now ?? Date.now;
   const cache = new Map<string, RootIndexCache>();
+  let cacheGeneration = 0;
 
   function invalidateRoot(rootId: string): void {
+    cacheGeneration++;
     cache.delete(rootId);
   }
 
   function clearCache(): void {
+    cacheGeneration++;
     cache.clear();
   }
 
@@ -260,10 +264,11 @@ export function createSearchIndexService(
     budget: { files: number; inspected: number; textBytes: number; limited: boolean },
     signal?: AbortSignal,
   ): Promise<RootIndexCache> {
+    const generation = cacheGeneration;
     const nowMs = nowFn();
     if (cacheTtlMs > 0) {
       const hit = cache.get(root.id);
-      if (hit && hit.expiresAt > nowMs) return hit;
+      if (hit && hit.directory === root.directory && hit.expiresAt > nowMs) return hit;
       if (hit) cache.delete(root.id);
     }
 
@@ -376,11 +381,12 @@ export function createSearchIndexService(
     await walk(rootDir, '', 0);
 
     const cached: RootIndexCache = {
+      directory: root.directory,
       docs,
       limited: rootLimited,
       expiresAt: nowMs + cacheTtlMs,
     };
-    if (cacheTtlMs > 0 && !rootLimited) {
+    if (cacheTtlMs > 0 && !rootLimited && generation === cacheGeneration) {
       cache.set(root.id, cached);
     }
     return cached;
@@ -404,7 +410,7 @@ export function createSearchIndexService(
 
     const targetRoots: RootGrant[] = query.rootId
       ? [await roots.get(query.rootId)]
-      : await roots.list();
+      : await roots.watchable();
 
     const nowMs = nowFn();
     const budget = { files: 0, inspected: 0, textBytes: 0, limited: false };

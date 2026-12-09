@@ -2,10 +2,13 @@ import { useEffect, useState } from 'react';
 import type { FileLocation } from '../../../shared/actions.ts';
 import { loadNote } from '../../services/fileApi.ts';
 import { message } from '../../services/api.ts';
+import { useRootWatch } from '../../services/watchClient.ts';
 
 export function useHomeNote(location?: FileLocation) {
   const { rootId, path } = location ?? {};
   const [attempt, setAttempt] = useState(0);
+  const refresh = () => setAttempt((count) => count + 1);
+  useRootWatch(rootId, path ?? '', refresh);
   const [result, setResult] = useState<{ rootId: string; path: string; data?: string; error?: string }>();
   useEffect(() => {
     if (!rootId || !path) return;
@@ -17,7 +20,7 @@ export function useHomeNote(location?: FileLocation) {
     return () => controller.abort();
   }, [rootId, path, attempt]);
   const current = result && result.rootId === rootId && result.path === path ? result : undefined;
-  return { data: current?.data, error: current?.error, refresh: () => setAttempt((count) => count + 1) };
+  return { data: current?.data, error: current?.error, refresh };
 }
 
 export function noteSection(source: string, heading: string) {

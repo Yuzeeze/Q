@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { z } from 'zod';
 import type { WeatherCondition, WelcomeWeather } from '../../../shared/home.ts';
-import { api, isPagesDemo, message } from '../../services/api.ts';
+import { ApiError, api, isPagesDemo, message } from '../../services/api.ts';
+import type { ExtendedWeatherForecast, WeatherCandidate, WeatherProvider } from '../../../server/weatherProxy.ts';
+import type { WeatherSecretStatus } from '../../../server/weatherSecrets.ts';
 
 export type WeatherAtmosphere = 'clear' | 'cloudy' | 'fog' | 'rain' | 'storm' | 'snow' | 'wind';
 
@@ -219,22 +221,45 @@ export async function fetchLiveWeather(
   return data;
 }
 
+export const searchWeatherCandidates = (provider: WeatherProvider, query: string, signal?: AbortSignal) =>
+  api<{ candidates: WeatherCandidate[] }>('/api/weather/search', 'POST', { provider, query }, signal);
+
+export async function fetchExtendedWeather(config: WelcomeWeather, force = false, signal?: AbortSignal) {
+  if (isPagesDemo) throw new Error('静态演示版可在天气设置中使用手动模式。');
+  const provider = config.provider ?? 'openmeteo';
+  try {
+    return await api<ExtendedWeatherForecast>('/api/weather/forecast', 'POST', {
+      provider, city: config.city, resolved: config.resolved, unit: config.unit, includeAqi: config.includeAqi, force,
+    }, signal);
+  } catch (error) {
+    if (provider !== 'openmeteo' || !(error instanceof ApiError) || error.status !== 404 || error.code !== 'request_failed') throw error;
+    const live = await fetchLiveWeather(config.city, config.unit, force, signal);
+    return { ...live, provider, hourly: [], daily: [] } satisfies ExtendedWeatherForecast;
+  }
+}
+
+export const loadWeatherSecret = (signal?: AbortSignal) =>
+  api<WeatherSecretStatus>('/api/weather/secret', 'GET', undefined, signal);
+export const saveWeatherSecret = (host: string, apiKey: string) =>
+  api<WeatherSecretStatus>('/api/weather/secret', 'PUT', { host, apiKey });
+export const clearWeatherSecret = () => api<WeatherSecretStatus>('/api/weather/secret', 'DELETE', {});
+
+const forecastCache = new Map<string, ExtendedWeatherForecast>();
+
 export function useWelcomeWeather(config?: WelcomeWeather) {
   const enabled = Boolean(config?.enabled && config.mode === 'auto' && config.city.trim());
-  const city = config?.city.trim() ?? '';
-  const unit = config?.unit ?? 'c';
-
-  const [state, setState] = useState<{ data?: LiveWeather; loading: boolean; error: string }>(() => {
-    if (!enabled) return { loading: false, error: '' };
-    const cached = readCached(cacheKey(city, unit));
-    return cached ? { data: cached, loading: false, error: '' } : { loading: true, error: '' };
-  });
+  const source = useRef(config);
+  source.current = config;
+  const key = JSON.stringify([config?.provider ?? 'openmeteo', config?.city.trim(), config?.unit, config?.resolved, config?.includeAqi]);
+  const [state, setState] = useState<{ key?: string; data?: ExtendedWeatherForecast; loading: boolean; error: string }>(
+    { loading: enabled, error: '' });
 
   const requestIdRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
 
   const load = useCallback((force: boolean) => {
-    if (!enabled) {
+    const current = source.current;
+    if (!enabled || !current) {
       abortRef.current?.abort();
       setState({ loading: false, error: '' });
       return;
@@ -245,23 +270,27 @@ export function useWelcomeWeather(config?: WelcomeWeather) {
     abortRef.current = controller;
 
     if (!force) {
-      const cached = readCached(cacheKey(city, unit));
-      if (cached) {
-        setState({ data: cached, loading: false, error: '' });
+      const cached = forecastCache.get(key);
+      if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
+        setState({ key, data: cached, loading: false, error: '' });
         return;
       }
     }
-    setState((prev) => ({ data: prev.data, loading: true, error: '' }));
-    void fetchLiveWeather(city, unit, force, controller.signal).then(
+    setState((prev) => ({ key, data: prev.key === key ? prev.data : undefined, loading: true, error: '' }));
+    void fetchExtendedWeather(current, force, controller.signal).then(
       (data) => {
-        if (requestIdRef.current === id) setState({ data, loading: false, error: '' });
+        if (controller.signal.aborted || requestIdRef.current !== id) return;
+        forecastCache.delete(key);
+        forecastCache.set(key, data);
+        if (forecastCache.size > 24) forecastCache.delete(forecastCache.keys().next().value!);
+        setState({ key, data, loading: false, error: '' });
       },
       (failure: unknown) => {
         if (controller.signal.aborted || requestIdRef.current !== id) return;
-        setState((prev) => ({ data: prev.data, loading: false, error: message(failure) }));
+        setState((prev) => ({ key, data: prev.key === key ? prev.data : undefined, loading: false, error: message(failure) }));
       },
     );
-  }, [enabled, city, unit]);
+  }, [enabled, key]);
 
   useEffect(() => {
     load(false);
@@ -274,9 +303,9 @@ export function useWelcomeWeather(config?: WelcomeWeather) {
   }, [enabled, load]);
 
   return {
-    data: enabled ? state.data : undefined,
-    loading: enabled && state.loading,
-    error: enabled ? state.error : '',
+    data: enabled && state.key === key ? state.data : undefined,
+    loading: enabled && (state.key !== key || state.loading),
+    error: enabled && state.key === key ? state.error : '',
     refresh: () => load(true),
   };
 }

@@ -5,6 +5,7 @@ import { moveItem } from '../../../shared/workspace.ts';
 import type { RootGrant } from '../../../shared/files.ts';
 import { FilePicker } from './FileLibrary.tsx';
 import { LocalPickerButton } from '../../components/LocalPickerButton.tsx';
+import { resourceIcon, resourceIcons } from './resourceIcons.ts';
 
 export const resourceKinds = {
   web: '网页链接', internal: '工作台里的课程', obsidian: 'Obsidian', vscode: 'VS Code', markdown: '笔记（Markdown）', pdf: 'PDF',
@@ -30,18 +31,26 @@ const iconOptions = [
 
 function ResourceIconPicker({ value, change }: { value: string; change: (icon: string) => void }) {
   const [custom, setCustom] = useState(false);
-  const useCustom = custom || (value !== '' && !iconOptions.some(([icon]) => icon === value));
+  const [search, setSearch] = useState('');
+  const KnownIcon = resourceIcon(value);
+  const useCustom = custom || (!KnownIcon && value !== '' && !iconOptions.some(([icon]) => icon === value));
+  const matches = Object.entries(resourceIcons).filter(([name, [, label]]) => !search.trim()
+    || (name + ' ' + label).includes(search.trim().toLowerCase()) || value === 'lucide:' + name);
   return <div className="resource-icon-picker">
-    <label>图标<select value={useCustom ? 'custom' : value} onChange={(event) => {
+    <label>搜索图标<input type="search" value={search} onChange={(event) => setSearch(event.target.value)} /></label>
+    <label>图标<select aria-label="图标" value={useCustom ? 'custom' : value} onChange={(event) => {
       const next = event.target.value;
       setCustom(next === 'custom');
       if (next !== 'custom') change(next);
     }}>
       <option value="">无图标</option>
       {iconOptions.map(([icon, label]) => <option key={icon} value={icon}>{icon} {label}</option>)}
+      <optgroup label="线条图标">{matches.map(([name, [, label]]) =>
+        <option key={name} value={'lucide:' + name}>{label}</option>)}</optgroup>
       <option value="custom">自定义…</option>
     </select></label>
-    {useCustom && <label>自定义图标<input maxLength={12} value={value}
+    {KnownIcon && <KnownIcon className="tool-icon" aria-hidden="true" />}
+    {useCustom && <label>自定义图标<input maxLength={32} value={value}
       placeholder="输入表情或字符" onChange={(event) => change(event.target.value)} /></label>}
   </div>;
 }

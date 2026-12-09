@@ -484,7 +484,9 @@ kbd {
   background: var(--accent);
 }
 .jump-results small, .jump-current { color: var(--muted); font-size: .78rem; }
-.jump-footer { display: flex; gap: 14px; color: var(--muted); font-size: .78rem; margin-top: 12px; }
+.jump-footer { display: flex; flex-wrap: wrap; gap: 6px 14px; color: var(--muted); font-size: .78rem; margin-top: 12px; }
+.jump-results mark { background: var(--accent-soft); color: inherit; font-weight: 650; }
+.jump-capture { display: grid; justify-items: start; gap: .35rem; overflow-wrap: anywhere; }
 
 @media (max-width: 760px) {
   .workbench .app-header { grid-template-columns: minmax(0, 1fr) auto auto; padding-inline: 10px; gap: 8px; }

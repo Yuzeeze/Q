@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { AppError } from '../server/filesystem.ts';
+import { createApp } from '../server/app.ts';
 import { createLocalPluginScanner } from '../server/localPlugins.ts';
 import { createMarkdownTaskService } from '../server/markdownTasks.ts';
 import { createRootStore } from '../server/roots.ts';
@@ -15,6 +16,143 @@ import { createWeatherProxy } from '../server/weatherProxy.ts';
 import { createWeatherSecretsStore, normalizeQWeatherHost } from '../server/weatherSecrets.ts';
 
 const publicLookup: DnsLookupFn = async () => [{ address: '93.184.216.34', family: 4 }];
+
+test('RSS routes use a shared policy, persist reading state, serve raster images, and clip without overwriting', async () => {
+  await withTempWorkspace(async ({ dataDir, rootDir }) => {
+    const host = '127.0.0.1:5560';
+    const headers = { host, origin: 'http://' + host, 'content-type': 'application/json' };
+    const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==', 'base64');
+    const remote: typeof fetch = async (input) => {
+      const url = new URL(input.toString());
+      if (url.hostname === 'middle.example.net') return new Response(null, { status: 302, headers: { location: 'https://feed.example.net/final' } });
+      if (url.pathname === '/feed') return new Response(null, { status: 302, headers: { location: 'https://middle.example.net/hop' } });
+      if (url.pathname === '/image') return new Response(image, { headers: { 'content-type': 'image/png' } });
+      if (url.pathname === '/page') return new Response('<article><p>Full article</p></article>');
+      return new Response('<rss version="2.0"><channel><title>Demo RSS</title><item><title>CON</title><link>https://feed.example.net/page</link><description>&lt;p&gt;Body&lt;/p&gt;</description></item></channel></rss>');
+    };
+    const app = createApp({ dataDirectory: dataDir, hostForTests: host, rssNetwork: { fetchFn: remote, lookupFn: publicLookup } });
+    await createRootStore(dataDir).grant({ id: 'notes', label: 'Notes', directory: rootDir, writable: true });
+    try {
+      const fetchFeed = () => app.inject({ method: 'POST', url: '/api/rss/fetch', headers, payload: { url: 'https://feed.example.net/feed' } });
+      const loaded = await fetchFeed();
+      assert.equal(loaded.statusCode, 200);
+      const item = loaded.json().entries[0];
+      assert.equal(item.markdown.trim(), 'Body');
+      assert.equal((await fetchFeed()).json().cached, true);
+      const saved = await app.inject({ method: 'PUT', url: '/api/rss/state', headers, payload: { markRead: [item.id], starIds: [item.id] } });
+      assert.deepEqual(saved.json(), { readIds: [item.id], starredIds: [item.id] });
+      const raster = await app.inject({ url: '/api/rss/image?url=https%3A%2F%2Ffeed.example.net%2Fimage', headers: { host } });
+      assert.equal(raster.statusCode, 200);
+      assert.deepEqual(raster.rawPayload, image);
+      const article = { title: item.title, url: item.url, markdown: item.markdown };
+      const clip = () => app.inject({ method: 'POST', url: '/api/rss/clip', headers, payload: { rootId: 'notes', folder: '', article, fetchFullPage: true } });
+      const first = await clip();
+      assert.equal(first.statusCode, 200);
+      assert.equal(first.json().location.path, '_CON.md');
+      assert.match(await readFile(join(rootDir, '_CON.md'), 'utf8'), /Full article/u);
+      assert.equal((await clip()).json().location.path, '_CON (2).md');
+      const { revision, workspace } = (await app.inject({ url: '/api/workspace', headers: { host } })).json();
+      const blocked = await app.inject({ method: 'PUT', url: '/api/workspace', headers,
+        payload: { revision, workspace: { ...workspace, home: { ...workspace.home, rssPolicy: { allowedHosts: ['feed.example.net'] } } } } });
+      assert.equal(blocked.statusCode, 200);
+      assert.equal((await fetchFeed()).statusCode, 403);
+      assert.equal((await app.inject({ url: '/api/rss/image?url=https%3A%2F%2Fother.example.net%2Fimage', headers: { host } })).statusCode, 403);
+    } finally { await app.close(); }
+  });
+});
+
+test('wallpaper route serves only bounded raster images from authorized directories', async () => {
+  await withTempWorkspace(async ({ dataDir, rootDir }) => {
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==', 'base64');
+    await writeFile(join(rootDir, 'wallpaper.png'), png);
+    await writeFile(join(rootDir, 'fake.png'), '<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+    const oversized = Buffer.from(png);
+    oversized.writeUInt32BE(8193, 16);
+    await writeFile(join(rootDir, 'oversized.png'), oversized);
+    await createRootStore(dataDir).grant({ id: 'images', label: 'Images', directory: rootDir, writable: false });
+    const host = '127.0.0.1:5560';
+    const app = createApp({ dataDirectory: dataDir, hostForTests: host });
+    try {
+      const load = (path: string, rootId = 'images') => app.inject({ url: '/api/image?' + new URLSearchParams({ path, rootId }), headers: { host } });
+      const valid = await load('wallpaper.png');
+      assert.equal(valid.statusCode, 200);
+      assert.match(String(valid.headers['content-type']), /^image\/png/u);
+      assert.equal(valid.headers['x-content-type-options'], 'nosniff');
+      assert.deepEqual(valid.rawPayload, png);
+      assert.equal((await load('fake.png')).statusCode, 415);
+      assert.equal((await load('oversized.png')).statusCode, 413);
+      assert.equal((await load('wallpaper.png', 'ungranted')).statusCode, 403);
+      assert.equal((await load('../wallpaper.png')).statusCode, 400);
+    } finally { await app.close(); }
+  });
+});
+
+test('vault routes read scoped metrics and match anniversary frontmatter within a bounded header', async () => {
+  await withTempWorkspace(async ({ dataDir, rootDir }) => {
+    await mkdir(join(rootDir, 'excluded'));
+    await writeFile(join(rootDir, 'frontmatter.md'), '\ufeff---\r\ncreated: "2024-12-09"\r\n---\r\n#tag test');
+    await writeFile(join(rootDir, '2025-12-09 filename.md'), 'text');
+    await writeFile(join(rootDir, 'body.md'), 'Body\n---\ndate: 2023-12-09\n---\n');
+    await writeFile(join(rootDir, 'excluded', '2023-12-09 private.md'), 'excluded');
+    await createRootStore(dataDir).grant({ id: 'vault', label: 'Vault', directory: rootDir, writable: false });
+    const host = '127.0.0.1:5560';
+    const app = createApp({ dataDirectory: dataDir, hostForTests: host });
+    try {
+      const search = '&rootId=vault&exclude=excluded';
+      const stats = await app.inject({ url: '/api/vault/stats?' + search.slice(1), headers: { host } });
+      assert.equal(stats.statusCode, 200);
+      assert.equal(stats.json().markdownCount, 3);
+      assert.equal(stats.json().tagCount, 1);
+      const matches = await app.inject({ url: '/api/vault/onthisday?today=2026-12-09' + search, headers: { host } });
+      assert.equal(matches.statusCode, 200);
+      assert.deepEqual(matches.json().files.map(({ path }: { path: string }) => path), ['2025-12-09 filename.md', 'frontmatter.md']);
+      const filenameOnly = await app.inject({ url: '/api/vault/onthisday?today=2026-12-09&frontmatter=false' + search, headers: { host } });
+      assert.equal(filenameOnly.json().files.length, 1);
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+test('Markdown task routes enforce origin and version guards and preserve the source bytes', async () => {
+  await withTempWorkspace(async ({ dataDir, rootDir }) => {
+    const path = join(rootDir, 'tasks.md');
+    const before = '\ufeff- [ ] First 📚\r\n- [ ] Second\n';
+    await writeFile(path, before, 'utf8');
+    const roots = createRootStore(dataDir);
+    await roots.grant({ id: 'tasks', label: 'Tasks', directory: rootDir, writable: true });
+    const host = '127.0.0.1:5555';
+    const app = createApp({ dataDirectory: dataDir, hostForTests: host });
+    try {
+      const headers = { host, origin: 'http://' + host, 'content-type': 'application/json' };
+      const get = await app.inject({ url: '/api/markdown-tasks?rootId=tasks', headers: { host } });
+      assert.equal(get.statusCode, 200);
+      const [task] = get.json().tasks;
+      assert.ok(task.lineHash);
+      const guard = { rootId: 'tasks', path: 'tasks.md', line: task.line, fileVersion: task.fileVersion, lineHash: task.lineHash };
+      const toggle = '/api/markdown-tasks/toggle';
+      assert.equal((await app.inject({ method: 'POST', url: toggle, headers: { ...headers, origin: 'https://example.org' },
+        payload: { ...guard, status: 'done' } })).statusCode, 403);
+      assert.equal((await app.inject({ method: 'POST', url: toggle, headers,
+        payload: { ...guard, lineHash: undefined, status: 'done' } })).statusCode, 400);
+      const result = await app.inject({ method: 'POST', url: toggle, headers, payload: { ...guard, status: 'done' } });
+      assert.equal(result.statusCode, 200);
+      assert.equal(await readFile(path, 'utf8'), before.replace('[ ] First', '[x] First'));
+      const rename = '/api/markdown-tasks/rename';
+      assert.equal((await app.inject({ method: 'POST', url: rename, headers, payload: { ...guard, title: 'stale' } })).statusCode, 409);
+      assert.equal((await app.inject({ method: 'POST', url: rename, headers, payload: { ...guard, title: 'one\ntwo' } })).statusCode, 400);
+      const state = result.json();
+      assert.equal((await app.inject({ method: 'POST', url: rename, headers,
+        payload: { ...guard, fileVersion: state.fileVersion, lineHash: state.lineHash, title: 'Updated' } })).statusCode, 200);
+      const create = await app.inject({ method: 'POST', url: '/api/markdown-tasks/create', headers,
+        payload: { rootId: 'tasks', path: 'inbox.md', title: 'New', dueAt: '2026-12-09' } });
+      assert.equal(create.statusCode, 200);
+      assert.equal(create.json().task.title, 'New');
+    } finally {
+      await app.close();
+    }
+  });
+});
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -35,6 +173,27 @@ async function withTempWorkspace<T>(run: (dirs: { base: string; dataDir: string;
     await rm(base, { recursive: true, force: true });
   }
 }
+
+test('weather routes require same-origin writes, validate inputs, and reject credential host overrides', async () => {
+  await withTempWorkspace(async ({ dataDir }) => {
+    const host = '127.0.0.1:5555';
+    const app = createApp({ dataDirectory: dataDir, hostForTests: host });
+    const headers = { host, origin: 'http://' + host, 'content-type': 'application/json' };
+    try {
+      assert.deepEqual((await app.inject({ url: '/api/weather/secret', headers: { host } })).json(), { configured: false, host: '' });
+      assert.equal((await app.inject({ method: 'PUT', url: '/api/weather/secret', headers: { ...headers, origin: 'https://example.org' },
+        payload: { host: 'abc.qweatherapi.com', apiKey: 'dummy_token' } })).statusCode, 403);
+      const rejected = await app.inject({ method: 'POST', url: '/api/weather/forecast', headers,
+        payload: { provider: 'qweather', city: '南京', unit: 'c', qweatherHost: 'abc.qweatherapi.com' } });
+      assert.equal(rejected.statusCode, 400);
+      const missing = await app.inject({ method: 'POST', url: '/api/weather/search', headers, payload: { provider: 'qweather', query: '南京' } });
+      assert.equal(missing.json().code, 'qweather_not_configured');
+      assert.ok((await app.inject({ method: 'DELETE', url: '/api/weather/secret', headers, payload: {} })).statusCode === 200);
+    } finally {
+      await app.close();
+    }
+  });
+});
 
 test('weatherSecrets stores QWeather credentials safely, validates host, and never leaks plaintext key', async () => {
   await withTempWorkspace(async ({ dataDir }) => {
@@ -68,6 +227,11 @@ test('weatherSecrets stores QWeather credentials safely, validates host, and nev
       () => store.save({ host: 'devapi.qweather.com', apiKey: 'validkey1234\r\nX-Injected: 1' }),
       (err: unknown) => err instanceof AppError && err.code === 'invalid_qweather_key',
     );
+    if (process.platform !== 'win32') {
+      await assert.rejects(() => store.save({ host: 'my-host.qweatherapi.com', apiKey: 'qw_secret_token_9876543210' }),
+        (error: unknown) => error instanceof AppError && error.code === 'weather_secrets_unsupported');
+      return;
+    }
 
     const savedStatus = await store.save({
       host: 'MY-Host.qweatherapi.com',
@@ -75,6 +239,9 @@ test('weatherSecrets stores QWeather credentials safely, validates host, and nev
     });
     assert.deepEqual(savedStatus, { configured: true, host: 'my-host.qweatherapi.com' });
     assert.equal(JSON.stringify(savedStatus).includes('qw_secret_token'), false);
+    const disk = await readFile(join(dataDir, 'weather-secrets.json'), 'utf8');
+    assert.equal(JSON.parse(disk).schemaVersion, 2);
+    assert.equal(disk.includes('qw_secret_token'), false);
 
     const status = await store.getStatus();
     assert.deepEqual(status, { configured: true, host: 'my-host.qweatherapi.com' });
@@ -91,7 +258,6 @@ test('weatherSecrets stores QWeather credentials safely, validates host, and nev
 test('weatherProxy supports Open-Meteo (5-day + hourly + AQI), CMA, and QWeather without leaking key on redirects', async () => {
   await withTempWorkspace(async ({ dataDir }) => {
     const secrets = createWeatherSecretsStore(dataDir);
-    await secrets.save({ host: 'abc.qweatherapi.com', apiKey: 'qw_live_key_1234567890' });
 
     const seenQWeatherKeys: Array<{ host: string; key: string | undefined }> = [];
 
@@ -200,7 +366,8 @@ test('weatherProxy supports Open-Meteo (5-day + hourly + AQI), CMA, and QWeather
       return jsonResponse({ error: 'unexpected' }, 404);
     };
 
-    const proxy = createWeatherProxy(secrets, { fetchFn: mockFetch, lookupFn: publicLookup, now: () => 1_765_000_000_000 });
+    const proxy = createWeatherProxy(secrets, { fetchFn: mockFetch, lookupFn: publicLookup, now: () => 1_765_000_000_000,
+      qweatherCredentials: { host: 'abc.qweatherapi.com', apiKey: 'qw_live_key_1234567890' } });
 
     // Open-Meteo search & forecast + AQI
     const omCandidates = await proxy.search({ provider: 'openmeteo', query: '上海' });

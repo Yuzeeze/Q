@@ -5,6 +5,7 @@ import type { Resource } from '../../shared/actions.ts';
 import type { Course, Workspace } from '../../shared/workspace.ts';
 import type { RootGrant } from '../../shared/files.ts';
 import type { PluginIntent, PluginLibrary } from '../../shared/plugins.ts';
+import { resourceIcon } from '../features/resources/resourceIcons.ts';
 
 export type LocalResource = Extract<Resource, { kind: 'markdown' | 'pdf' }>;
 export type ActionContext = {
@@ -29,9 +30,10 @@ export function ResourceAction({ item, context }: { item: Resource; context: Pic
     const timer = window.setTimeout(() => setCopyState(undefined), 1600);
     return () => window.clearTimeout(timer);
   }, [copyState]);
-  const Icon = item.kind === 'web' ? ArrowUpRight : item.kind === 'vscode' ? Code
-    : item.kind === 'internal' ? BookOpen : item.kind === 'obsidian' ? NotebookPen : FileText;
-  const text = <>{item.icon ? <span className="resource-type-icon" aria-hidden="true">{item.icon} </span>
+  const customIcon = resourceIcon(item.icon);
+  const Icon = customIcon ?? (item.kind === 'web' ? ArrowUpRight : item.kind === 'vscode' ? Code
+    : item.kind === 'internal' ? BookOpen : item.kind === 'obsidian' ? NotebookPen : FileText);
+  const text = <>{item.icon && !customIcon ? <span className="resource-type-icon" aria-hidden="true">{item.icon} </span>
     : <Icon className="tool-icon resource-type-icon" aria-hidden="true" />}<span className="resource-title">{item.title}</span></>;
   if (item.kind === 'internal') {
     const target = context.courses.find((course) => course.id === item.courseId && !course.archived);

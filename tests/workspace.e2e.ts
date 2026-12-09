@@ -412,12 +412,27 @@ try {
   assert.equal(await page.locator('.welcome-clock').count(), 0);
   await button('欢迎横幅设置').click();
   await page.getByRole('checkbox', { name: '显示时钟' }).check();
+  await page.getByRole('checkbox', { name: '显示秒数' }).check();
   await button('保存首页设置').click();
   await saved();
+  assert.match((await page.locator('.welcome-clock').getAttribute('datetime')) ?? '', /T\d{2}:\d{2}:\d{2}$/u);
   console.log('Edge E2E · 首页拖拽、键盘排序、宽度、移除与添加、跨页草稿、保存和恢复通过。');
   await button('近 30 天').click();
-  await page.getByRole('region', { name: '近 30 天的打卡记录' }).waitFor();
+  const months = page.getByRole('region', { name: '近 30 天的打卡记录' });
+  await months.waitFor();
+  const heatmapHeight = (await months.boundingBox())?.height.toFixed(2);
+  await button('近 7 天').click();
+  const week = page.getByRole('region', { name: '近 7 天的打卡记录' });
+  assert.equal((await week.boundingBox())?.height.toFixed(2), heatmapHeight);
+  await week.getByRole('button', { name: /2026-11-15 ·/u }).click();
+  const habitBackfill = page.getByRole('dialog', { name: '补签 · 2026-11-15' });
+  await habitBackfill.getByLabel('阅读', { exact: true }).check();
+  await habitBackfill.getByLabel('当日备注').fill('补读一章');
+  await habitBackfill.getByRole('button', { name: '保存补签' }).click();
+  await saved();
+  assert.equal((await read()).workspace.home.checkInNotes?.['2026-11-15'], '补读一章');
   await button('近一年').click();
+  assert.equal((await page.getByRole('region', { name: '近 365 天的打卡记录' }).boundingBox())?.height.toFixed(2), heatmapHeight);
   await page.getByLabel('这段时间要做什么？').fill('复习线性代数');
   await button('开始').click();
   await button('暂停').waitFor();
@@ -1190,6 +1205,7 @@ try {
   assert.equal(await elapsed.innerText(), '00:00:00');
   await within('最近笔记').getByRole('button', { name: '2025-11-16 往年例子' }).waitFor();
   await within('全库统计').getByText('Markdown 笔记', { exact: true }).waitFor();
+  await within('全库统计').getByText('估算字数', { exact: true }).waitFor();
   await within('那年今日').getByRole('button', { name: '2025-11-16 往年例子' }).waitFor();
   const embedded = await configureHome('笔记嵌入');
   await embedded.getByLabel('资料文件夹').selectOption(grantedRootId);
@@ -1215,6 +1231,22 @@ try {
   await links.getByLabel('网页地址').fill(destination);
   await saveCard('快捷入口');
   assert.equal(await within('快捷入口').getByRole('link', { name: '首页测试讲义' }).getAttribute('href'), destination);
+  const tileSettings = await configureHome('快捷入口');
+  await tileSettings.getByLabel('快捷入口布局').selectOption('grid');
+  await tileSettings.getByLabel('磁贴列数').selectOption('3');
+  await tileSettings.getByLabel('搜索图标').fill('课程');
+  await tileSettings.getByLabel('图标', { exact: true }).selectOption('lucide:graduation-cap');
+  await saveCard('快捷入口');
+  const tiles = within('快捷入口').locator('[data-layout="grid"]');
+  assert.equal(await tiles.evaluate((element) => (element as HTMLElement).style.getPropertyValue('--shortcut-columns')), '3');
+  assert.equal(await tiles.getByRole('link', { name: '首页测试讲义' }).getAttribute('href'), destination);
+  const rotation = await configureHome('每日一言');
+  await rotation.getByLabel('自定义语录（每行一条）').fill('第一句——甲\n第二句|乙');
+  await saveCard('每日一言');
+  const quoteCard = within('每日一言');
+  const initialQuote = await quoteCard.locator('blockquote').textContent();
+  await quoteCard.getByRole('button', { name: '换一条' }).click();
+  assert.notEqual(await quoteCard.locator('blockquote').textContent(), initialQuote);
 
   const board = within('任务看板');
   await board.getByRole('button', { name: '新建看板任务' }).click();
@@ -1229,10 +1261,29 @@ try {
     .find(({ id }) => id === 'linear-algebra')?.tasks.find(({ title }) => title === '看板新增测试')?.status;
   assert.equal(await boardTaskStatus(), 'doing');
   const doneColumn = board.getByRole('region', { name: '完成', exact: true });
+  const dragTask = board.locator('li[draggable="true"]').filter({ hasText: '看板新增测试' });
+  await dragTask.scrollIntoViewIfNeeded();
+  const doneHeading = doneColumn.getByRole('heading');
+  await doneHeading.scrollIntoViewIfNeeded();
+  const dragBox = await dragTask.boundingBox();
+  const doneBox = await doneHeading.boundingBox();
+  assert.ok(dragBox && doneBox);
   const [boardSave] = await Promise.all([
     page.waitForResponse((response) => response.url() === workspaceApi && response.request().method() === 'PUT'),
-    board.locator('li').filter({ hasText: '看板新增测试' })
-      .dragTo(doneColumn, { sourcePosition: { x: 5, y: 5 } }),
+    (async () => {
+      await page.mouse.move(dragBox.x + 4, dragBox.y + 4);
+      await page.mouse.down();
+      try {
+        await page.mouse.move(dragBox.x + 14, dragBox.y + 4, { steps: 3 });
+        const x = doneBox.x + Math.min(doneBox.width / 2, 50);
+        const y = doneBox.y + doneBox.height / 2;
+        await page.mouse.move(x, y, { steps: 8 });
+        await page.mouse.move(x + 2, y);
+        await doneColumn.and(page.locator('[data-drop]')).waitFor();
+      } finally {
+        await page.mouse.up();
+      }
+    })(),
   ]);
   assert.ok(boardSave.ok());
   await doneColumn.getByText('看板新增测试', { exact: true }).waitFor();
@@ -1582,6 +1633,251 @@ try {
   assert.equal(remote.workspace.appearance.dialogTransparency, 40);
   await compatibility.close();
   console.log('Edge E2E · 旧后台可切课与编辑，玻璃设置刷新后保留，升级后随工作区保存。');
+
+  await page.goto(origin + '/#home');
+  const pagesNav = page.getByRole('navigation', { name: '首页标签页', exact: true });
+  await pagesNav.getByRole('button', { name: '新建首页标签页' }).click();
+  const newPage = page.getByRole('dialog', { name: '新建首页标签页' });
+  await newPage.getByLabel('标签页名称').fill('独立计时页');
+  await newPage.getByRole('button', { name: '保存', exact: true }).click();
+  await newPage.waitFor({ state: 'hidden' });
+  await button('编辑首页').click();
+  await button('添加组件').click();
+  await page.getByRole('menuitem', { name: '计时器', exact: true }).click();
+  await button('复制卡片 · 计时器').click();
+  assert.equal(await heading('计时器').count(), 2);
+  await button('撤销布局').click();
+  assert.equal(await heading('计时器').count(), 1);
+  await button('重做布局').click();
+  assert.equal(await heading('计时器').count(), 2);
+  await pagesNav.getByRole('button', { name: '主页', exact: true }).click();
+  await button('编辑首页').waitFor();
+  await pagesNav.getByRole('button', { name: '独立计时页' }).click();
+  await button('保存首页布局').waitFor();
+  assert.equal(await heading('计时器').count(), 2);
+  await button('保存首页布局').click();
+  await button('编辑首页').waitFor();
+  await page.reload();
+  await pagesNav.getByRole('button', { name: '独立计时页' }).waitFor();
+  assert.equal(await pagesNav.getByRole('button', { name: '独立计时页' }).getAttribute('aria-current'), 'page');
+  assert.equal(await heading('计时器').count(), 2);
+  const cloned = page.locator('.home-slot[data-home-card^="card_"]').filter({ has: heading('计时器') });
+  await cloned.getByRole('button', { name: '开始', exact: true }).click();
+  await cloned.getByRole('button', { name: '暂停', exact: true }).waitFor();
+  await saved();
+  const timers = (await readTree()).home;
+  const active = timers.pages?.find(({ id }) => id === timers.activePageId);
+  assert.ok(active?.cards.some(({ id, config }) => id.startsWith('card_') && !!(config as { startedAt?: number })?.startedAt));
+  await pagesNav.getByRole('button', { name: '主页', exact: true }).click();
+  await page.waitForFunction(() => document.querySelector('.home-page-tabs [aria-current="page"]')?.textContent === '主页');
+  console.log('Edge E2E · 首页多页、卡片复制、撤销重做、刷新恢复与计时器实例独立保存通过。');
+
+  const kanbanDir = join(sandbox, 'kanban-notes');
+  await mkdir(kanbanDir);
+  const kanbanFile = join(kanbanDir, 'tasks.md');
+  await writeFile(kanbanFile, '\ufeff- [ ] Markdown 回归任务\r\n- [ ] 保留换行\n');
+  const kanbanRoot = await page.request.post(origin + '/api/roots', {
+    headers: { origin }, data: { id: 'kanban-e2e', label: '看板测试笔记', directory: kanbanDir, writable: true },
+  });
+  assert.ok(kanbanRoot.ok());
+  await page.reload();
+  const kanban = await configureHome('任务看板');
+  await kanban.getByLabel('任务来源').selectOption('hybrid');
+  await kanban.getByLabel('Markdown 授权目录').selectOption('kanban-e2e');
+  await kanban.getByLabel('新任务笔记相对路径').fill('tasks.md');
+  await saveCard('任务看板');
+  const markdownBoard = within('任务看板');
+  const markdownStatus = markdownBoard.getByLabel('Markdown 回归任务看板状态', { exact: true });
+  await markdownStatus.selectOption('doing');
+  await markdownBoard.getByRole('region', { name: '进行中', exact: true }).getByText('Markdown 回归任务', { exact: true }).waitFor();
+  assert.equal(await readFile(kanbanFile, 'utf8'), '\ufeff- [/] Markdown 回归任务\r\n- [ ] 保留换行\n');
+  await markdownBoard.getByRole('button', { name: 'Markdown 回归任务', exact: true }).click();
+  const renameTaskDialog = page.getByRole('dialog', { name: '重命名 Markdown 任务' });
+  await renameTaskDialog.getByLabel('任务标题').fill('已重新命名');
+  await renameTaskDialog.getByRole('button', { name: '保存 Markdown 任务' }).click();
+  await markdownBoard.getByRole('button', { name: '已重新命名', exact: true }).waitFor();
+  await markdownBoard.getByRole('button', { name: '新建 Markdown 任务' }).click();
+  const createTaskDialog = page.getByRole('dialog', { name: '新建 Markdown 任务' });
+  await createTaskDialog.getByLabel('任务标题').fill('Markdown 新建任务');
+  await createTaskDialog.getByRole('button', { name: '保存 Markdown 任务' }).click();
+  await markdownBoard.getByRole('button', { name: 'Markdown 新建任务', exact: true }).waitFor();
+  assert.match(await readFile(kanbanFile, 'utf8'), /- \[ \] Markdown 新建任务/u);
+  const lane = markdownBoard.getByRole('region', { name: '进行中', exact: true });
+  await lane.getByLabel('进行中新任务来源').selectOption('markdown');
+  await lane.getByLabel('进行中列内新建').fill('Zulu 列内任务');
+  await lane.getByLabel('进行中列内新建').press('Enter');
+  await lane.getByRole('button', { name: 'Zulu 列内任务', exact: true }).dblclick();
+  await lane.getByLabel('重命名 Zulu 列内任务').fill('Alpha 列内任务');
+  await lane.getByLabel('重命名 Zulu 列内任务').press('Enter');
+  await lane.getByRole('button', { name: 'Alpha 列内任务', exact: true }).waitFor();
+  await markdownBoard.getByLabel('看板排序').selectOption('title');
+  await saved();
+  assert.equal((await readTree()).home.widgets?.kanban?.sortBy, 'title');
+  assert.match(await readFile(kanbanFile, 'utf8'), /- \[\/\] Alpha 列内任务/u);
+  console.log('Edge E2E · Markdown 看板扫描、移列、重命名、新建与磁盘写回通过。');
+
+  const station = { id: '58238', name: '南京', detail: '江苏' };
+  await page.route(origin + '/api/weather/search', async (route) => {
+    assert.equal(route.request().postDataJSON().provider, 'cma');
+    await route.fulfill({ json: { candidates: [station] } });
+  });
+  let forecastRequests = 0;
+  await page.route(origin + '/api/weather/forecast', async (route) => {
+    const data = route.request().postDataJSON();
+    assert.equal(data.provider, 'cma');
+    assert.deepEqual(data.resolved, station);
+    forecastRequests++;
+    await route.fulfill({ json: {
+      provider: 'cma', city: '南京', condition: 'clear', label: '晴', temperature: 12, feelsLike: 10, unit: 'c',
+      isDay: true, sunrise: '06:30', sunset: '17:20', sunriseMinute: 390, sunsetMinute: 1040, utcOffsetSeconds: 28800,
+      humidity: 61, windSpeedKmh: 6, aqi: 42, fetchedAt: Date.now(),
+      hourly: [{ time: '2026-11-16T12:00', temperature: 12, precipitationProbability: 5, condition: 'clear', label: '晴' }],
+      daily: [{ date: '2026-11-16', high: 15, low: 8, condition: 'clear', label: '晴' }],
+    } });
+  });
+  await button('欢迎横幅设置').click();
+  const weatherSettings = page.getByRole('dialog', { name: '欢迎横幅设置' });
+  await weatherSettings.getByLabel('显示天气', { exact: true }).check();
+  await weatherSettings.getByLabel('实时天气服务').selectOption('cma');
+  await weatherSettings.getByLabel('城市或经纬度').fill('南京');
+  await weatherSettings.getByLabel('候选城市').selectOption(station.id);
+  await weatherSettings.getByLabel('显示空气质量').check();
+  await weatherSettings.getByRole('button', { name: '保存首页设置' }).click();
+  const weatherBadge = page.locator('.welcome-weather-pill');
+  await weatherBadge.getByText('南京 · 晴 12°C', { exact: true }).waitFor();
+  await weatherBadge.click();
+  const forecast = page.getByRole('dialog', { name: '天气预报' });
+  await forecast.getByText('AQI 42', { exact: true }).waitFor();
+  await forecast.getByRole('region', { name: '逐小时预报' }).waitFor();
+  await forecast.getByRole('region', { name: '未来天气' }).waitFor();
+  await forecast.getByText('日出 06:30', { exact: true }).waitFor();
+  await forecast.getByRole('button', { name: '刷新预报' }).click();
+  await forecast.getByRole('button', { name: '刷新预报' }).waitFor();
+  await forecast.getByRole('button', { name: '天气设置' }).click();
+  await weatherSettings.waitFor();
+  assert.equal(await weatherSettings.getByLabel('实时天气服务').inputValue(), 'cma');
+  assert.ok(forecastRequests >= 2);
+  assert.deepEqual((await readTree()).home.welcome?.weather?.resolved, station);
+  console.log('Edge E2E · 天气来源、候选城市、预报图表、刷新与设置回跳通过。');
+
+  await weatherSettings.getByLabel('壁纸来源').selectOption('forest');
+  await weatherSettings.getByLabel('显示学习龄').check();
+  await weatherSettings.getByLabel('学习起始日（选填）').fill('2026-11-01');
+  await weatherSettings.getByRole('button', { name: '保存首页设置' }).click();
+  await page.locator('.welcome-wallpaper[data-preset="forest"]').waitFor({ state: 'attached' });
+  await page.getByText(/学习第 \d+ 天/u).waitFor();
+  await writeFile(join(kanbanDir, 'wallpaper.png'),
+    Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==', 'base64'));
+  await button('欢迎横幅设置').click();
+  await weatherSettings.getByLabel('壁纸来源').selectOption('local');
+  await weatherSettings.getByLabel('壁纸授权目录').selectOption('kanban-e2e');
+  await weatherSettings.getByLabel('壁纸相对路径').fill('wallpaper.png');
+  await weatherSettings.getByRole('button', { name: '保存首页设置' }).click();
+  await page.waitForFunction(() => (document.querySelector('.welcome-wallpaper img') as HTMLImageElement | null)?.naturalWidth === 1);
+  await page.reload();
+  await page.waitForFunction(() => (document.querySelector('.welcome-wallpaper img') as HTMLImageElement | null)?.naturalWidth === 1);
+  assert.equal((await readTree()).home.welcome?.learningSince, '2026-11-01');
+  console.log('Edge E2E · 预设及授权图片壁纸、学习龄和刷新持久化通过。');
+
+  const livePlan = join(kanbanDir, 'live.duowei');
+  const writeLivePlan = (title: string) => writeFile(livePlan, JSON.stringify({
+    fields: [{ id: 'title', name: '标题' }], records: [{ id: 'row', values: { title } }],
+  }));
+  await writeLivePlan('监听目录原记录');
+  const watchSettings = await configureHome('待办与日程');
+  await watchSettings.getByLabel('监听资料目录').selectOption('kanban-e2e');
+  await watchSettings.getByLabel('文件名过滤').fill('live.duowei');
+  await saveCard('待办与日程');
+  const watchedCard = within('待办与日程');
+  await watchedCard.getByText('监听目录原记录', { exact: true }).waitFor();
+  const connectBlocked = Promise.withResolvers<void>();
+  const releaseStream = Promise.withResolvers<void>();
+  await page.route(origin + '/api/watch/events', async (route) => {
+    connectBlocked.resolve();
+    await releaseStream.promise;
+    await route.abort();
+  }, { times: 1 });
+  await page.reload();
+  await connectBlocked.promise;
+  await watchedCard.getByText('监听目录原记录', { exact: true }).waitFor();
+  await writeLivePlan('断线期间变更');
+  releaseStream.resolve();
+  await watchedCard.getByText('断线期间变更', { exact: true }).waitFor();
+  await writeLivePlan('实时推送变更');
+  await watchedCard.getByText('实时推送变更', { exact: true }).waitFor();
+  await within('聚合信息流').getByText('实时推送变更', { exact: true }).waitFor();
+  console.log('Edge E2E · 授权目录绑定、断线重连补齐、文件变更及聚合卡实时刷新通过。');
+
+  const rssSettings = await configureHome('主流媒体与 RSS');
+  await rssSettings.getByLabel('导入 RSS、Atom 或 OPML').setInputFiles({
+    name: 'nested.opml', mimeType: 'text/xml',
+    buffer: Buffer.from('<opml version="2.0"><body><outline text="研究"><outline text="论文"><outline text="论文订阅" xmlUrl="https://feed.example.net/papers"/></outline></outline></body></opml>'),
+  });
+  await rssSettings.getByLabel('通过本机代理加载阅读器图片').check();
+  const [opml] = await Promise.all([page.waitForEvent('download'), rssSettings.getByRole('button', { name: '导出 OPML' }).click()]);
+  const exportedRss = join(sandbox, 'subscriptions.opml');
+  await opml.saveAs(exportedRss);
+  assert.match(await readFile(exportedRss, 'utf8'), /<outline text="研究".*\r?\n\s*<outline text="论文"/u);
+  await saveCard('主流媒体与 RSS');
+  await page.route(origin + '/api/rss/fetch', (route) => {
+    assert.equal(route.request().postDataJSON().url, 'https://feed.example.net/papers');
+    return route.fulfill({ json: { feedTitle: '示例订阅', feedUrl: 'https://feed.example.net/papers', fetchedAt: new Date().toISOString(), cached: false,
+      entries: [{ id: 'rss-fixture-01', title: 'RSS 阅读回归', url: 'https://arxiv.org/abs/1234', summary: '摘要',
+        markdown: '剪藏保留的正文\n\n![配图](https://feed.example.net/photo.png)', categories: [] }],
+    } });
+  });
+  await page.route(origin + '/api/rss/image?*', (route) => route.fulfill({ contentType: 'image/png',
+    body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==', 'base64') }));
+  const rssCard = within('主流媒体与 RSS');
+  await rssCard.getByLabel('媒体频道').selectOption('subscriptions');
+  await rssCard.getByRole('button', { name: '研究 / 论文', exact: true }).click();
+  await rssCard.getByLabel('读取订阅').selectOption({ label: '论文订阅' });
+  await rssCard.getByText('arXiv', { exact: false }).waitFor();
+  await rssCard.getByRole('button', { name: 'RSS 阅读回归', exact: true }).click();
+  const reader = page.getByRole('dialog', { name: 'RSS 阅读回归', exact: true });
+  await reader.getByText('剪藏保留的正文', { exact: true }).waitFor();
+  await reader.getByRole('img', { name: '配图' }).waitFor();
+  await page.waitForFunction(async () => (await (await fetch('/api/rss/state')).json()).readIds.includes('rss-fixture-01'));
+  await reader.getByRole('button', { name: '收藏文章' }).click();
+  await reader.getByRole('button', { name: '取消收藏' }).waitFor();
+  await reader.getByLabel('剪藏授权目录').selectOption('kanban-e2e');
+  await reader.getByRole('button', { name: '保存剪藏' }).click();
+  await reader.getByRole('status').getByText(/已剪藏为/u).waitFor();
+  assert.match(await readFile(join(kanbanDir, 'RSS 阅读回归.md'), 'utf8'), /剪藏保留的正文/u);
+  await reader.getByRole('button', { name: '关闭', exact: true }).click();
+  await rssCard.getByLabel('阅读筛选').selectOption('unread');
+  await rssCard.getByText('当前筛选下没有文章。', { exact: true }).waitFor();
+  console.log('Edge E2E · RSS 分级 OPML、在线读取、图片代理、已读收藏和磁盘剪藏通过。');
+
+  const palette = page.getByRole('dialog', { name: '快速跳转', exact: true });
+  const paletteInput = palette.getByRole('combobox', { name: '搜索课程' });
+  async function captureLine(line: string) {
+    await page.keyboard.press('Control+k');
+    await paletteInput.fill(line);
+    await palette.getByRole('button', { name: '执行快速录入' }).click();
+    await palette.waitFor({ state: 'hidden' });
+    await saved();
+  }
+  await captureLine('t 线性代数 速录测试任务 @明天');
+  assert.ok((await readTree()).courses.find(({ id }) => id === 'linear-algebra')?.tasks.some(({ title, dueAt }) => title === '速录测试任务' && !!dueAt));
+  await button('撤销录入').click();
+  await saved();
+  assert.ok(!(await readTree()).courses.find(({ id }) => id === 'linear-algebra')?.tasks.some(({ title }) => title === '速录测试任务'));
+  await captureLine('n 线性代数 速录测试复盘');
+  assert.match((await readTree()).courses.find(({ id }) => id === 'linear-algebra')!.study.review, /速录测试复盘/u);
+  await captureLine('r 速录测试复习记录');
+  await page.keyboard.press('Control+k');
+  await paletteInput.fill('速录测试复习记录');
+  await palette.getByRole('option', { name: /速录测试复习记录/u }).click();
+  await page.getByRole('dialog', { name: '复习记录', exact: true }).getByText('速录测试复习记录', { exact: true }).waitFor();
+  await button('关闭').click();
+  await captureLine('m 速录测试错题');
+  assert.ok((await readTree()).home.reviewItems?.some(({ title, kind }) => title === '速录测试错题' && kind === 'mistake'));
+  await page.keyboard.press('Control+k');
+  await paletteInput.fill('剪藏保留的正文');
+  await palette.getByRole('option', { name: /RSS 阅读回归/u }).click();
+  await page.getByRole('dialog', { name: /RSS 阅读回归/u }).waitFor();
+  console.log('Edge E2E · Ctrl+K 快速录入、条件撤销、复习记录和授权笔记搜索通过。');
 
 } finally {
   await browser?.close();

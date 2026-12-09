@@ -218,6 +218,7 @@ interface CacheRecord {
   finalUrl: string;
   fetchedAt: string;
   expiresAt: number;
+  redirectChainHosts: readonly string[];
 }
 
 /**
@@ -246,7 +247,8 @@ export class RssFeedCache {
     return existing;
   }
 
-  set(key: string, feed: ParsedRssFeed, finalUrl: string, ttlMs = this.#defaultTtlMs, now = Date.now()): CacheRecord {
+  set(key: string, feed: ParsedRssFeed, finalUrl: string, ttlMs = this.#defaultTtlMs, now = Date.now(),
+    redirectChainHosts: readonly string[] = [new URL(finalUrl).hostname]): CacheRecord {
     this.#entries.delete(key);
     if (this.#entries.size >= this.#maxEntries) {
       for (const [entryKey, value] of this.#entries) {
@@ -266,6 +268,7 @@ export class RssFeedCache {
       finalUrl,
       fetchedAt: new Date(now).toISOString(),
       expiresAt: now + effectiveTtl,
+      redirectChainHosts,
     };
     this.#entries.set(key, record);
     return record;
@@ -1763,7 +1766,8 @@ export async function fetchRssFeed(
       const normalizedAllowed = new Set([...options.allowedHosts].map((h) => h.toLowerCase().replace(/\.$/u, '')));
       const reqHost = bareHost.toLowerCase().replace(/\.$/u, '');
       const finalHost = new URL(cached.finalUrl).hostname.toLowerCase().replace(/^\[|\]$/gu, '').replace(/\.$/u, '');
-      if (normalizedAllowed.has(reqHost) && normalizedAllowed.has(finalHost)) {
+      if (normalizedAllowed.has(reqHost) && normalizedAllowed.has(finalHost)
+        && cached.redirectChainHosts.every((host) => normalizedAllowed.has(host))) {
         return {
           feed: cached.feed,
           cached: true,
@@ -1786,7 +1790,7 @@ export async function fetchRssFeed(
   }
 
   const feed = parseRssFeed(response.text, response.url);
-  const record = cache.set(canonicalKey, feed, response.url, options.cacheTtlMs, (options.now ?? Date.now)());
+  const record = cache.set(canonicalKey, feed, response.url, options.cacheTtlMs, (options.now ?? Date.now)(), response.redirectChainHosts);
   return {
     feed: record.feed,
     cached: false,

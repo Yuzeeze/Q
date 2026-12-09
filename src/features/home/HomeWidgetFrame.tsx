@@ -4,7 +4,8 @@ import { Settings2 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { Dialog } from '../../components/Dialog.tsx';
 import { message } from '../../services/api.ts';
-import type { HomeWidgetConfigs, HomeWidgetId } from '../../../shared/homeWidgets.ts';
+import type { HomeWidgetConfigs, HomeWidgetId, ShortcutsDisplay } from '../../../shared/homeWidgets.ts';
+import type { Home } from '../../../shared/home.ts';
 import type { FileLocation } from '../../../shared/actions.ts';
 import type { RootGrant } from '../../../shared/files.ts';
 import type { Course } from '../../../shared/workspace.ts';
@@ -13,7 +14,12 @@ import type { ActionContext } from '../../services/actionRouter.tsx';
 import { onCardSpotlightMove } from '../../services/useCardSpotlight.ts';
 
 export type HomeWidgetContext = Pick<ActionContext, 'courses' | 'roots' | 'updateRoots' | 'disabled' | 'selectCourse' | 'openFile' | 'saveCourse'> & {
-  configs: HomeWidgetConfigs;
+  getConfig: <K extends HomeWidgetId>(kind: K) => HomeWidgetConfigs[K];
+  globalConfigs: HomeWidgetConfigs;
+  rssPolicy?: Home['rssPolicy'];
+  saveRssPolicy: (policy: Home['rssPolicy']) => Promise<boolean>;
+  shortcutsDisplay?: ShortcutsDisplay;
+  saveShortcuts: (items: NonNullable<HomeWidgetConfigs['shortcuts']>, display?: ShortcutsDisplay) => Promise<boolean>;
   now: Date;
   save: <K extends HomeWidgetId>(id: K, config: HomeWidgetConfigs[K]) => Promise<boolean>;
 };

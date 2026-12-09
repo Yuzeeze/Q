@@ -1,14 +1,17 @@
 import { useRef, useState } from 'react';
 import { CalendarCheck, Flame, Settings2 } from 'lucide-react';
 import type { CSSProperties } from 'react';
-import { localDay, recordDay, shiftDay, streak } from '../../../shared/home.ts';
+import { habitStreak, localDay, recordDay, shiftDay, streak } from '../../../shared/home.ts';
 import type { Home } from '../../../shared/home.ts';
 import { useSlidingPill } from '../../components/useSlidingPill.ts';
 import { onCardSpotlightMove } from '../../services/useCardSpotlight.ts';
+import { HabitBackfillDialog } from './HabitBackfillDialog.tsx';
 
 type Update = (next: Home) => Promise<boolean>;
 
-function Heatmap({ home, now, days, highlightLevel }: { home: Home; now: Date; days: number; highlightLevel: number | null }) {
+function Heatmap({ home, now, days, highlightLevel, open }: {
+  home: Home; now: Date; days: number; highlightLevel: number | null; open: (date: string) => void;
+}) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const [tooltip, setTooltip] = useState<{ label: string; left: number; top: number; align: 'start' | 'center' | 'end' } | null>(null);
   const today = localDay(now);
@@ -33,13 +36,23 @@ function Heatmap({ home, now, days, highlightLevel }: { home: Home; now: Date; d
         <div className="habit-months" aria-hidden="true">{months.map((month, index) => <span key={index}>{month}</span>)}</div>
         <div className="habit-weekdays" aria-hidden="true">{['一', '', '三', '', '五', '', '日'].map((name, index) =>
           <span key={index}>{name}</span>)}</div>
-        <div className="habit-grid" aria-hidden="true" data-filtering={highlightLevel !== null ? 'true' : undefined}>
+        <div className="habit-grid" data-filtering={highlightLevel !== null ? 'true' : undefined}>
           {cells.map((cell, index) => {
             const level = cell?.count ? Math.ceil((cell.count / home.habits.length) * 4) : 0;
             const label = cell ? cell.key + ' · ' + cell.count + ' 项打卡' : undefined;
-            return <span key={index} data-level={level} data-current={cell?.key === today}
+            if (!cell) return <span key={index} aria-hidden="true" className="habit-day habit-day-empty" />;
+            return <button type="button" key={index} data-level={level} data-current={cell.key === today}
+              data-date={cell.key} aria-label={label} tabIndex={cell.key === today ? 0 : -1}
+              onClick={() => open(cell.key)}
+              onKeyDown={(event) => {
+                const offsets: Record<string, number> = { ArrowLeft: -7, ArrowRight: 7, ArrowUp: -1, ArrowDown: 1 };
+                const step = offsets[event.key];
+                if (!step) return;
+                event.preventDefault();
+                wrapRef.current?.querySelector<HTMLButtonElement>(`[data-date="${localDay(shiftDay(cell.date, step))}"]`)?.focus();
+              }}
               data-match={highlightLevel !== null && cell && level === highlightLevel ? 'true' : undefined}
-              className={cell ? 'habit-day' : 'habit-day habit-day-empty'}
+              className="habit-day"
               onPointerEnter={label ? (event) => {
                 if (event.pointerType !== 'mouse' || !wrapRef.current) return;
                 const host = wrapRef.current.getBoundingClientRect();
@@ -65,6 +78,7 @@ export function HabitCard({ home, now, disabled, save, edit }: {
 }) {
   const [days, setDays] = useState(365);
   const [highlightLevel, setHighlightLevel] = useState<number | null>(null);
+  const [backfill, setBackfill] = useState<string>();
   const pill = useSlidingPill<HTMLDivElement>("[aria-pressed='true']", days);
   const today = localDay(now);
   const selected = home.checkIns[today] ?? [];
@@ -79,6 +93,7 @@ export function HabitCard({ home, now, disabled, save, edit }: {
       <div className="row">
         <div className="segmented" aria-label="打卡记录范围" ref={pill.containerRef} data-pill={pill.ready ? 'ready' : undefined}>
           {pill.ready && <span className="sliding-pill" aria-hidden="true" data-animated={pill.animated || undefined} style={pill.pillStyle} />}
+          <button type="button" aria-pressed={days === 7} onClick={() => setDays(7)}>近 7 天</button>
           <button type="button" aria-pressed={days === 30} onClick={() => setDays(30)}>近 30 天</button>
           <button type="button" aria-pressed={days === 365} onClick={() => setDays(365)}>近一年</button>
         </div>
@@ -90,17 +105,30 @@ export function HabitCard({ home, now, disabled, save, edit }: {
     <div className="habit-actions">
       <span className="habit-streak" data-complete={allDone ? 'true' : undefined}><Flame className="tool-icon" aria-hidden="true" />连续 {streak(home, now)} 天</span>
       <span className="muted">今日</span>
-      {home.habits.map(({ id, title }) => {
+      {home.habits.map(({ id, title, weeklyTarget }) => {
         const checked = selected.includes(id);
+        const weekly = weeklyTarget ? habitStreak(home, id, now) : undefined;
         return <button type="button" disabled={disabled} aria-pressed={checked} key={id} onClick={() => {
           const next = checked ? selected.filter((entry) => entry !== id) : [...selected, id];
           void save({ ...home, checkIns: recordDay(home.checkIns, today, next) });
-        }}><span className="habit-check-icon" aria-hidden="true">{checked ? '✓' : '○'}</span><span>{title}</span></button>;
+        }}><span className="habit-check-icon" aria-hidden="true">{checked ? '✓' : '○'}</span><span>{title}</span>
+          {weekly && <small className="habit-weekly" title={`连续 ${weekly.weeks} 周达标`}>{weekly.progress}/{weekly.target}</small>}</button>;
       })}
       {allDone && <span className="habit-complete-badge" aria-hidden="true">今日全勤</span>}
       {home.habits.length === 0 && <span className="muted">在首页设置中添加习惯。</span>}
     </div>
-    <Heatmap key={days} home={home} now={now} days={days} highlightLevel={highlightLevel} />
+    <Heatmap key={days} home={home} now={now} days={days} highlightLevel={highlightLevel}
+      open={(date) => { if (!disabled && date <= today) setBackfill(date); }} />
+    {backfill && <HabitBackfillDialog home={home} date={backfill} close={() => setBackfill(undefined)}
+      save={(items, note) => {
+        if (disabled || backfill > localDay(new Date())) return Promise.resolve(false);
+        const { [backfill]: _previous, ...checkIns } = home.checkIns;
+        const { [backfill]: _previousNote, ...notes } = home.checkInNotes ?? {};
+        return save({ ...home,
+          checkIns: items.length ? recordDay(checkIns, backfill, items.filter((id) => home.habits.some((habit) => habit.id === id))) : checkIns,
+          checkInNotes: note ? recordDay(notes, backfill, note) : notes,
+        });
+      }} />}
     <div className="habit-footer"><span>记录了 {total} 天</span>
       <span className="habit-legend" aria-label="打卡强度从少到多" onPointerLeave={() => setHighlightLevel(null)}>少 {Array.from({ length: 5 }, (_, value) =>
         <i key={value} className="habit-day" data-level={value}

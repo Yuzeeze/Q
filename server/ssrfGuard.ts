@@ -87,6 +87,7 @@ export interface SafeFetchResult {
   contentType: string;
   bytes: Uint8Array;
   text: string;
+  redirectChainHosts: string[];
 }
 
 interface ParsedIp {
@@ -896,6 +897,7 @@ export async function fetchSafePublic(
   try {
     let currentUrl = rawUrl;
     let allowHttpForHop = options.allowHttp === true;
+    const redirectChainHosts: string[] = [];
 
     for (let hop = 0; hop <= maxRedirects; hop += 1) {
       const verified = await assertPublicUrl(currentUrl, {
@@ -904,6 +906,7 @@ export async function fetchSafePublic(
         lookupFn: options.lookupFn,
         signal: controller.signal,
       });
+      redirectChainHosts.push(verified.url.hostname.toLowerCase().replace(/^\[|\]$/gu, '').replace(/\.$/u, ''));
 
       // Prevent protocol downgrade from HTTPS to HTTP on subsequent redirect hops.
       if (verified.url.protocol === 'https:') {
@@ -940,6 +943,7 @@ export async function fetchSafePublic(
         contentType: response.contentType,
         bytes,
         text,
+        redirectChainHosts,
       };
     }
 

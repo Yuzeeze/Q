@@ -9,12 +9,13 @@ import { fileKind, MAX_NOTE_BYTES, MAX_PDF_BYTES } from '../shared/files.ts';
 import { AppError, atomicWrite, hasCode, withWriteLock } from './filesystem.ts';
 import type { RootStore } from './roots.ts';
 import { inside } from './roots.ts';
+import { inspectRasterImage } from './rasterImage.ts';
 
 const digest = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex');
 const invalidFile = () => new AppError(400, 'invalid_file', '文件路径、类型或格式无效。');
 const changedFile = () => new AppError(409, 'note_conflict', '磁盘上的文件已变化。请查看磁盘版本后再处理。');
 
-async function checkPath(root: string, path: string, directory = false) {
+export async function checkPath(root: string, path: string, directory = false) {
   if (!path && directory) return root;
   if (!relativePathSchema.safeParse(path).success) throw invalidFile();
   let current = root;
@@ -36,7 +37,7 @@ async function checkPath(root: string, path: string, directory = false) {
   }
 }
 
-async function readBounded(path: string, limit: number) {
+export async function readBounded(path: string, limit: number) {
   const flags = process.platform === 'win32' ? constants.O_RDONLY : constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
   const expected = await lstat(path, { bigint: true });
   const file = await open(path, flags);
@@ -192,5 +193,16 @@ export function createResources(roots: RootStore, dataDirectory: string) {
     if (!bytes.subarray(0, 1024).includes('%PDF-')) throw invalidFile();
     return bytes;
   }
-  return { list, locate, note, saveNote, pdf };
+  async function image(location: FileLocation) {
+    const root = await roots.get(location.rootId);
+    if (!/\.(?:png|jpe?g|webp|gif)$/iu.test(location.path)) {
+      throw new AppError(415, 'invalid_image', '请选择 PNG、JPEG、WebP 或 GIF 图片。');
+    }
+    const path = await checkPath(root.directory, location.path);
+    const { bytes } = await readBounded(path, 8 * 1024 * 1024);
+    const { mime } = inspectRasterImage(bytes);
+    return { bytes, mime };
+  }
+
+  return { list, locate, note, saveNote, pdf, image };
 }

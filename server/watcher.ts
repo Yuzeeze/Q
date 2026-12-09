@@ -130,6 +130,8 @@ export class RootWatcher {
         current.hasUnnamedChange = true;
       } else if (current.pendingPaths.size < this.#maxPathsPerEvent) {
         current.pendingPaths.add(normalized);
+      } else if (!current.pendingPaths.has(normalized)) {
+        current.hasUnnamedChange = true;
       }
 
       if (current.timer !== null) {
@@ -290,7 +292,7 @@ export class RootWatcher {
     entry.timer = null;
     if (entry.pendingPaths.size === 0 && !entry.hasUnnamedChange) return;
 
-    const paths = [...entry.pendingPaths].sort();
+    const paths = entry.hasUnnamedChange ? [] : [...entry.pendingPaths].sort();
     entry.pendingPaths.clear();
     entry.hasUnnamedChange = false;
 

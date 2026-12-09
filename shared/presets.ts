@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { appearanceSchema, defaultAppearance } from './appearance.ts';
-import { getHomeLayout, HOME_MAX_COLUMNS, HOME_MAX_HEIGHT, HOME_MIN_COLUMNS, HOME_MIN_HEIGHT, MAX_HOME_LAYOUT_ITEMS, pluginHomeId } from './home.ts';
+import { getHomeLayout, HOME_MAX_COLUMNS, HOME_MAX_HEIGHT, HOME_MIN_COLUMNS, HOME_MIN_HEIGHT, MAX_HOME_LAYOUT_ITEMS, MAX_HOME_PAGE_CARDS, pluginHomeId } from './home.ts';
 import type { HomeCardId, HomeLayout } from './home.ts';
 import { builtinPlugins } from './plugins.ts';
 import type { BuiltinPlugin } from './plugins.ts';
@@ -177,6 +177,16 @@ export function applyWorkspacePreset(workspace: Workspace, preset: WorkspacePres
     home: {
       ...workspace.home,
       ...(nextLayout ? { layout: nextLayout } : {}),
+      ...(preset.homeLayout && nextLayout && workspace.home.pages ? {
+        pages: workspace.home.pages.map((page, index) => {
+          if (index !== 0) return page;
+          const previous = new Map(page.cards.map((card) => [card.id, card]));
+          const instances = page.cards.filter(({ id, kind }) => id !== kind);
+          const canonical = nextLayout.slice(0, MAX_HOME_PAGE_CARDS - instances.length)
+            .map((card) => ({ ...previous.get(card.id), ...card, kind: card.id }));
+          return { ...page, cards: [...canonical, ...instances] };
+        }),
+      } : {}),
       ...(nextWelcome ? { welcome: nextWelcome } : {}),
     },
   };

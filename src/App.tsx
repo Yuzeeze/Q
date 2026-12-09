@@ -5,8 +5,12 @@ import type { Appearance } from '../shared/appearance.ts';
 import { builtinPlugins, pluginMissingBuiltins } from '../shared/plugins.ts';
 import type { InstalledPlugin, PluginIntent } from '../shared/plugins.ts';
 import { applyWorkspacePreset } from '../shared/presets.ts';
-import { pluginHomeId } from '../shared/home.ts';
-import type { HomeCardId, HomeLayout } from '../shared/home.ts';
+import { applyQuickCapture } from '../shared/applyQuickCapture.ts';
+import type { QuickCaptureIntent } from '../shared/quickCapture.ts';
+import { commitHomePages, DEFAULT_HOME_PAGE_ID, getHomePages, localDay, resolveFocusDurations } from '../shared/home.ts';
+import { FocusDaemon } from './features/home/FocusDaemon.tsx';
+import { FocusCompleteBar } from './features/home/FocusCompleteBar.tsx';
+import type { FocusTimer, Home, HomeCardInstance, HomePageConfig } from '../shared/home.ts';
 import type { HomeLayoutDraft } from './features/home/HomeLayoutEditor.tsx';
 import type { RootGrant } from '../shared/files.ts';
 import { Dialog } from './components/Dialog.tsx';
@@ -44,9 +48,30 @@ export function App() {
   const state = useWorkspace();
   const { route, navigate, courseHref } = useWorkspaceRoute(state.workspace);
   const layouts = useLayoutDrafts();
-  const [homeDraft, setHomeDraft] = useState<HomeLayoutDraft>();
-  const homeChanged = !!homeDraft && homeDraft.original !== homeDraft.cards
-    && JSON.stringify(homeDraft.original) !== JSON.stringify(homeDraft.cards);
+  const workspace = state.workspace;
+  const homePageId = workspace?.home.activePageId ?? workspace?.home.pages?.[0].id ?? DEFAULT_HOME_PAGE_ID;
+  const [homeDrafts, setHomeDrafts] = useState(() => new Map<string, HomeLayoutDraft>());
+  const homeDraft = homeDrafts.get(homePageId);
+  const isEdited = (draft: HomeLayoutDraft) => draft.original !== draft.cards
+    && JSON.stringify(draft.original) !== JSON.stringify(draft.cards);
+  const homeChanged = Array.from(homeDrafts.values()).some(isEdited);
+  function setHomeDraft(next?: HomeLayoutDraft) {
+    setHomeDrafts((current) => {
+      const drafts = new Map(current);
+      if (next) drafts.set(next.pageId, next);
+      else drafts.delete(homePageId);
+      return drafts;
+    });
+  }
+  const homePages = workspace?.home.pages;
+  useEffect(() => {
+    if (!workspace || state.saving || state.draft) return;
+    const ids = new Set(homePages?.map(({ id }) => id) ?? [DEFAULT_HOME_PAGE_ID]);
+    setHomeDrafts((current) => {
+      if (Array.from(current.keys()).every((id) => ids.has(id))) return current;
+      return new Map(Array.from(current).filter(([id]) => ids.has(id)));
+    });
+  }, [homePages, state.saving, state.draft, workspace]);
   useBeforeUnloadWarning(homeChanged || layouts.changed);
   const [form, setForm] = useState<Course | 'new'>();
   const [newCourseFolder, setNewCourseFolder] = useState<string[]>();
@@ -64,6 +89,9 @@ export function App() {
   const [settings, setSettings] = useState<SettingsSection>();
   const [pluginTab, setPluginTab] = useState<'manage' | 'presets' | 'studio' | 'kernel'>('manage');
   const [toast, setToast] = useState('');
+  const [captureUndo, setCaptureUndo] = useState<{ label: string; undo: (latest: Workspace) => Workspace }>();
+  const [quickReview, setQuickReview] = useState<NonNullable<Home['reviewItems']>[number]>();
+  const [focusCompleted, setFocusCompleted] = useState<FocusTimer>();
   const [jump, setJump] = useState(false);
   const [appearancePreview, setAppearancePreview] = useState<Appearance>();
   const [rail, setRail] = useState(true);
@@ -74,10 +102,9 @@ export function App() {
   const main = useRef<HTMLElement>(null);
   const sidebarToggle = useRef<HTMLButtonElement>(null);
 
-  const workspace = state.workspace;
   const appearance = appearancePreview ?? workspace?.appearance ?? defaultAppearance;
   const home = route.page !== 'course';
-  const disabled = state.savingReason !== 'course-navigation' && (state.saving || !!state.draft);
+  const disabled = (state.savingReason === 'changes' || (!state.savingReason && !!state.draft));
   const saveStatus = state.savingReason === 'changes' ? '正在保存…'
     : state.draft && !state.savingReason ? '有未保存的更改'
       : layouts.changed || homeChanged ? '有布局草稿' : '已保存';
@@ -128,7 +155,7 @@ export function App() {
 
   useEffect(() => {
     if (home || settings || !workspace || !course || state.saving || state.draft || workspace.activeCourseId === course.id) return;
-    void state.commit({ ...workspace, activeCourseId: course.id }, 'course-navigation').catch((failure) => setLocalError(message(failure)));
+    void state.commitTransform((latest) => ({ ...latest, activeCourseId: course.id }), 'course-navigation').catch((failure) => setLocalError(message(failure)));
   }, [home, settings, workspace, course, state.saving, state.draft, state.commit]);
 
   function perform(next: Workspace) {
@@ -160,6 +187,11 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [toast]);
   useEffect(() => {
+    if (!captureUndo) return;
+    const timer = window.setTimeout(() => setCaptureUndo(undefined), 6000);
+    return () => window.clearTimeout(timer);
+  }, [captureUndo]);
+  useEffect(() => {
     if (!workspace) return;
     syncWorkspaceKernel(workspace, hostActionsRef);
   }, [workspace]);
@@ -183,22 +215,42 @@ export function App() {
     requestAnimationFrame(() => restore ? sidebarToggle.current?.focus() : main.current?.focus({ preventScroll: true }));
   }
 
-  const saveHomeLayout = (cards: HomeLayout, original: HomeLayout) => {
-    const visibility = new Map(cards.map(({ id, hidden }) => [id, hidden]));
-    const previous = new Map(original.map(({ id, hidden }) => [id, hidden]));
-    const packages = workspace.plugins.packages.map((plugin) => {
-      const id = pluginHomeId(plugin.manifest.id);
-      const hidden = visibility.get(id);
-      return hidden !== undefined && hidden !== previous.get(id) ? { ...plugin, showOnHome: !hidden } : plugin;
+  const updateHome = (update: (latest: Home) => Home) => state.commitTransform((latest) => {
+    const home = update(latest.home);
+    return home === latest.home ? latest : { ...latest, home };
+  });
+
+  const saveHomeLayout = (pageId: string, cards: HomeCardInstance[], original: HomeCardInstance[],
+    seeds: Record<string, Pick<HomeCardInstance, 'config' | 'pluginSlot'>>) =>
+    state.commitTransform((latest) => {
+      const pages = getHomePages(latest.home, latest.plugins);
+      const page = pages.find(({ id }) => id === pageId);
+      if (!page) return latest;
+      const existing = new Map(page.cards.map((card) => [card.id, card]));
+      const originalVisibility = new Map(original.map(({ id, hidden }) => [id, hidden]));
+      const edited = new Set(cards.map(({ id }) => id));
+      const merged = cards.map((card): HomeCardInstance => {
+        const current = existing.get(card.id);
+        const data = current ?? seeds[card.id];
+        const hidden = current && card.id.startsWith('plugin:') && originalVisibility.get(card.id) === card.hidden
+          ? current.hidden : card.hidden;
+        return { ...card, hidden, ...(data?.config === undefined ? {} : { config: data.config }),
+          ...(data?.pluginSlot === undefined ? {} : { pluginSlot: data.pluginSlot }),
+          shortcutsDisplay: current ? current.shortcutsDisplay : card.shortcutsDisplay };
+      });
+      if (page === pages[0]) merged.push(...page.cards.filter(({ id }) => !edited.has(id) && id.startsWith('plugin:')));
+      return commitHomePages(latest, pages.map((entry) => entry === page ? { ...entry, cards: merged } : entry),
+        latest.home.activePageId ?? pages[0].id);
     });
-    const pins = new Map<HomeCardId, boolean>(packages.map((plugin) => [pluginHomeId(plugin.manifest.id), plugin.showOnHome]));
-    const layout = cards.flatMap((card) => {
-      if (!card.id.startsWith('plugin:')) return [card];
-      const pinned = pins.get(card.id);
-      return pinned === undefined ? [] : [{ ...card, hidden: !pinned }];
-    });
-    return perform({ ...workspace, home: { ...workspace.home, layout }, plugins: { ...workspace.plugins, packages } });
-  };
+
+  const changeHomePages = (update: (pages: HomePageConfig[], active: string) => { pages: HomePageConfig[]; active: string },
+    navigation = false) => state.commitTransform((latest) => {
+    const pages = getHomePages(latest.home, latest.plugins);
+    const next = update(pages, latest.home.activePageId ?? pages[0].id);
+    if (navigation) return latest.home.pages && next.active !== latest.home.activePageId
+      ? { ...latest, home: { ...latest.home, activePageId: next.active } } : latest;
+    return commitHomePages(latest, next.pages, next.active);
+  }, navigation ? 'page-navigation' : 'changes');
 
   function showHome() {
     navigate({ page: 'home' });
@@ -227,6 +279,24 @@ export function App() {
   }
 
   const saveCourse = (next: Course) => state.commit(recordCourseDates(replaceCourse(workspace, next), workspace));
+
+  async function capture(intent: QuickCaptureIntent) {
+    let result: ReturnType<typeof applyQuickCapture> | undefined;
+    let failure: unknown;
+    const id = crypto.randomUUID();
+    const saved = await state.commitTransform((latest) => {
+      try {
+        result = applyQuickCapture(latest, intent, new Date(), id);
+        return recordCourseDates(result.workspace, latest);
+      } catch (error) {
+        failure = error;
+        throw error;
+      }
+    });
+    if (failure) throw failure;
+    if (saved && result) setCaptureUndo({ label: result.label, undo: result.undo });
+    return saved;
+  }
   const saveHomePlugin = (plugin: InstalledPlugin) => {
     const base = latestAppRef.current.workspace ?? workspace;
     return state.commit({ ...base, plugins: {
@@ -262,6 +332,7 @@ export function App() {
       if (disabled) return;
       void perform(applyWorkspacePreset(workspace, preset, true)).then((ok) => {
         if (ok) {
+          setHomeDrafts(new Map());
           workspaceKernel.emit('preset:applied', { id: preset.id }, 'core:presets', preset.name);
           setToast(`已切换预设：${preset.name}`);
         }
@@ -369,6 +440,11 @@ export function App() {
         <span className="jump-label">快速跳转</span><kbd>Ctrl K</kbd>
       </button>
       <div className="masthead-end">
+        <FocusDaemon timer={workspace.home.timer} disabled={disabled} compact={!home || scrolled} settle={updateHome}
+          onComplete={(timer) => {
+            if (timer.mode === 'focus') workspaceKernel.emit('focus:completed', undefined, 'core:focus', '完成 1 次专注');
+            setFocusCompleted(timer);
+          }} />
         {isPagesDemo && <small className="muted" title="更改只保存在当前浏览器">在线体验版</small>}
         <span aria-live="polite" className="save-status" data-pending={saveStatus !== '已保存'}>{saveStatus}</span>
         <button type="button" className="quiet-button settings-trigger" onClick={() => { setPluginTab('manage'); setSettings('appearance'); }}>设置</button>
@@ -417,12 +493,16 @@ export function App() {
             }}>重新读取磁盘</button>
           </div>}
         </section>}
-        {home ? <HomePage workspace={workspace} home={workspace.home} courses={available} current={course} disabled={disabled} select={selectCourse} layoutChanged={homeChanged}
-          managePlugins={() => { setPluginTab('manage'); setSettings('plugins'); }} save={(next) => perform({ ...workspace, home: next })}
+        {home ? <HomePage key={homePageId} workspace={workspace} home={workspace.home} courses={available} current={course} disabled={disabled}
+          select={selectCourse} layoutChanged={!!homeDraft && isEdited(homeDraft)}
+          managePlugins={() => { setPluginTab('manage'); setSettings('plugins'); }} save={(next) => {
+            const changes = Object.fromEntries(Object.entries(next).filter(([key, value]) => value !== workspace.home[key as keyof Home]));
+            return updateHome((latest) => ({ ...latest, ...changes }));
+          }}
           plugins={workspace.plugins} savePlugin={saveHomePlugin} onPluginIntent={handlePluginIntent} onToast={setToast}
           draft={homeDraft} setDraft={setHomeDraft}
           roots={roots} updateRoots={setRoots} openFile={setViewer} saveCourse={saveCourse}
-          saveLayout={saveHomeLayout} />
+          saveLayout={saveHomeLayout} updateHome={updateHome} changePages={changeHomePages} />
           : course ? <CoursePage key={course.id} course={course} disabled={disabled} fontSize={appearance.fontSize}
             context={{ workspace, course, courses, roots, updateRoots: setRoots, plugins: workspace.plugins, disabled, selectCourse, onPluginIntent: handlePluginIntent, onToast: setToast, saveCourse, openFile: setViewer }}
             editCourse={() => setForm(course)} saveCourse={saveCourse} showHome={showHome}
@@ -454,10 +534,16 @@ export function App() {
           </section>}
       </main>
     </div>
-    {jump && <QuickJump courses={available} commands={kernelSnapshot.commands} currentId={course?.id} close={() => setJump(false)} select={(id) => {
+    {jump && <QuickJump courses={available} commands={kernelSnapshot.commands} currentId={course?.id} reviews={workspace.home.reviewItems ?? []}
+      capture={capture} openReview={setQuickReview}
+      openFile={(hit) => setViewer({ id: crypto.randomUUID(), rootId: hit.rootId, path: hit.path, title: hit.title, kind: hit.kind, icon: '' })}
+      close={() => setJump(false)} select={(id) => {
       selectCourse(id);
       requestAnimationFrame(() => main.current?.focus({ preventScroll: true }));
     }} />}
+    {quickReview && <Dialog title={quickReview.kind === 'review' ? '复习记录' : '错题记录'} onClose={() => setQuickReview(undefined)}>
+      <p>{quickReview.title}</p><time className="muted" dateTime={quickReview.date}>{quickReview.date}</time>
+    </Dialog>}
     {form && <CourseForm initial={form === 'new' ? undefined : form} courses={courses}
       folders={workspace.courseExplorer?.folders}
       defaultFolder={newCourseFolder ?? (home ? undefined : course?.navigationPath)} close={() => setForm(undefined)} save={async (next) => {
@@ -469,7 +555,7 @@ export function App() {
       }} />}
     {settings && <ConfigPanel workspace={workspace} close={() => setSettings(undefined)} restore={state.commit} disabled={disabled}
       initialSection={settings} initialPluginTab={pluginTab} onImported={(imported) => {
-        setHomeDraft(undefined);
+        setHomeDrafts(new Map());
         layouts.clear();
         if (!home) navigate(imported.activeCourseId ? { page: 'course', id: imported.activeCourseId } : { page: 'home' }, true);
       }} roots={roots} rootsError={rootsError} updateRoots={setRoots} refreshRoots={refreshRoots}
@@ -491,6 +577,44 @@ export function App() {
             }} />}
       </Suspense>
     </ErrorBoundary>}
-    {toast && <div className="workspace-toast" role="status" aria-live="polite">{toast}</div>}
+    {captureUndo ? <div className="workspace-toast" role="status" aria-live="polite">
+      {captureUndo.label} <button type="button" className="quiet-button" disabled={disabled} onClick={async () => {
+        const operation = captureUndo;
+        let changed = false;
+        const saved = await state.commitTransform((latest) => {
+          const next = operation.undo(latest);
+          changed = next !== latest;
+          return changed ? recordCourseDates(next, latest) : latest;
+        });
+        if (saved) {
+          setCaptureUndo((current) => current === operation ? undefined : current);
+          setToast(changed ? '已撤销快速录入' : '记录已变化，无法安全撤销');
+        }
+      }}>撤销录入</button>
+    </div> : toast && <div className="workspace-toast" role="status" aria-live="polite">{toast}</div>}
+    {focusCompleted && <FocusCompleteBar timer={focusCompleted} disabled={disabled} canStart={workspace.home.timer.deadline === null}
+      hasTask={focusCompleted.mode === 'focus' && !!workspace.courses.find(({ id }) => id === focusCompleted.courseId)
+        ?.tasks.some(({ id, status }) => id === focusCompleted.taskId && status !== 'done')}
+      close={() => setFocusCompleted(undefined)}
+      start={(mode, seconds) => {
+        const sessionId = `fs_${crypto.randomUUID()}`;
+        return updateHome((latest) => {
+          if (latest.timer.deadline !== null) return latest;
+          const durationSeconds = seconds ?? resolveFocusDurations(latest.focusSettings)[mode];
+          return { ...latest, timer: { ...latest.timer, mode, seconds: durationSeconds, durationSeconds,
+            sessionId, deadline: Date.now() + durationSeconds * 1000 } };
+        });
+      }}
+      finishTask={() => state.commitTransform((latest) => {
+        const course = latest.courses.find(({ id }) => id === focusCompleted.courseId);
+        if (!course || !course.tasks.some(({ id, status }) => id === focusCompleted.taskId && status !== 'done')) return latest;
+        return replaceCourse(latest, { ...course, tasks: course.tasks.map((task) => task.id === focusCompleted.taskId
+          ? { ...task, status: 'done' } : task) });
+      })}
+      addReview={(title) => {
+        const record = { id: crypto.randomUUID(), kind: 'mistake' as const, title, date: localDay(new Date()),
+          ...(focusCompleted.courseId ? { courseId: focusCompleted.courseId } : {}) };
+        return updateHome((latest) => ({ ...latest, reviewItems: [...(latest.reviewItems ?? []).slice(-299), record] }));
+      }} />}
   </div>;
 }

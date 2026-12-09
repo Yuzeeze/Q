@@ -1,6 +1,13 @@
 import type { FileLocation } from '../../shared/actions.ts';
 import { DEMO_ROOT_ID } from '../../shared/files.ts';
 import type { NoteDocument, NoteSaveResult } from '../../shared/files.ts';
+import type {
+  CreateMarkdownTaskInput, CreateMarkdownTaskResult, MarkdownTaskItem, RenameMarkdownTaskResult,
+  ScanMarkdownTasksInput, ScanMarkdownTasksResult, ToggleMarkdownTaskResult,
+} from '../../server/markdownTasks.ts';
+import type { MarkdownTaskStatus } from '../../shared/markdownTasks.ts';
+import type { VaultStats, VaultStatsQuery, OnThisDayResult } from '../../server/vaultStats.ts';
+import type { DashboardFolderQuery, DashboardFolderResult } from '../../server/dashboardFolder.ts';
 import { ApiError, api, isPagesDemo } from './api.ts';
 
 function query(location: FileLocation) {
@@ -11,6 +18,52 @@ export const loadNote = (location: FileLocation, signal?: AbortSignal) => api<No
 
 export const saveNote = (location: FileLocation, text: string, version: string) =>
   api<NoteSaveResult>('/api/note', 'PUT', { rootId: location.rootId, path: location.path, text, version });
+
+export function loadMarkdownTasks(input: ScanMarkdownTasksInput, signal?: AbortSignal) {
+  const params = new URLSearchParams({ rootId: input.rootId, folder: input.folder ?? '' });
+  for (const path of input.excludeFolders ?? []) params.append('exclude', path);
+  return api<ScanMarkdownTasksResult>('/api/markdown-tasks?' + params, 'GET', undefined, signal);
+}
+
+function markdownTaskGuard({ rootId, path, line, fileVersion, lineHash }: MarkdownTaskItem) {
+  return { rootId, path, line, fileVersion, lineHash };
+}
+
+export const toggleMarkdownTask = (item: MarkdownTaskItem, status: MarkdownTaskStatus) =>
+  api<ToggleMarkdownTaskResult>('/api/markdown-tasks/toggle', 'POST', { ...markdownTaskGuard(item), status });
+export const renameMarkdownTask = (item: MarkdownTaskItem, title: string) =>
+  api<RenameMarkdownTaskResult>('/api/markdown-tasks/rename', 'POST', { ...markdownTaskGuard(item), title });
+export const createMarkdownTask = (input: CreateMarkdownTaskInput) =>
+  api<CreateMarkdownTaskResult>('/api/markdown-tasks/create', 'POST', input);
+
+function vaultQuery({ rootId, folder, excludeFolders }: VaultStatsQuery) {
+  const params = new URLSearchParams({ rootId, folder: folder ?? '' });
+  excludeFolders?.forEach((path) => params.append('exclude', path));
+  return params;
+}
+
+export function loadVaultStats(input: VaultStatsQuery, signal?: AbortSignal) {
+  const params = vaultQuery(input);
+  if (input.force) params.set('force', 'true');
+  return api<VaultStats>('/api/vault/stats?' + params, 'GET', undefined, signal);
+}
+
+export function wallpaperImageUrl(location: FileLocation) {
+  return isPagesDemo ? undefined : '/api/image?' + query(location);
+}
+
+export function loadDashboardFolder(query: DashboardFolderQuery, signal?: AbortSignal) {
+  const params = new URLSearchParams({ rootId: query.rootId, folder: query.folder, kind: query.kind });
+  if (query.filePattern) params.set('filePattern', query.filePattern);
+  return api<DashboardFolderResult>('/api/home-pages/folder-entries?' + params, 'GET', undefined, signal);
+}
+
+export function loadOnThisDay(input: VaultStatsQuery, today: string, frontmatter: boolean, signal?: AbortSignal) {
+  const params = vaultQuery(input);
+  params.set('today', today);
+  params.set('frontmatter', String(frontmatter));
+  return api<OnThisDayResult>('/api/vault/onthisday?' + params, 'GET', undefined, signal);
+}
 
 function pdfResourceUrl(location: FileLocation) {
   if (!isPagesDemo) return '/api/pdf?' + query(location);

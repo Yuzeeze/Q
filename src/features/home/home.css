@@ -20,6 +20,10 @@
   max-width: 82rem;
   margin-inline: auto;
 }
+.home-dashboard[data-density='compact'] { --home-gap: 12px; --home-pad: 14px; }
+.home-dashboard[data-density='spacious'] { --home-gap: 22px; --home-pad: 24px; }
+.home-dashboard[data-width='wide'] { max-width: 100rem; }
+.home-dashboard[data-width='full'] { max-width: 100%; }
 .home-masthead, .home-tools, .home-add-row {
   display: flex;
   align-items: center;
@@ -46,6 +50,39 @@
   gap: var(--home-gap);
   align-items: stretch;
 }
+.home-guide-rails {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: var(--home-gap);
+  opacity: .28;
+  pointer-events: none;
+}
+.home-guide-rails > i { border-inline: 1px dotted var(--border); }
+.home-grid:is([data-reordering], [data-resizing-grid]) .home-guide-rails { opacity: .72; }
+.home-guide-rails > i[data-active='true'] { background: var(--accent-soft); }
+.kanban-inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .3rem;
+}
+.kanban-inline input { flex: 1 1 8rem; min-width: 0; }
+.home-shortcuts-list[data-layout='grid'] {
+  display: grid;
+  grid-template-columns: repeat(var(--shortcut-columns, 2), minmax(0, 1fr));
+  gap: .5rem;
+}
+.home-shortcuts-list[data-layout='grid'] > li {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: .65rem;
+  padding: .5rem;
+}
+.home-shortcuts-list[data-layout='grid'] .resource-row { flex-wrap: wrap; }
+.home-shortcuts-list[data-layout='grid'] .resource-open { min-width: 0; overflow-wrap: anywhere; }
+.welcome-clock-seconds { font-size: .48em; font-variant-numeric: tabular-nums; }
 .home-slot {
   position: relative;
   display: flex;
@@ -158,6 +195,41 @@
 .home-slot[data-editing='true'] .home-grip:hover:enabled { color: var(--text); }
 .home-slot[data-editing='true'] .home-grip:active:enabled { cursor: grabbing; }
 .home-slot[data-editing='true'] .home-remove { inset-inline-end: 9px; }
+.home-slot[data-editing='true'] .home-duplicate { inset-inline-end: 42px; }
+
+.home-page-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .35rem;
+}
+
+.home-page-tabs button[aria-current='page'] {
+  border-color: currentColor;
+}
+
+.home-focus-mini {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  padding-inline: .5rem;
+}
+.focus-complete-bar {
+  position: fixed;
+  z-index: 30;
+  inset-block-end: 1rem;
+  inset-inline-start: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem;
+  width: max-content;
+  max-width: calc(100% - 2rem);
+  padding: .65rem;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
 .home-slot[data-editing='true'] .home-remove:hover:enabled {
   color: var(--danger);
   background: color-mix(in srgb, var(--danger) 10%, transparent);
@@ -395,6 +467,25 @@
   overflow: hidden;
   pointer-events: none;
 }
+.welcome-wallpaper {
+  position: absolute;
+  inset: 0;
+  opacity: var(--wallpaper-opacity);
+}
+.welcome-wallpaper::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--surface) var(--wallpaper-tint), transparent);
+}
+.welcome-wallpaper img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.welcome-wallpaper img[hidden] { display: none; }
+.welcome-wallpaper[data-preset='mist'] { background: radial-gradient(ellipse at 85% 0%, #f7edd6, transparent 72%), linear-gradient(120deg, #bdcee4, #e6d7e4); }
+.welcome-wallpaper[data-preset='coast'] { background: radial-gradient(ellipse at 72% 10%, #e7f4ed, transparent 66%), linear-gradient(150deg, #7dc1c3, #b4cce6); }
+.welcome-wallpaper[data-preset='forest'] { background: radial-gradient(ellipse at 12% 0%, #e6f0c1, transparent 58%), linear-gradient(145deg, #94b198, #456b65); }
+.welcome-wallpaper[data-preset='dusk'] { background: radial-gradient(ellipse at 83% 80%, #f5caa0, transparent 64%), linear-gradient(115deg, #8f91bd, #e7b2bd); }
+.welcome-wallpaper[data-preset='sand'] { background: radial-gradient(ellipse at 30% 100%, #e8c7a2, transparent 68%), linear-gradient(145deg, #f1e1bb, #aa8e7f); }
+.welcome-wallpaper[data-preset='night'] { background: radial-gradient(ellipse at 82% 0%, #bfc7e3, transparent 58%), linear-gradient(150deg, #6a7eaa, #353e67); }
 .welcome-sky-orb {
   position: absolute;
   border-radius: 50%;
@@ -977,14 +1068,17 @@ dialog .welcome-weather-unit select { min-height: 1.9rem; padding: 2px 8px; }
   .habit-streak[data-complete='true'] .tool-icon { animation: flame-glow 2.4s ease-in-out infinite; }
   .habit-complete-badge { animation: panel-in 220ms var(--ease-soft); }
 }
-.habit-heatmap-wrap { position: relative; margin-inline: calc(var(--home-pad) - 5px); }
+.habit-heatmap-wrap { position: relative; margin-inline: calc(var(--home-pad) - 5px); container-type: inline-size; }
 .habit-scroll {
   position: relative;
-  container-type: inline-size;
+  --habit-cell-gap: 3px;
+  --habit-cell-height: clamp(9px, calc((100cqw - 1rem - 8px) / 53 - var(--habit-cell-gap)), 15px);
+  block-size: calc(7 * var(--habit-cell-height) + 6 * var(--habit-cell-gap) + 1.1rem + 4px + 22px);
   overflow-x: auto;
   overflow-y: hidden;
   padding: 5px 5px 7px;
   scrollbar-width: thin;
+  scrollbar-gutter: stable;
   scrollbar-color: color-mix(in srgb, var(--muted) 32%, transparent) transparent;
 }
 .habit-scroll::-webkit-scrollbar { height: 5px; }
@@ -997,8 +1091,6 @@ dialog .welcome-weather-unit select { min-height: 1.9rem; padding: 2px 8px; }
 .habit-scroll:focus-visible { outline-offset: -2px; }
 .habit-calendar {
   position: relative;
-  --habit-cell-gap: 3px;
-  --habit-cell-height: clamp(9px, calc((100cqw - 1rem - 8px) / 53 - var(--habit-cell-gap)), 15px);
   display: grid;
   grid-template-columns: 1rem minmax(0, 1fr);
   gap: 4px 8px;
@@ -1015,6 +1107,9 @@ dialog .welcome-weather-unit select { min-height: 1.9rem; padding: 2px 8px; }
   gap: var(--habit-cell-gap);
 }
 .habit-months { grid-row: 1; color: var(--muted); font-size: .72rem; white-space: nowrap; }
+.habit-months { min-block-size: 1.1rem; line-height: 1.1rem; }
+.habit-grid button.habit-day { border: 0; min-width: 0; min-height: 0; padding: 0; }
+.habit-weekly { min-inline-size: 3ch; font-variant-numeric: tabular-nums; }
 .habit-weekdays {
   grid-column: 1;
   grid-row: 2;

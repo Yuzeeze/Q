@@ -3,8 +3,8 @@ import { stopwatchElapsed } from '../../../shared/home.ts';
 import { HomeWidgetFrame, type HomeWidgetContext } from './HomeWidgetFrame.tsx';
 
 export function StopwatchCard({ context }: { context: HomeWidgetContext }) {
-  const { configs, now, disabled, save } = context;
-  const stopwatch = configs.stopwatch ?? { startedAt: null, elapsedMs: 0 };
+  const { getConfig, now, disabled, save } = context;
+  const stopwatch = getConfig('stopwatch') ?? { startedAt: null, elapsedMs: 0 };
   const { startedAt, elapsedMs } = stopwatch;
   const running = startedAt !== null;
   const seconds = Math.floor(stopwatchElapsed(stopwatch, now.getTime()) / 1000);

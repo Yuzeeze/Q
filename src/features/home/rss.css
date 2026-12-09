@@ -1,0 +1,8 @@
+.rss-subscriptions { display: grid; gap: .65rem; margin-block: .65rem; }
+.rss-categories { display: flex; gap: .4rem; flex-wrap: wrap; }
+.rss-categories button[aria-pressed='true'] { background: var(--accent-soft); }
+.rss-articles { display: grid; gap: .45rem; }
+.rss-articles[data-view='grid'] { grid-template-columns: repeat(auto-fit, minmax(min(14rem, 100%), 1fr)); }
+.rss-articles li { border: 1px solid var(--border); border-radius: .5rem; padding: .4rem; display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; }
+.rss-articles li > small { flex: 1 0 100%; }
+.rss-reader .markdown-preview img { display: block; max-width: 100%; height: auto; }

@@ -1,4 +1,5 @@
 import { constants } from 'node:fs';
+import type { Stats } from 'node:fs';
 import { lstat, open, opendir, realpath } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { relativePathSchema } from '../shared/actions.ts';
@@ -6,6 +7,7 @@ import { fileKind, MAX_NOTE_BYTES } from '../shared/files.ts';
 import { AppError, hasCode } from './filesystem.ts';
 import type { RootStore } from './roots.ts';
 import { inside } from './roots.ts';
+import { localDay } from '../shared/home.ts';
 
 const MAX_VAULT_FILES = 5_000;
 const MAX_INSPECTED_ENTRIES = 50_000;
@@ -49,9 +51,12 @@ export interface VaultStatsServiceOptions {
 
 export interface VaultStatsService {
   getStats(query: VaultStatsQuery): Promise<VaultStats>;
+  onThisDay(query: VaultStatsQuery & { today: string; useFrontmatterDate?: boolean }): Promise<OnThisDayResult>;
   invalidateRoot(rootId: string): void;
   clearCache(): void;
 }
+
+export type OnThisDayResult = { files: { path: string; date: string }[]; limited: boolean };
 
 interface CacheEntry {
   rootId: string;
@@ -91,22 +96,22 @@ async function checkAuthorizedPath(root: string, relPath: string, directory = fa
   }
 }
 
-async function readBoundedMarkdown(path: string, limit: number): Promise<Buffer | null> {
+async function readBoundedMarkdown(path: string, limit: number, prefixOnly = false): Promise<Buffer | null> {
   const flags =
     process.platform === 'win32'
       ? constants.O_RDONLY
       : constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
   const expected = await lstat(path, { bigint: true });
-  if (expected.isSymbolicLink() || !expected.isFile() || expected.nlink > 1 || expected.size > BigInt(limit)) {
+  if (expected.isSymbolicLink() || !expected.isFile() || expected.nlink > 1 || (!prefixOnly && expected.size > BigInt(limit))) {
     return null;
   }
   const file = await open(path, flags);
   try {
     const info = await file.stat({ bigint: true });
-    if (!info.isFile() || info.nlink > 1 || info.ino !== expected.ino || info.dev !== expected.dev || info.size > BigInt(limit)) {
+    if (!info.isFile() || info.nlink > 1 || info.ino !== expected.ino || info.dev !== expected.dev || (!prefixOnly && info.size > BigInt(limit))) {
       return null;
     }
-    const bytes = Buffer.alloc(Number(info.size));
+    const bytes = Buffer.alloc(Math.min(limit, Number(info.size)));
     let offset = 0;
     while (offset < bytes.length) {
       const { bytesRead } = await file.read(bytes, offset, bytes.length - offset, offset);
@@ -137,6 +142,47 @@ function isExcluded(relPath: string, excludes: readonly string[]): boolean {
     if (candidate === target || candidate.startsWith(`${target}/`)) return true;
   }
   return false;
+}
+
+async function walkVault(root: string, folder: string, excludes: readonly string[], maxFiles: number,
+  visit: (path: string, canonical: string, kind: 'markdown' | 'pdf', info: Stats) => Promise<void>, markdownOnly = false) {
+  const start = await checkAuthorizedPath(root, folder, true);
+  let scannedFiles = 0;
+  let inspected = 0;
+  let limited = false;
+  const skippable = (error: unknown) => error instanceof AppError ? [400, 403, 404].includes(error.status)
+    : hasCode(error, 'ENOENT') || hasCode(error, 'EACCES') || hasCode(error, 'EPERM');
+  async function walk(current: string, prefix: string, depth: number) {
+    if (depth > MAX_SCAN_DEPTH) { limited = true; return; }
+    for await (const entry of await opendir(current)) {
+      if (++inspected > MAX_INSPECTED_ENTRIES || scannedFiles >= maxFiles) { limited = true; break; }
+      if (entry.isSymbolicLink() || entry.name.startsWith('.') || !relativePathSchema.safeParse(entry.name).success) continue;
+      const path = prefix ? prefix + '/' + entry.name : entry.name;
+      if (isExcluded(path, excludes)) continue;
+      if (entry.isDirectory()) {
+        try {
+          await walk(await checkAuthorizedPath(root, path, true), path, depth + 1);
+        } catch (error) {
+          if (!skippable(error)) throw error;
+          if (!(error instanceof AppError)) limited = true;
+        }
+        continue;
+      }
+      const kind = fileKind(entry.name);
+      if (!entry.isFile() || !kind || (markdownOnly && kind !== 'markdown')) continue;
+      try {
+        const canonical = await checkAuthorizedPath(root, path, false);
+        const info = await lstat(canonical);
+        if (!info.isFile() || info.isSymbolicLink() || info.nlink > 1) continue;
+        scannedFiles++;
+        await visit(path, canonical, kind, info);
+      } catch (error) {
+        if (!skippable(error)) throw error;
+      }
+    }
+  }
+  await walk(start, folder, 0);
+  return { scannedFiles, limited };
 }
 
 function startOfLocalDayMs(now: Date): number {
@@ -285,7 +331,8 @@ export function createVaultStatsService(
   async function getStats(query: VaultStatsQuery): Promise<VaultStats> {
     const folder = query.folder ?? '';
     const excludes = normalizeExcludes(query.excludeFolders);
-    const key = cacheKey(query.rootId, folder, excludes);
+    const root = await roots.get(query.rootId);
+    const key = cacheKey(query.rootId, root.directory + '\0' + folder, excludes);
     const nowMs = nowFn();
 
     if (!query.force && cacheTtlMs > 0) {
@@ -294,8 +341,6 @@ export function createVaultStatsService(
       if (hit) cache.delete(key);
     }
 
-    const root = await roots.get(query.rootId);
-    const startDir = await checkAuthorizedPath(root.directory, folder, true);
     const nowDate = new Date(nowMs);
     const todayStart = startOfLocalDayMs(nowDate);
     const weekStart = startOfLocalIsoWeekMs(nowDate);
@@ -308,102 +353,53 @@ export function createVaultStatsService(
     let estimatedWords = 0;
     let earliestMs = Number.POSITIVE_INFINITY;
     let limited = false;
-    let scannedFiles = 0;
-    let inspected = 0;
     let totalMarkdownBytes = 0;
 
     const foldersWithContent = new Set<string>();
     const tags = new Set<string>();
 
-    async function walk(currentDir: string, prefix: string, depth: number): Promise<void> {
-      if (depth > MAX_SCAN_DEPTH) {
-        limited = true;
+    const scan = await walkVault(root.directory, folder, excludes, MAX_VAULT_FILES, async (relPath, canonical, kind, info) => {
+      const parentFolder = dirname(relPath);
+      if (parentFolder && parentFolder !== '.') {
+        foldersWithContent.add(parentFolder);
+      }
+
+      const mtimeMs = info.mtimeMs;
+      const birthMs = info.birthtimeMs >= MIN_VALID_BIRTH_MS && info.birthtimeMs <= nowMs + 86_400_000
+        ? info.birthtimeMs
+        : mtimeMs;
+      const fileDateMs = parseFilenameDateMs(basename(relPath), nowMs);
+      earliestMs = Math.min(earliestMs, mtimeMs, birthMs, fileDateMs ?? Number.POSITIVE_INFINITY);
+
+      if (kind === 'pdf') {
+        pdfCount += 1;
         return;
       }
-      for await (const entry of await opendir(currentDir)) {
-        inspected += 1;
-        if (inspected > MAX_INSPECTED_ENTRIES || scannedFiles >= MAX_VAULT_FILES) {
-          limited = true;
-          break;
-        }
-        if (entry.isSymbolicLink() || entry.name.startsWith('.') || !relativePathSchema.safeParse(entry.name).success) {
-          continue;
-        }
-        const relPath = prefix ? `${prefix}/${entry.name}` : entry.name;
-        if (isExcluded(relPath, excludes)) continue;
 
-        if (entry.isDirectory()) {
+      markdownCount += 1;
+      if (mtimeMs >= todayStart) modifiedToday += 1;
+      if (birthMs >= todayStart) createdToday += 1;
+      if (mtimeMs >= weekStart) modifiedThisWeek += 1;
+
+      if (info.size <= MAX_NOTE_BYTES && totalMarkdownBytes + info.size <= MAX_TOTAL_MARKDOWN_BYTES) {
+        const bytes = await readBoundedMarkdown(canonical, MAX_NOTE_BYTES);
+        if (bytes) {
+          totalMarkdownBytes += bytes.length;
           try {
-            const childDir = await checkAuthorizedPath(root.directory, relPath, true);
-            await walk(childDir, relPath, depth + 1);
-          } catch (error) {
-            if (error instanceof AppError && [400, 403, 404].includes(error.status)) continue;
-            if (hasCode(error, 'EACCES') || hasCode(error, 'EPERM') || hasCode(error, 'ENOENT')) {
-              limited = true;
-              continue;
+            const decoded = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+            if (!decoded.includes('\u0000')) {
+              estimatedWords += extractMarkdownMetrics(decoded, tags);
             }
-            throw error;
+          } catch {
+            // Skip non-UTF8 or binary files safely without breaking vault scan.
           }
-          continue;
         }
-
-        if (!entry.isFile()) continue;
-        const kind = fileKind(entry.name);
-        if (!kind) continue;
-
-        try {
-          const canonical = await checkAuthorizedPath(root.directory, relPath, false);
-          const info = await lstat(canonical);
-          if (!info.isFile() || info.isSymbolicLink() || info.nlink > 1) continue;
-
-          scannedFiles += 1;
-          const parentFolder = dirname(relPath);
-          if (parentFolder && parentFolder !== '.') {
-            foldersWithContent.add(parentFolder);
-          }
-
-          const mtimeMs = info.mtimeMs;
-          const birthMs = info.birthtimeMs >= MIN_VALID_BIRTH_MS && info.birthtimeMs <= nowMs + 86_400_000
-            ? info.birthtimeMs
-            : mtimeMs;
-          const fileDateMs = parseFilenameDateMs(basename(relPath), nowMs);
-          earliestMs = Math.min(earliestMs, mtimeMs, birthMs, fileDateMs ?? Number.POSITIVE_INFINITY);
-
-          if (kind === 'pdf') {
-            pdfCount += 1;
-            continue;
-          }
-
-          markdownCount += 1;
-          if (mtimeMs >= todayStart) modifiedToday += 1;
-          if (birthMs >= todayStart) createdToday += 1;
-          if (mtimeMs >= weekStart) modifiedThisWeek += 1;
-
-          if (info.size <= MAX_NOTE_BYTES && totalMarkdownBytes + info.size <= MAX_TOTAL_MARKDOWN_BYTES) {
-            const bytes = await readBoundedMarkdown(canonical, MAX_NOTE_BYTES);
-            if (bytes) {
-              totalMarkdownBytes += bytes.length;
-              try {
-                const decoded = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-                if (!decoded.includes('\u0000')) {
-                  estimatedWords += extractMarkdownMetrics(decoded, tags);
-                }
-              } catch {
-                // Skip non-UTF8 or binary files safely without breaking vault scan.
-              }
-            }
-          } else if (totalMarkdownBytes + info.size > MAX_TOTAL_MARKDOWN_BYTES) {
-            limited = true;
-          }
-        } catch (error) {
-          if (error instanceof AppError && [400, 403, 404].includes(error.status)) continue;
-          if (hasCode(error, 'ENOENT') || hasCode(error, 'EACCES') || hasCode(error, 'EPERM')) continue;
-          throw error;
-        }
+      } else if (totalMarkdownBytes + info.size > MAX_TOTAL_MARKDOWN_BYTES) {
+        limited = true;
       }
-    }
-
-    await walk(startDir, folder, 0);
+    });
+    const { scannedFiles } = scan;
+    limited ||= scan.limited;
 
     const vaultAgeDays =
       scannedFiles === 0 || !Number.isFinite(earliestMs)
@@ -436,5 +432,32 @@ export function createVaultStatsService(
     return stats;
   }
 
-  return { getStats, invalidateRoot, clearCache };
+  async function onThisDay(query: VaultStatsQuery & { today: string; useFrontmatterDate?: boolean }): Promise<OnThisDayResult> {
+    const root = await roots.get(query.rootId);
+    const now = Date.parse(query.today + 'T23:59:59');
+    const files: OnThisDayResult['files'] = [];
+    const { limited } = await walkVault(root.directory, query.folder ?? '', normalizeExcludes(query.excludeFolders), 2000,
+      async (path, canonical, _kind, info) => {
+        let date: string | undefined;
+        if (query.useFrontmatterDate !== false) {
+          const bytes = await readBoundedMarkdown(canonical, 512, true);
+          const block = bytes?.toString('utf8').match(/^\ufeff?---[^\S\r\n]*\r?\n([\s\S]*?)\r?\n---[^\S\r\n]*(?:\r?\n|$)/u)?.[1];
+          for (const key of ['date', 'created']) {
+            const raw = block?.match(new RegExp('^' + key + ':\\s*["\']?(\\d{4}-\\d{2}-\\d{2})(?!\\d)', 'mu'))?.[1];
+            if (raw) {
+              const parsed = new Date(raw + 'T12:00:00');
+              if (Number.isFinite(parsed.getTime()) && localDay(parsed) === raw) { date = raw; break; }
+            }
+          }
+        }
+        const fromName = parseFilenameDateMs(basename(path), now);
+        const fallback = fromName ?? (info.birthtimeMs >= MIN_VALID_BIRTH_MS ? info.birthtimeMs : info.mtimeMs);
+        date ??= localDay(new Date(fallback));
+        if (date.slice(0, 4) < query.today.slice(0, 4) && date.slice(5) === query.today.slice(5)) files.push({ path, date });
+      }, true);
+    files.sort((a, b) => b.date.localeCompare(a.date) || a.path.localeCompare(b.path));
+    return { files, limited };
+  }
+
+  return { getStats, onThisDay, invalidateRoot, clearCache };
 }

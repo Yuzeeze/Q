@@ -5,6 +5,7 @@ import { api, message } from '../../services/api.ts';
 import { LocalPickerButton } from '../../components/LocalPickerButton.tsx';
 import { ResourceAction } from '../../services/actionRouter.tsx';
 import type { ActionContext } from '../../services/actionRouter.tsx';
+import { useRootWatch } from '../../services/watchClient.ts';
 
 export function rootOptions(roots: RootGrant[], current: string) {
   return <>
@@ -18,6 +19,8 @@ export function useFileList(rootId: string, folder: string, kind: LibraryQuery['
   const [data, setData] = useState<FileListing>();
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
+  const refresh = () => setAttempt((number) => number + 1);
+  useRootWatch(rootId, folder, refresh);
   useEffect(() => {
     let disposed = false;
     setData(undefined);
@@ -33,7 +36,7 @@ export function useFileList(rootId: string, folder: string, kind: LibraryQuery['
     }, 150);
     return () => { disposed = true; clearTimeout(timer); };
   }, [rootId, folder, kind, search, metadata, attempt]);
-  return { data, error, refresh: () => setAttempt((number) => number + 1) };
+  return { data, error, refresh };
 }
 
 export function FilePicker({ item, roots, updateRoots, update }: {

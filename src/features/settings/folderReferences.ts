@@ -2,6 +2,8 @@ import { DEMO_ROOT_ID } from '../../../shared/files.ts';
 import type { RootGrant } from '../../../shared/files.ts';
 import type { Resource } from '../../../shared/actions.ts';
 import type { Workspace } from '../../../shared/workspace.ts';
+import { isHomeWidgetId } from '../../../shared/home.ts';
+import type { HomeWidgetConfigs } from '../../../shared/homeWidgets.ts';
 
 export function foldersToReconnect(workspace: Workspace, connected: RootGrant[]) {
   const available = new Set([DEMO_ROOT_ID, ...connected.map(({ id }) => id)]);
@@ -26,18 +28,34 @@ export function foldersToReconnect(workspace: Workspace, connected: RootGrant[])
       if (widget.type === 'quickLinks') shortcuts(widget.config.items, course.name);
     }
   }
-  const widgets = workspace.home.widgets;
-  if (widgets) {
-    shortcuts(widgets.shortcuts ?? [], '首页');
+  function homeWidgets(widgets: HomeWidgetConfigs, scope: string) {
+    if (widgets.media?.defaultClipDir) record(widgets.media.defaultClipDir.rootId, scope + ' · RSS 剪藏');
+    shortcuts(widgets.shortcuts ?? [], scope);
     for (const item of [widgets.recent, widgets.stats, widgets.onthisday]) {
-      if (item) record(item.rootId, '首页 · ' + (item.folder || '笔记组件'));
+      if (item) record(item.rootId, scope + ' · ' + (item.folder || '笔记组件'));
     }
     for (const item of [widgets.note?.location, widgets.quote?.note]) {
-      if (item) record(item.rootId, '首页 · ' + item.path);
+      if (item) record(item.rootId, scope + ' · ' + item.path);
     }
     for (const item of [widgets.duowei, widgets.annotations, widgets.wechat]) {
-      if (item) record(item.rootId, '首页 · ' + item.source);
+      if (item) record(item.rootId, scope + ' · ' + item.source);
+      if (item?.watch) record(item.watch.rootId, scope + ' · ' + (item.watch.folder || '实时目录'));
     }
+  }
+  if (workspace.home.widgets) homeWidgets(workspace.home.widgets, '首页');
+  const wallpaper = workspace.home.welcome?.wallpaper;
+  if (wallpaper?.kind === 'local') record(wallpaper.location.rootId, '首页壁纸 · ' + wallpaper.location.path);
+  for (const page of workspace.home.pages ?? []) {
+    for (const card of page.cards) {
+      if (card.config !== undefined && isHomeWidgetId(card.kind)) {
+        homeWidgets({ [card.kind]: card.config }, page.title);
+      }
+    }
+  }
+  const localSource = workspace.plugins.localPluginSource;
+  if (localSource) record(localSource.rootId, '本地插件 · ' + localSource.folder);
+  for (const plugin of workspace.plugins.packages) {
+    if (plugin.localOrigin) record(plugin.localOrigin.rootId, '本地插件 · ' + plugin.manifest.name);
   }
   return [...missing].map(([id, labels]) => ({ id, labels: [...labels] }));
 }

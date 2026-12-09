@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { idSchema, titleSchema } from './actions.ts';
+import { idSchema, relativePathSchema, titleSchema } from './actions.ts';
 
 export const builtinPlugins = {
   welcome: '首页欢迎横幅',
@@ -114,9 +114,18 @@ export const pluginValuesSchema = z.custom<Record<string, unknown>>(
 export type PluginValues = z.infer<typeof pluginValuesSchema>;
 
 const slotSchema = z.strictObject({ settings: pluginValuesSchema, state: pluginValuesSchema });
+export const pluginSlotSchema = slotSchema;
 export type PluginSlot = z.infer<typeof slotSchema>;
 
+export const localPluginSourceSchema = z.strictObject({
+  rootId: idSchema,
+  folder: z.union([z.literal(''), relativePathSchema]),
+  autoMountOnHome: z.boolean().optional(),
+  seenIds: z.array(idSchema).max(128).optional(),
+});
+
 export const pluginLibrarySchema = z.strictObject({
+  localPluginSource: localPluginSourceSchema.optional(),
   disabledBuiltins: z.array(builtinSchema).max(Object.keys(builtinPlugins).length)
     .refine((items) => new Set(items).size === items.length),
   packages: z.array(z.strictObject({
@@ -125,6 +134,12 @@ export const pluginLibrarySchema = z.strictObject({
     showOnHome: z.boolean(),
     showOnBanner: z.boolean().optional(),
     home: slotSchema,
+    localOrigin: z.strictObject({
+      rootId: idSchema,
+      path: relativePathSchema,
+      codeHash: z.string().regex(/^[a-f0-9]{64}$/u),
+    }).optional(),
+    approvedPermissions: z.array(permissionSchema).max(16).optional(),
   })).max(MAX_PLUGIN_PACKAGES).refine((items) => new Set(items.map(({ manifest }) => manifest.id)).size === items.length, '插件 ID 重复'),
 });
 export type PluginLibrary = z.infer<typeof pluginLibrarySchema>;

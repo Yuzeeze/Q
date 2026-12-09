@@ -40,7 +40,7 @@ const webUrl = clean.refine((value) => {
 export const fileLocationSchema = z.strictObject({ rootId: idSchema, path: relativePathSchema });
 export type FileLocation = z.infer<typeof fileLocationSchema>;
 
-const base = { id: idSchema, title: titleSchema, icon: z.string().max(12) };
+const base = { id: idSchema, title: titleSchema, icon: z.string().max(32) };
 export const resourceSchema = z.discriminatedUnion('kind', [
   z.strictObject({ ...base, kind: z.literal('web'), url: webUrl }),
   z.strictObject({ ...base, kind: z.literal('internal'), courseId: idSchema }),

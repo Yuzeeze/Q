@@ -2,9 +2,15 @@ import { useEffect, useState } from 'react';
 import { CalendarCheck, Highlighter, Inbox, MessageCircle, RefreshCw, Rss } from 'lucide-react';
 import { localDay } from '../../../shared/home.ts';
 import { dashboardEntryLimit, homeWidgetCatalog, insightSources } from '../../../shared/homeWidgets.ts';
+import { normalizeFeedUrlKey, OPML_MAX_FEEDS, sanitizeOpmlUrl } from '../../../shared/opml.ts';
 import type { DashboardEntry, HomeWidgetConfigs, InsightSource } from '../../../shared/homeWidgets.ts';
 import { rootOptions } from '../resources/FileLibrary.tsx';
-import { message } from '../../services/api.ts';
+import { isPagesDemo, message } from '../../services/api.ts';
+import { loadDashboardFolder } from '../../services/fileApi.ts';
+import { useRootWatch } from '../../services/watchClient.ts';
+import type { DashboardFolderResult } from '../../../server/dashboardFolder.ts';
+import { exportRssSubscriptions, RssSubscriptions } from './RssSubscriptions.tsx';
+import { Dialog } from '../../components/Dialog.tsx';
 import { HomeWidgetFrame, NoteLink, WidgetSettings } from './HomeWidgetFrame.tsx';
 import type { HomeWidgetContext } from './HomeWidgetFrame.tsx';
 import { parseDashboardImport, parseFeed, webAddress } from './homeImport.ts';
@@ -19,6 +25,26 @@ const sources = {
 
 type ImportData = NonNullable<HomeWidgetConfigs[InsightSource]>;
 const entryDate = (entry: DashboardEntry) => entry.at?.slice(0, 10) ?? '';
+
+function useWatchedImport(kind: InsightSource, watch?: ImportData['watch']) {
+  const rootId = isPagesDemo ? undefined : watch?.rootId;
+  const folder = watch?.folder ?? '';
+  const filePattern = watch?.filePattern;
+  const [refresh, setRefresh] = useState(0);
+  const [result, setResult] = useState<{ key: string; data?: DashboardFolderResult; error?: string }>();
+  const key = JSON.stringify([kind, rootId, folder, filePattern, refresh]);
+  useRootWatch(rootId, folder, () => setRefresh((value) => value + 1));
+  useEffect(() => {
+    if (!rootId) return;
+    const controller = new AbortController();
+    void loadDashboardFolder({ rootId, folder, filePattern, kind }, controller.signal).then(
+      (data) => { if (!controller.signal.aborted) setResult({ key, data }); },
+      (failure) => { if (!controller.signal.aborted) setResult({ key, error: message(failure) }); },
+    );
+    return () => controller.abort();
+  }, [kind, rootId, folder, filePattern, key]);
+  return result?.key === key ? result : undefined;
+}
 
 function ImportFiles({ label, accept, parse }: {
   label: string; accept: string; parse: (files: { name: string; text: string }[]) => void;
@@ -70,18 +96,19 @@ function Entries({ entries, context }: {
 export function ImportedHomeCard({ kind, context }: { kind: InsightSource; context: HomeWidgetContext }) {
   const { title } = homeWidgetCatalog[kind];
   const source = sources[kind];
-  const config = context.configs[kind];
+  const config = context.getConfig(kind);
+  const watched = useWatchedImport(kind, config?.watch);
   const [onlyOpen, setOnlyOpen] = useState(false);
   const today = localDay(context.now);
   const isDone = (item: DashboardEntry) => /^(?:已完成|完成|已整理|已归档|已掌握|done|completed|archived|resolved)$/iu.test(item.status ?? '');
-  const entries = config?.entries ?? [];
+  const entries = watched?.data?.entries ?? config?.entries ?? [];
   const visible = onlyOpen ? entries.filter((item) => !isDone(item)) : entries;
   const due = kind === 'duowei' || kind === 'annotations' ? entries.filter((item) =>
     !!entryDate(item) && entryDate(item) <= today && !isDone(item) && (kind !== 'annotations' || item.status === '待复习')).length : 0;
   return <HomeWidgetFrame title={title} icon={source.icon} disabled={context.disabled}
     settings={(close) => <WidgetSettings title={title} close={close}
       initial={config ?? { source: '', entries: [] } as ImportData}
-      save={(value) => context.save(kind, value.source ? value : undefined)}
+      save={(value) => context.save(kind, value.source || value.watch ? value : undefined)}
       fields={(draft, change) => <>
         <p className="muted">{source.instructions}</p>
         <ImportFiles label="选取来源文件" accept={source.formats} parse={(files) => {
@@ -94,15 +121,32 @@ export function ImportedHomeCard({ kind, context }: { kind: InsightSource; conte
           onChange={(event) => change({ ...draft, rootId: event.target.value || undefined })}>
           {rootOptions(context.roots, draft.rootId ?? '')}
         </select></label>
+        {!isPagesDemo && <fieldset className="resource-form">
+          <legend>实时读取授权目录</legend>
+          <label>监听资料目录<select value={draft.watch?.rootId ?? ''} onChange={(event) => change({
+            ...draft, watch: event.target.value ? { rootId: event.target.value, folder: '' } : undefined,
+          })}>{rootOptions(context.roots, draft.watch?.rootId ?? '')}</select></label>
+          {draft.watch && <>
+            <label>监听子目录<input value={draft.watch.folder} placeholder="留空使用授权目录"
+              onChange={(event) => change({ ...draft, watch: { ...draft.watch!, folder: event.target.value } })} /></label>
+            <label>文件名过滤<input maxLength={80} value={draft.watch.filePattern ?? ''} placeholder="例如 index.json 或 *.duowei"
+              onChange={(event) => change({ ...draft, watch: { ...draft.watch!, filePattern: event.target.value || undefined } })} /></label>
+          </>}
+        </fieldset>}
         {draft.source && <p className="muted" role="status">{draft.source} · {draft.entries.length} 条</p>}
-        {draft.source && <button type="button" onClick={() => change({ source: '', entries: [], rootId: draft.rootId })}>清除导入数据</button>}
+        {draft.source && <button type="button" onClick={() => change({ ...draft, source: '', entries: [] })}>清除导入数据</button>}
       </>} />}>
     {config ? <>
       <div className="home-widget-actions">
-        <small className="muted">{config.source} · {entries.length} 条{due > 0 ? ' · ' + due + ' 条到期' : ''}</small>
+        <small className="muted">{watched?.data?.source || config.source || '监听目录'} · {entries.length} 条{due > 0 ? ' · ' + due + ' 条到期' : ''}</small>
         <button className="quiet-button" type="button" aria-pressed={onlyOpen} onClick={() => setOnlyOpen(!onlyOpen)}>仅显示待处理</button>
       </div>
-      {visible.length ? <Entries entries={visible.map((entry) => ({ entry, rootId: config.rootId }))} context={context} />
+      {config.watch && !watched && !isPagesDemo && <p role="status" className="muted">正在读取监听目录…</p>}
+      {watched?.error && <p role="alert" className="error">{watched.error}</p>}
+      {watched?.data?.limited && <p className="muted">部分文件未能读取或已达到扫描上限。</p>}
+      {visible.length ? <Entries entries={visible.map((entry) => ({
+        entry, rootId: config.rootId ?? (watched?.data ? config.watch?.rootId : undefined),
+      }))} context={context} />
         : <p className="muted">当前筛选下没有记录。</p>}
     </> : <p className="muted">{source.instructions}</p>}
   </HomeWidgetFrame>;
@@ -110,13 +154,20 @@ export function ImportedHomeCard({ kind, context }: { kind: InsightSource; conte
 
 export function InsightsCard({ context }: { context: HomeWidgetContext }) {
   const { title } = homeWidgetCatalog.insights;
-  const enabled = context.configs.insights ?? [...insightSources];
+  const enabled = context.getConfig('insights') ?? [...insightSources];
   const [filter, setFilter] = useState<InsightSource | 'all'>('all');
   const visible = filter === 'all' || !enabled.includes(filter) ? enabled : [filter];
+  const live = {
+    duowei: useWatchedImport('duowei', context.globalConfigs.duowei?.watch),
+    annotations: useWatchedImport('annotations', context.globalConfigs.annotations?.watch),
+    wechat: useWatchedImport('wechat', context.globalConfigs.wechat?.watch),
+  };
   const entries = visible.flatMap((source) => {
-    const config = context.configs[source];
-    return (config?.entries ?? []).map((item) => ({
-      entry: { ...item, id: source + ':' + item.id }, source: homeWidgetCatalog[source].title, rootId: config?.rootId,
+    const config = context.globalConfigs[source];
+    const watched = live[source]?.data;
+    return (watched?.entries ?? config?.entries ?? []).map((item) => ({
+      entry: { ...item, id: source + ':' + item.id }, source: homeWidgetCatalog[source].title,
+      rootId: config?.rootId ?? (watched ? config?.watch?.rootId : undefined),
     }));
   }).sort((a, b) => (b.entry.at ?? '').localeCompare(a.entry.at ?? ''));
   return <HomeWidgetFrame title={title} icon={Inbox} disabled={context.disabled}
@@ -139,28 +190,31 @@ type FeedConfig = NonNullable<HomeWidgetConfigs['media']>;
 const entryKey = (entry: DashboardEntry) => entry.url || entry.title + ':' + entry.at;
 
 function mergeFeeds(current: FeedConfig, updates: FeedConfig[]): FeedConfig {
-  function merge(kind: keyof FeedConfig) {
+  function merge(kind: 'entries' | 'subscriptions') {
     const indexed = new Map(current[kind].map((entry) => [entryKey(entry), entry]));
     for (const entry of updates.flatMap((item) => item[kind])) {
       const key = entryKey(entry);
-      indexed.set(key, { ...entry, id: indexed.get(key)?.id ?? crypto.randomUUID() });
+      const previous = indexed.get(key);
+      indexed.set(key, { ...previous, ...entry, id: previous?.id ?? crypto.randomUUID() });
     }
-    return [...indexed.values()].sort((a, b) => (b.at ?? '').localeCompare(a.at ?? '')).slice(0, dashboardEntryLimit);
+    return [...indexed.values()].sort((a, b) => (b.at ?? '').localeCompare(a.at ?? ''))
+      .slice(0, kind === 'subscriptions' ? OPML_MAX_FEEDS : dashboardEntryLimit);
   }
-  return { entries: merge('entries'), subscriptions: merge('subscriptions') };
+  return { ...current, entries: merge('entries'), subscriptions: merge('subscriptions') };
 }
 
 type MediaChannel = MediaSource | 'all' | 'imports' | 'subscriptions';
 type MediaResult = { entries: DashboardEntry[]; pending: boolean; error?: string };
-const emptyFeed = { entries: [], subscriptions: [] };
+const emptyFeed: FeedConfig = { entries: [], subscriptions: [] };
 const pendingMedia = { entries: [], pending: true };
 
 export function FeedCard({ context }: { context: HomeWidgetContext }) {
   const { title } = homeWidgetCatalog.media;
-  const config = context.configs.media ?? emptyFeed;
+  const config = context.getConfig('media') ?? emptyFeed;
   const [channel, setChannel] = useState<MediaChannel>('all');
   const [refresh, setRefresh] = useState(0);
   const [media, setMedia] = useState<Record<MediaSource, MediaResult>>({ qiushi: pendingMedia, zjxc: pendingMedia });
+  const [policy, setPolicy] = useState<{ hosts: string; allowHttp: boolean; error?: string }>();
 
   useEffect(() => {
     let active = true;
@@ -188,13 +242,56 @@ export function FeedCard({ context }: { context: HomeWidgetContext }) {
 
   return <HomeWidgetFrame title={title} icon={Rss} disabled={context.disabled}
     settings={(close) => <WidgetSettings title={title} close={close} initial={config}
-      save={(value) => context.save('media', value)} fields={(draft, change) => <>
+      save={(value) => {
+        const urls = value.subscriptions.map(({ url }) => sanitizeOpmlUrl(url));
+        if (urls.some((url) => !url)) throw new Error('订阅地址需为有效的 HTTP 或 HTTPS 地址。');
+        if (new Set(urls.map((url) => normalizeFeedUrlKey(url!))).size !== urls.length) throw new Error('订阅地址重复。');
+        return context.save('media', value);
+      }} fields={(draft, change) => <>
         <ImportFiles label="导入 RSS、Atom 或 OPML" accept=".xml,.rss,.atom,.opml" parse={(files) => {
           const imports = files.map(({ text }) => parseFeed(text));
           change((current) => mergeFeeds(current, imports));
         }} />
+        <button type="button" disabled={!draft.subscriptions.length} onClick={() => exportRssSubscriptions(draft.subscriptions)}>导出 OPML</button>
+        {draft.subscriptions.map((feed, index) => {
+          const edit = (patch: Partial<typeof feed>) => change({ ...draft, subscriptions: draft.subscriptions.map((item) => item.id === feed.id ? { ...item, ...patch } : item) });
+          return <fieldset className="resource-form" key={feed.id}><legend>{feed.title || `订阅 ${index + 1}`}</legend>
+            <label>订阅名称<input required maxLength={240} value={feed.title} onChange={(event) => edit({ title: event.target.value })} /></label>
+            <label>RSS 地址<input required type="url" maxLength={1600} value={feed.url ?? ''} onChange={(event) => edit({ url: event.target.value })} /></label>
+            <label>分类<input maxLength={240} value={feed.category ?? ''} placeholder="例如 学习 / 编程" onChange={(event) => edit({ category: event.target.value })} /></label>
+            <label className="check"><input type="checkbox" checked={feed.enabled !== false}
+              onChange={(event) => edit({ enabled: event.target.checked })} />启用订阅</label>
+            <button type="button" onClick={() => change({ ...draft, subscriptions: draft.subscriptions.filter(({ id }) => id !== feed.id) })}>移除订阅</button>
+          </fieldset>;
+        })}
+        <button type="button" disabled={draft.subscriptions.length >= OPML_MAX_FEEDS} onClick={() =>
+          change({ ...draft, subscriptions: [...draft.subscriptions, { id: crypto.randomUUID(), title: '', url: '' }] })}>添加 RSS 订阅</button>
+        <div className="row">
+          <label>文章布局<select value={draft.viewMode ?? 'list'} onChange={(event) =>
+            change({ ...draft, viewMode: event.target.value === 'grid' ? 'grid' : 'list' })}>
+            <option value="list">列表</option><option value="grid">磁贴</option>
+          </select></label>
+          <label className="check"><input type="checkbox" checked={draft.onlyUnread ?? false}
+            onChange={(event) => change({ ...draft, onlyUnread: event.target.checked })} />默认仅未读</label>
+          {!isPagesDemo && <label className="check"><input type="checkbox" checked={draft.loadImages ?? false}
+            onChange={(event) => change({ ...draft, loadImages: event.target.checked })} />通过本机代理加载阅读器图片</label>}
+        </div>
+        {!isPagesDemo && <fieldset className="resource-form">
+          <legend>默认剪藏位置</legend>
+          <label>默认剪藏目录<select value={draft.defaultClipDir?.rootId ?? ''} onChange={(event) =>
+            change({ ...draft, defaultClipDir: event.target.value ? { rootId: event.target.value, folder: '' } : undefined })}>
+            {rootOptions(context.roots.filter(({ writable }) => writable), draft.defaultClipDir?.rootId ?? '')}
+          </select></label>
+          {draft.defaultClipDir && <label>默认剪藏子目录<input value={draft.defaultClipDir.folder} onChange={(event) =>
+            change({ ...draft, defaultClipDir: { ...draft.defaultClipDir!, folder: event.target.value } })} /></label>}
+          <label>默认固定课程<select value={draft.defaultClipCourseId ?? ''} onChange={(event) =>
+            change({ ...draft, defaultClipCourseId: event.target.value || undefined })}>
+            <option value="">不固定到课程</option>
+            {context.courses.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+          </select></label>
+        </fieldset>}
         <p className="muted">已导入文章 {draft.entries.length} 篇 · 订阅 {draft.subscriptions.length} 个。</p>
-        {!!(draft.entries.length || draft.subscriptions.length) && <button type="button" onClick={() => change(emptyFeed)}>清除已导入内容</button>}
+        {!!(draft.entries.length || draft.subscriptions.length) && <button type="button" onClick={() => change({ ...draft, entries: [], subscriptions: [] })}>清除已导入内容</button>}
       </>} />}>
     <div className="row">
       <select aria-label="媒体频道" value={channel} onChange={(event) => setChannel(event.target.value as MediaChannel)}>
@@ -209,10 +306,31 @@ export function FeedCard({ context }: { context: HomeWidgetContext }) {
           setRefresh((previous) => previous + 1);
         }}><RefreshCw className="tool-icon" aria-hidden="true" /></button>}
       {pending && <span role="status" className="muted">正在加载…</span>}
+      {!isPagesDemo && channel === 'subscriptions' && <button type="button" disabled={context.disabled} onClick={() => setPolicy({
+        hosts: context.rssPolicy?.allowedHosts?.join('\n') ?? '', allowHttp: context.rssPolicy?.allowHttp ?? false,
+      })}>RSS 网络设置</button>}
     </div>
     {viewingMedia ? <>
       {!!failed.length && <p className="muted" role="status">{failed.map((source) => mediaSources[source].title).join('、')}暂时无法刷新，可稍后重试。</p>}
       {!!articles.length && <Entries entries={articles} context={context} />}
     </> : <Entries entries={(channel === 'subscriptions' ? subscriptions : config.entries).map((entry) => ({ entry }))} context={context} />}
+    {channel === 'subscriptions' && <RssSubscriptions config={config} context={context} />}
+    {policy && <Dialog title="RSS 网络设置" onClose={() => setPolicy(undefined)}>
+      <form className="form" onSubmit={async (event) => {
+        event.preventDefault();
+        const hosts = [...new Set(policy.hosts.split(/\s+/u).filter(Boolean))];
+        try {
+          if (await context.saveRssPolicy({ allowHttp: policy.allowHttp, ...(hosts.length ? { allowedHosts: hosts } : {}) })) setPolicy(undefined);
+          else setPolicy({ ...policy, error: '网络设置未能保存，请检查域名格式。' });
+        } catch (failure) { setPolicy({ ...policy, error: message(failure) }); }
+      }}>
+        <label>允许的域名（留空允许公开域名）<textarea value={policy.hosts} onChange={(event) =>
+          setPolicy({ ...policy, hosts: event.target.value })} /></label>
+        <label className="check"><input type="checkbox" checked={policy.allowHttp}
+          onChange={(event) => setPolicy({ ...policy, allowHttp: event.target.checked })} />允许公开 HTTP 订阅</label>
+        {policy.error && <p role="alert" className="error">{policy.error}</p>}
+        <button type="submit" disabled={context.disabled}>保存网络设置</button>
+      </form>
+    </Dialog>}
   </HomeWidgetFrame>;
 }

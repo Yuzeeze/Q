@@ -125,9 +125,7 @@ export function createRootStore(dataDirectory: string) {
     });
   }
 
-  async function get(id: string) {
-    const found = (await list()).find((root) => root.id === id);
-    if (!found) throw new AppError(403, 'root_not_granted', '该目录尚未授权。请在设置中使用目录 ID ' + id + ' 添加授权。');
+  async function validateGrant(found: RootGrant) {
     let directory: string;
     try {
       directory = await canonicalDirectory(found.directory);
@@ -144,7 +142,21 @@ export function createRootStore(dataDirectory: string) {
     return directory === found.directory ? found : { ...found, directory };
   }
 
-  return { list, grant, reconnect, revoke, get };
+  async function get(id: string) {
+    const found = (await list()).find((root) => root.id === id);
+    if (!found) throw new AppError(403, 'root_not_granted', '该目录尚未授权。请在设置中使用目录 ID ' + id + ' 添加授权。');
+    return validateGrant(found);
+  }
+
+  async function watchable() {
+    const verified = await Promise.all(((await read()) ?? []).map((grant) => validateGrant(grant).catch((error) => {
+      if (!(error instanceof AppError) || error.status !== 403) throw error;
+      return null;
+    })));
+    return verified.filter((root) => root !== null);
+  }
+
+  return { list, grant, reconnect, revoke, get, watchable };
 }
 
 export type RootStore = ReturnType<typeof createRootStore>;

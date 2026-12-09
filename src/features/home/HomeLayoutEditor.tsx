@@ -3,13 +3,19 @@ import { GripVertical, Plus, X } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, PointerEvent as ReactPointerEvent, ReactNode } from 'react';
 import { HOME_MAX_COLUMNS, HOME_MAX_HEIGHT, HOME_MIN_COLUMNS, HOME_MIN_HEIGHT } from '../../../shared/home.ts';
-import type { HomeCard, HomeCardId, HomeLayout } from '../../../shared/home.ts';
+import { isHomeWidgetId } from '../../../shared/home.ts';
+import type { HomeCardInstance, HomeInstanceId } from '../../../shared/home.ts';
 import { findBestDropTarget, packHomeGrid } from './packHomeGrid.ts';
 import type { DropCandidateRect, PackInput } from './packHomeGrid.ts';
 import { useFlipGrid } from './useFlipGrid.ts';
 
-export type HomeCardDefinition = { title: string; description?: string; group?: string; render: () => ReactNode };
-export type HomeLayoutDraft = { original: HomeLayout; cards: HomeLayout };
+export type HomeCardDefinition = { title: string; description?: string; group?: string; render: (instance?: HomeCardInstance) => ReactNode };
+export type HomeLayoutDraft = {
+  pageId: string;
+  original: HomeCardInstance[];
+  cards: HomeCardInstance[];
+  seeds: Record<string, Pick<HomeCardInstance, 'config' | 'pluginSlot'>>;
+};
 
 type ResizeAxis = 'e' | 's' | 'se';
 
@@ -64,8 +70,8 @@ function columnSpanForWidth(targetWidth: number, gridWidth: number, gap: number)
   return clampColumns((targetWidth + gap) / (trackWidth + gap));
 }
 
-function applyCardPatch(card: HomeCard, fields: { columns?: number; height?: number | null; hidden?: boolean }): HomeCard {
-  const next: HomeCard = { ...card };
+function applyCardPatch(card: HomeCardInstance, fields: { columns?: number; height?: number | null; hidden?: boolean }): HomeCardInstance {
+  const next: HomeCardInstance = { ...card };
   if (fields.columns !== undefined) next.columns = clampColumns(fields.columns);
   if (fields.hidden !== undefined) next.hidden = fields.hidden;
   if (fields.height === null) delete next.height;
@@ -74,7 +80,7 @@ function applyCardPatch(card: HomeCard, fields: { columns?: number; height?: num
 }
 
 type DragSession = {
-  id: HomeCardId;
+  id: HomeInstanceId;
   pointerId: number;
   startX: number;
   startY: number;
@@ -85,13 +91,13 @@ type DragSession = {
   lastX: number;
   lastY: number;
   active: boolean;
-  snapshot: HomeLayout;
+  snapshot: HomeCardInstance[];
   lastSwapTime: number;
-  blockedSwap?: { id: HomeCardId; x: number; y: number; dirX: number; dirY: number };
+  blockedSwap?: { id: HomeInstanceId; x: number; y: number; dirX: number; dirY: number };
 };
 
 type ResizeSession = {
-  id: HomeCardId;
+  id: HomeInstanceId;
   axis: ResizeAxis;
   pointerId: number;
   startX: number;
@@ -104,11 +110,11 @@ type ResizeSession = {
   heightTouched: boolean;
   currentColumns: number;
   currentHeight?: number;
-  snapshot: HomeLayout;
+  snapshot: HomeCardInstance[];
 };
 
 type ResizeBadgeState = {
-  id: HomeCardId;
+  id: HomeInstanceId;
   axis: ResizeAxis;
   columns: number;
   height?: number;
@@ -121,8 +127,10 @@ function formatResizeBadge(state: ResizeBadgeState): string {
   return state.height !== undefined ? `${colText} · ${Math.round(state.height)} px` : colText;
 }
 
-export function HomeLayoutGrid({ cards, definitions, change, busy }: {
-  cards: HomeLayout; definitions: Map<HomeCardId, HomeCardDefinition>; change?: (next: HomeLayout) => void; busy: boolean;
+export function HomeLayoutGrid({ cards, definitions, change, busy, duplicate }: {
+  cards: HomeCardInstance[]; definitions: Map<HomeInstanceId, HomeCardDefinition>;
+  change?: (next: HomeCardInstance[], record?: boolean) => void; busy: boolean;
+  duplicate?: (card: HomeCardInstance) => void;
 }) {
   const gridRef = useRef<HTMLDivElement>(null);
   const addButton = useRef<HTMLButtonElement>(null);
@@ -133,7 +141,7 @@ export function HomeLayoutGrid({ cards, definitions, change, busy }: {
 
   const dragRef = useRef<DragSession | null>(null);
   const resizeRef = useRef<ResizeSession | null>(null);
-  const [draggingId, setDraggingId] = useState<HomeCardId>();
+  const [draggingId, setDraggingId] = useState<HomeInstanceId>();
   const [resizingState, setResizingState] = useState<ResizeBadgeState>();
   const [narrow, setNarrow] = useState(() => typeof window !== 'undefined' && window.matchMedia(NARROW_QUERY).matches);
   const [measuredHeights, setMeasuredHeights] = useState<Record<string, number>>({});
@@ -244,7 +252,7 @@ export function HomeLayoutGrid({ cards, definitions, change, busy }: {
   gridGapRef.current = gridGap;
   const { capture } = useFlipGrid(gridRef, layoutKey, draggingId);
 
-  const groups = new Map<string, { id: HomeCardId; definition: HomeCardDefinition }[]>();
+  const groups = new Map<string, { id: HomeInstanceId; definition: HomeCardDefinition }[]>();
   for (const { id, hidden } of cards) {
     const definition = definitions.get(id);
     if (!hidden || !definition) continue;
@@ -254,12 +262,14 @@ export function HomeLayoutGrid({ cards, definitions, change, busy }: {
     groups.set(group, options);
   }
 
-  const update = useCallback((id: HomeCardId, fields: { columns?: number; height?: number | null; hidden?: boolean }) => {
+  const update = useCallback((id: HomeInstanceId, fields: { columns?: number; height?: number | null; hidden?: boolean }) => {
     capture();
-    changeRef.current?.(cardsRef.current.map((card) => card.id === id ? applyCardPatch(card, fields) : card));
+    const next = cardsRef.current.map((card) => card.id === id ? applyCardPatch(card, fields) : card);
+    cardsRef.current = next;
+    changeRef.current?.(next, !resizeRef.current);
   }, [capture]);
 
-  const move = useCallback((source: HomeCardId, destination: HomeCardId) => {
+  const move = useCallback((source: HomeInstanceId, destination: HomeInstanceId) => {
     if (source === destination) return;
     const current = cardsRef.current;
     const from = current.findIndex(({ id }) => id === source);
@@ -269,7 +279,8 @@ export function HomeLayoutGrid({ cards, definitions, change, busy }: {
     const next = [...current];
     next.splice(from, 1);
     next.splice(to, 0, current[from]);
-    changeRef.current?.(next);
+    cardsRef.current = next;
+    changeRef.current?.(next, !dragRef.current);
   }, [capture]);
 
   // Pointer-driven live drag & free 2D resize (transform-immune layout rects, directional
@@ -308,7 +319,7 @@ export function HomeLayoutGrid({ cards, definitions, change, busy }: {
       const candidates: DropCandidateRect[] = [];
       let sourceRect: { left: number; top: number; width: number; height: number } | undefined;
       for (const candidate of grid.querySelectorAll<HTMLElement>('[data-home-card]')) {
-        const candidateId = candidate.dataset.homeCard as HomeCardId | undefined;
+        const candidateId = candidate.dataset.homeCard as HomeInstanceId | undefined;
         if (!candidateId) continue;
         const rect = {
           id: candidateId,
@@ -423,7 +434,9 @@ export function HomeLayoutGrid({ cards, definitions, change, busy }: {
 
       if (cancelled && wasActive) {
         capture();
-        changeRef.current?.(session.snapshot);
+        changeRef.current?.(session.snapshot, false);
+      } else if (wasActive) {
+        changeRef.current?.(cardsRef.current);
       }
       setDraggingId(undefined);
 
@@ -451,9 +464,11 @@ export function HomeLayoutGrid({ cards, definitions, change, busy }: {
       resizeRef.current = null;
       if (cancelled) {
         capture();
-        changeRef.current?.(resize.snapshot);
+        changeRef.current?.(resize.snapshot, false);
       } else if (resize.heightTouched && resize.currentHeight !== undefined) {
         update(resize.id, { height: snapHeight(resize.currentHeight) });
+      } else {
+        changeRef.current?.(cardsRef.current);
       }
       setResizingState(undefined);
     }
@@ -526,6 +541,12 @@ export function HomeLayoutGrid({ cards, definitions, change, busy }: {
     }
 
     function onKeyDown(event: KeyboardEvent) {
+      if ((dragRef.current?.active || resizeRef.current) && (event.ctrlKey || event.metaKey)
+          && event.key.toLowerCase() === 'z') {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        return;
+      }
       if (event.key !== 'Escape') return;
       if (resizeRef.current) {
         event.preventDefault();
@@ -538,20 +559,36 @@ export function HomeLayoutGrid({ cards, definitions, change, busy }: {
       }
     }
 
+    function onPointerCancel(event: PointerEvent) {
+      if (resizeRef.current?.pointerId === event.pointerId) finishResize(true);
+      if (dragRef.current?.pointerId === event.pointerId) finishDrag(true);
+    }
+
+    function onBlur() {
+      if (resizeRef.current) finishResize(true);
+      if (dragRef.current) finishDrag(true);
+    }
+
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
-    window.addEventListener('pointercancel', onPointerUp);
-    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('pointercancel', onPointerCancel);
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('keydown', onKeyDown, true);
     return () => {
       stopLoop();
+      const snapshot = resizeRef.current?.snapshot ?? (dragRef.current?.active ? dragRef.current.snapshot : undefined);
+      resizeRef.current = null;
+      dragRef.current = null;
+      if (snapshot) changeRef.current?.(snapshot, false);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
-      window.removeEventListener('pointercancel', onPointerUp);
-      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('pointercancel', onPointerCancel);
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('keydown', onKeyDown, true);
     };
   }, [capture, move, update]);
 
-  function startDrag(event: ReactPointerEvent<HTMLElement>, id: HomeCardId) {
+  function startDrag(event: ReactPointerEvent<HTMLElement>, id: HomeInstanceId) {
     if (!change || busy || event.button !== 0) return;
     const slot = event.currentTarget.closest<HTMLElement>('[data-home-card]');
     if (!slot) return;
@@ -573,7 +610,7 @@ export function HomeLayoutGrid({ cards, definitions, change, busy }: {
     };
   }
 
-  function startResize(event: ReactPointerEvent<HTMLDivElement>, card: HomeCard, axis: ResizeAxis) {
+  function startResize(event: ReactPointerEvent<HTMLDivElement>, card: HomeCardInstance, axis: ResizeAxis) {
     if (!change || busy || event.button !== 0 || !gridRef.current) return;
     const slot = event.currentTarget.closest<HTMLElement>('[data-home-card]');
     if (!slot) return;
@@ -608,6 +645,8 @@ export function HomeLayoutGrid({ cards, definitions, change, busy }: {
   }
 
   const resizeCursor = resizingState?.axis === 'e' ? 'ew-resize' : resizingState?.axis === 's' ? 'ns-resize' : resizingState ? 'nwse-resize' : undefined;
+  const activeGuideId = draggingId ?? resizingState?.id;
+  const guide = activeGuideId ? packed?.byId.get(activeGuideId) : undefined;
 
   return <>
     {change && <div className="home-add-row">
@@ -638,6 +677,10 @@ export function HomeLayoutGrid({ cards, definitions, change, busy }: {
         ...(resizeCursor ? { cursor: resizeCursor } : {}),
         ...(packed ? { height: packed.totalHeight + 'px' } : {}),
       }}>
+      {change && !narrow && <div className="home-guide-rails" aria-hidden="true">
+        {Array.from({ length: HOME_MAX_COLUMNS }, (_, index) => <i key={index}
+          data-active={guide && index >= guide.colStart && index < guide.colStart + guide.colSpan ? 'true' : undefined} />)}
+      </div>}
       {visible.map((card, index) => {
         const { id, columns, height } = card;
         const definition = definitions.get(id)!;
@@ -721,6 +764,9 @@ export function HomeLayoutGrid({ cards, definitions, change, busy }: {
                 onClick={() => { addButton.current?.focus({ preventScroll: true }); update(id, { hidden: true }); }}>
                 <X className="tool-icon" aria-hidden="true" />
               </button>
+              {duplicate && (isHomeWidgetId(card.kind) || card.kind.startsWith('plugin:')) &&
+                <button type="button" className="quiet-button home-edit-control home-duplicate" disabled={busy}
+                  aria-label={'复制卡片 · ' + definition.title} title="复制卡片" onClick={() => duplicate(card)}>＋</button>}
             </>}
             {change && !isDragging && <>
               <div className="home-resize-edge home-resize-edge-e" aria-hidden="true" title="拖动调整宽度"

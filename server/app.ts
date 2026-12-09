@@ -7,16 +7,52 @@ import { MAX_CONFIG_BYTES } from '../shared/workspace.ts';
 import type { Workspace } from '../shared/workspace.ts';
 import { AppError } from './filesystem.ts';
 import { createStore } from './store.ts';
-import { fileLocationSchema, idSchema } from '../shared/actions.ts';
+import { fileLocationSchema, idSchema, relativePathSchema } from '../shared/actions.ts';
 import { librarySchema, localPickerSchema, noteWriteSchema, rootSchema } from '../shared/files.ts';
 import { createRootStore } from './roots.ts';
 import { createResources } from './resources.ts';
 import { runnerCsp, runnerHtml } from './pluginRunner.ts';
 import { createLocalPicker } from './localPicker.ts';
 import { readHomePagesSource } from './homePagesSource.ts';
+import { createMarkdownTaskService } from './markdownTasks.ts';
+import { weatherCandidateSchema, weatherProviderSchema } from '../shared/home.ts';
+import { createWeatherProxy } from './weatherProxy.ts';
+import { createWeatherSecretsStore } from './weatherSecrets.ts';
+import { createVaultStatsService } from './vaultStats.ts';
+import { createWatchStreams } from './watchStreams.ts';
+import { readDashboardFolder } from './dashboardFolder.ts';
+import { registerRssRoutes } from './rssRoutes.ts';
+import { createSearchIndexService } from './searchIndex.ts';
+import type { FetchSafePublicOptions } from './ssrfGuard.ts';
+import { directoryWatchSchema, insightSources } from '../shared/homeWidgets.ts';
 import type { ChooseLocalPath } from './localPicker.ts';
 
 const saveEnvelope = z.strictObject({ revision: z.uuid(), workspace: z.unknown() });
+const markdownTaskStatus = z.enum(['todo', 'doing', 'done']);
+const sha256 = z.string().regex(/^[a-f0-9]{64}$/u);
+const markdownTaskTitle = z.string().trim().min(1).max(240)
+  .refine((title) => !/[\u0000-\u001f\u007f]/u.test(title), '任务标题不能包含换行或控制字符');
+const markdownTaskPath = relativePathSchema.refine((path) => /\.md$/iu.test(path), '请选择 Markdown 笔记');
+const markdownTaskLocation = { rootId: idSchema, path: markdownTaskPath };
+const markdownTaskScan = z.strictObject({
+  rootId: idSchema,
+  folder: z.union([z.literal(''), relativePathSchema]).optional(),
+  exclude: z.union([relativePathSchema, z.array(relativePathSchema).max(20)]).optional(),
+});
+const markdownTaskGuard = {
+  ...markdownTaskLocation,
+  line: z.number().int().min(1).max(1_048_576),
+  fileVersion: sha256,
+  expectedRawLine: z.string().max(12 * 1024).optional(),
+  lineHash: sha256.optional(),
+};
+const hasMarkdownTaskGuard = ({ expectedRawLine, lineHash }: { expectedRawLine?: string; lineHash?: string }) =>
+  expectedRawLine !== undefined || lineHash !== undefined;
+const markdownTaskToggle = z.strictObject({ ...markdownTaskGuard, status: markdownTaskStatus }).refine(hasMarkdownTaskGuard);
+const markdownTaskRename = z.strictObject({ ...markdownTaskGuard, title: markdownTaskTitle }).refine(hasMarkdownTaskGuard);
+const markdownTaskCreate = z.strictObject({
+  ...markdownTaskLocation, title: markdownTaskTitle, status: markdownTaskStatus.optional(), dueAt: z.iso.date().optional(),
+});
 
 function validate<T>(schema: z.ZodType<T>, input: unknown): T {
   const result = schema.safeParse(input);
@@ -34,6 +70,7 @@ type AppOptions = {
   devOrigin?: string;
   hostForTests?: string;
   chooseLocalPath?: ChooseLocalPath;
+  rssNetwork?: Pick<FetchSafePublicOptions, 'fetchFn' | 'lookupFn'>;
 };
 
 export function createApp(options: AppOptions): FastifyInstance {
@@ -41,9 +78,28 @@ export function createApp(options: AppOptions): FastifyInstance {
   const store = createStore(options.dataDirectory);
   const roots = createRootStore(options.dataDirectory);
   const resources = createResources(roots, options.dataDirectory);
+  const markdownTasks = createMarkdownTaskService(roots, options.dataDirectory);
+  const weatherSecrets = createWeatherSecretsStore(options.dataDirectory);
+  const weather = createWeatherProxy(weatherSecrets);
+  const vaultStats = createVaultStatsService(roots);
+  const searchIndex = createSearchIndexService(roots);
+  const watchStreams = createWatchStreams((rootId) => {
+    vaultStats.invalidateRoot(rootId);
+    searchIndex.invalidateRoot(rootId);
+  });
   const picker = createLocalPicker(roots, resources, options.chooseLocalPath);
-  app.addHook('onListen', async () => { picker.warmup(); });
-  app.addHook('preClose', async () => { picker.close(); });
+  let watchSync: Promise<void> = Promise.resolve();
+  function syncAuthorizedRoots(force = false) {
+    watchSync = watchSync.then(async () => {
+      watchStreams.syncRoots(await roots.watchable(), force);
+    }).catch(() => {
+      watchStreams.syncRoots([]);
+      app.log.warn('Could not synchronize authorized directory watchers');
+    });
+    return watchSync;
+  }
+  app.addHook('onListen', async () => { picker.warmup(); await syncAuthorizedRoots(); });
+  app.addHook('preClose', async () => { picker.close(); watchStreams.close(); });
 
   app.addHook('onRequest', async (request, reply) => {
     const address = app.server.address();
@@ -90,32 +146,121 @@ export function createApp(options: AppOptions): FastifyInstance {
     return store.save(result.data.workspace as Workspace, result.data.revision);
   });
 
-  app.get('/api/roots', async () => roots.list());
-  app.post('/api/roots', async (request) => roots.grant(validate(rootSchema, request.body)));
-  app.put('/api/roots', async (request) => roots.reconnect(validate(rootSchema, request.body)));
-  app.delete('/api/roots', async (request) => roots.revoke(validate(idSchema, request.body)));
+  app.get('/api/roots', async () => {
+    const result = await roots.list();
+    await syncAuthorizedRoots();
+    return result;
+  });
+  app.post('/api/roots', async (request) => {
+    const result = await roots.grant(validate(rootSchema, request.body));
+    await syncAuthorizedRoots(true);
+    return result;
+  });
+  app.put('/api/roots', async (request) => {
+    const result = await roots.reconnect(validate(rootSchema, request.body));
+    await syncAuthorizedRoots(true);
+    return result;
+  });
+  app.delete('/api/roots', async (request) => {
+    const result = await roots.revoke(validate(idSchema, request.body));
+    await syncAuthorizedRoots(true);
+    return result;
+  });
+  app.get('/api/watch/events', { exposeHeadRoute: false }, (request, reply) => watchStreams.attach(request, reply));
   app.post('/api/local-picker', async (request, reply) => {
     const selection = validate(localPickerSchema, request.body);
     const controller = new AbortController();
     const abort = () => controller.abort();
     reply.raw.once('close', abort);
     try {
-      return { selection: await picker.pick(selection, controller.signal) };
+      const result = await picker.pick(selection, controller.signal);
+      if (result?.kind === 'document') await syncAuthorizedRoots();
+      return { selection: result };
     } finally {
       reply.raw.off('close', abort);
     }
   });
   app.post('/api/home-pages/public-source', async (request) =>
     readHomePagesSource(validate(z.strictObject({ url: z.string().max(2000) }), request.body).url));
+  app.post('/api/weather/search', { bodyLimit: 64 * 1024 }, async (request, reply) => {
+    const input = validate(z.strictObject({
+      provider: weatherProviderSchema, query: z.string().trim().min(1).max(80),
+    }), request.body);
+    const signal = new AbortController();
+    const abort = () => signal.abort();
+    reply.raw.once('close', abort);
+    try { return { candidates: await weather.search(input, { signal: signal.signal, timeoutMs: 8000 }) }; }
+    finally { reply.raw.off('close', abort); }
+  });
+  app.post('/api/weather/forecast', { bodyLimit: 64 * 1024 }, async (request, reply) => {
+    const input = validate(z.strictObject({
+      provider: weatherProviderSchema, city: z.string().trim().max(80), resolved: weatherCandidateSchema.optional(),
+      unit: z.enum(['c', 'f']), includeAqi: z.boolean().optional(), force: z.boolean().optional(),
+    }), request.body);
+    const signal = new AbortController();
+    const abort = () => signal.abort();
+    reply.raw.once('close', abort);
+    try { return await weather.forecast(input, { signal: signal.signal, timeoutMs: 9000 }); }
+    finally { reply.raw.off('close', abort); }
+  });
+  app.get('/api/weather/secret', async () => weatherSecrets.getStatus());
+  app.put('/api/weather/secret', { bodyLimit: 4096 }, async (request) => weatherSecrets.save(validate(z.strictObject({
+    host: z.string().max(120), apiKey: z.string().max(256),
+  }), request.body)));
+  app.delete('/api/weather/secret', { bodyLimit: 4096 }, async (request) => {
+    validate(z.strictObject({}), request.body);
+    return weatherSecrets.clear();
+  });
   app.get('/api/files', async (request) => resources.list(validate(librarySchema, request.query)));
   app.get('/api/note', async (request) => resources.note(validate(fileLocationSchema, request.query)));
   app.put('/api/note', { bodyLimit: 8 * 1024 * 1024 }, async (request) => {
     const { rootId, path, version, text } = validate(noteWriteSchema, request.body);
     return resources.saveNote({ rootId, path }, version, text);
   });
+  app.get('/api/markdown-tasks', async (request) => {
+    const { rootId, folder, exclude } = validate(markdownTaskScan, request.query);
+    return markdownTasks.scan({ rootId, folder, excludeFolders: typeof exclude === 'string' ? [exclude] : exclude });
+  });
+  app.get('/api/vault/stats', async (request) => {
+    const { rootId, folder, exclude, force } = validate(markdownTaskScan.extend({
+      force: z.enum(['true', 'false']).optional(),
+    }), request.query);
+    return vaultStats.getStats({ rootId, folder, excludeFolders: typeof exclude === 'string' ? [exclude] : exclude, force: force === 'true' });
+  });
+  app.get('/api/vault/onthisday', async (request) => {
+    const { rootId, folder, exclude, today, frontmatter } = validate(markdownTaskScan.extend({
+      today: z.iso.date(), frontmatter: z.enum(['true', 'false']).optional(),
+    }), request.query);
+    return vaultStats.onThisDay({ rootId, folder, excludeFolders: typeof exclude === 'string' ? [exclude] : exclude, today,
+      useFrontmatterDate: frontmatter !== 'false' });
+  });
+  const markdownTaskBody = { bodyLimit: 16 * 1024 };
+  app.post('/api/markdown-tasks/toggle', markdownTaskBody, async (request) =>
+    markdownTasks.toggle(validate(markdownTaskToggle, request.body)));
+  app.post('/api/markdown-tasks/rename', markdownTaskBody, async (request) =>
+    markdownTasks.rename(validate(markdownTaskRename, request.body)));
+  app.post('/api/markdown-tasks/create', markdownTaskBody, async (request) =>
+    markdownTasks.create(validate(markdownTaskCreate, request.body)));
   app.get('/api/pdf', async (request, reply) => {
     const bytes = await resources.pdf(validate(fileLocationSchema, request.query));
     return reply.type('application/pdf').header('Content-Disposition', 'attachment').send(bytes);
+  });
+  app.get('/api/image', async (request, reply) => {
+    const { bytes, mime } = await resources.image(validate(fileLocationSchema, request.query));
+    return reply.type(mime).header('Content-Security-Policy', "default-src 'none'; sandbox").send(bytes);
+  });
+  app.get('/api/home-pages/folder-entries', async (request) => readDashboardFolder(roots,
+    validate(directoryWatchSchema.extend({ kind: z.enum(insightSources) }), request.query)));
+  registerRssRoutes(app, roots, options.dataDirectory, store.load, options.rssNetwork);
+  app.get('/api/search', async (request, reply) => {
+    const { q, limit, rootId } = validate(z.strictObject({
+      q: z.string().trim().max(120), limit: z.coerce.number().int().min(1).max(50).optional(), rootId: idSchema.optional(),
+    }), request.query);
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    reply.raw.once('close', abort);
+    try { return await searchIndex.search({ query: q, rootId, limit, signal: controller.signal }); }
+    finally { reply.raw.off('close', abort); }
   });
 
   if (options.pdfAssetDirectory) {

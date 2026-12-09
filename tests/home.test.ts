@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { appearanceSchema, defaultAppearance } from '../shared/appearance.ts';
-import { defaultHome, defaultWelcomeWeather, finishFocus, focusRemaining, getHomeLayout, homeSchema, localDay, recordDay, stopwatchElapsed, streak } from '../shared/home.ts';
+import { commitHomePages, defaultHome, defaultWelcomeWeather, finishFocus, focusRemaining, getHomeLayout, getHomePages, habitStreak, homeSchema, learningAge, localDay, recordDay, stopwatchElapsed, streak } from '../shared/home.ts';
 import { homeWidgetIds } from '../shared/homeWidgets.ts';
 import { parseDashboardImport } from '../src/features/home/homeImport.ts';
 import { noteSection } from '../src/features/home/homeNotes.ts';
@@ -24,6 +24,40 @@ test('old workspace configuration opens with presentation and home defaults', ()
   assert.deepEqual(workspaceSchema.parse(valid).courses[0].navigationPath, []);
   valid.courses[0].navigationPath = ['非法/层级'];
   assert.equal(workspaceSchema.safeParse(valid).success, false);
+});
+
+test('home pages preserve legacy projection and normalize independent card configs', () => {
+  const workspace = workspaceSchema.parse({ schemaVersion: 1, activeCourseId: null, courses: [] });
+  const [primary] = getHomePages(workspace.home, workspace.plugins);
+  const plain = commitHomePages(workspace, [primary], primary.id);
+  assert.equal(plain.home.pages, undefined);
+  assert.deepEqual(plain.home.layout, getHomeLayout(undefined, workspace.plugins));
+
+  const card = { id: 'card_a123' as const, kind: 'countdown' as const, columns: 4, hidden: false,
+    config: { title: '  考试  ', date: '2026-12-20', elapsed: false } };
+  const secondary = { id: 'exam', title: '考试', cards: [card] };
+  const saved = workspaceSchema.parse(commitHomePages(workspace, [primary, secondary], secondary.id));
+  assert.deepEqual(saved.home.pages?.[1].cards[0].config, { ...card.config, title: '考试' });
+  assert.equal(saved.home.activePageId, secondary.id);
+  assert.deepEqual(saved.home.layout, plain.home.layout);
+  assert.equal(homeSchema.safeParse({ ...saved.home, activePageId: 'missing' }).success, false);
+  assert.equal(homeSchema.safeParse({ ...saved.home, pages: [primary, { ...secondary, cards: [card, card] }] }).success, false);
+  const invalid = { ...card, id: 'countdown' };
+  assert.equal(homeSchema.safeParse({ ...saved.home, pages: [primary, { ...secondary, cards: [invalid] }] }).success, false);
+});
+
+test('focus settlement persists session identity and stops after a long sleep', () => {
+  const deadline = new Date(2026, 11, 8, 12).getTime();
+  const home = { ...defaultHome, focusSettings: { autoStartBreak: true },
+    timer: { ...defaultHome.timer, deadline, sessionId: 'fs_first' } };
+  const fresh = finishFocus(home, deadline + 1000, 'fs_next');
+  assert.equal(fresh.timer.mode, 'short');
+  assert.equal(fresh.lastSettledSessionId, 'fs_first');
+  assert.equal(fresh.timer.sessionId, 'fs_next');
+  const woke = finishFocus(home, deadline + 60_000, 'fs_next');
+  assert.equal(woke.timer.deadline, null);
+  assert.equal(woke.focusHistory['2026-12-08'], 1);
+  assert.equal(finishFocus(woke, deadline + 60_001), woke);
 });
 
 test('home layout preserves card choices and validates persisted entries', () => {
@@ -81,6 +115,25 @@ test('embedded note selects the correct section and preserves fenced heading tex
   assert.equal(noteSection(note, '目标'), ['## 目标', '```md', '## 示例标题', '```', '### 例子', '正文'].join('\n'));
   assert.equal(noteSection(note, '示例标题'), undefined);
   assert.equal(noteSection(note, '')?.startsWith('# 上一节'), true);
+});
+
+test('weekly habit streak spans the ISO year boundary and excludes future days', () => {
+  const home = { ...defaultHome, habits: [{ id: 'read', title: '阅读', weeklyTarget: 2 }],
+    checkIns: {
+      '2025-12-22': ['read'], '2025-12-28': ['read'],
+      '2025-12-29': ['read'], '2025-12-31': ['read'],
+      '2026-01-05': ['read'], '2026-01-08': ['read'],
+    } };
+  assert.deepEqual(habitStreak(home, 'read', new Date(2026, 0, 6)), { progress: 1, target: 2, weeks: 2 });
+});
+
+test('learning age uses a chosen start or the earliest recorded activity', () => {
+  const workspace = workspaceSchema.parse({ schemaVersion: 1, activeCourseId: null, courses: [] });
+  assert.equal(learningAge(workspace, '2026-12-09'), undefined);
+  const tracked = { ...workspace, home: { ...workspace.home, focusHistory: { '2026-11-30': 1 }, checkIns: { '2026-12-01': ['read'] } } };
+  assert.equal(learningAge(tracked, '2026-12-09'), 10);
+  assert.equal(learningAge({ ...tracked, home: { ...tracked.home,
+    welcome: { clock: true, courseCount: true, learningSince: '2026-12-08' } } }, '2026-12-09'), 2);
 });
 
 test('home validates habit references and calculates its streak from real local dates', () => {

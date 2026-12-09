@@ -5,8 +5,10 @@ import {
   CloudLightning, CloudMoon, CloudRain, CloudSnow, CloudSun, LayoutGrid, ListTodo,
   MoonStar, PencilLine, RefreshCw, Settings2, Sun, Sunrise, Sunset, Wind,
 } from 'lucide-react';
-import { defaultWelcomeWeather, finishFocus, getHomeLayout, localDay, pluginHomeId, weatherConditions } from '../../../shared/home.ts';
-import type { Home, HomeCardId, HomeLayout, WeatherCondition, WelcomeWeather } from '../../../shared/home.ts';
+import { defaultHomeGrid, defaultWelcomeWeather, getHomeLayout, getHomePages, isHomeWidgetId, learningAge, localDay, MAX_HABITS, MAX_HOME_PAGE_CARDS, pluginHomeId, weatherConditions } from '../../../shared/home.ts';
+import type { Home, HomeCardId, HomeCardInstance, HomeGridSettings, HomeInstanceId, HomePageConfig, WeatherCondition, WelcomeWeather } from '../../../shared/home.ts';
+import { HomePageTabs } from './HomePageTabs.tsx';
+import { useHomeHistory } from './useHomeHistory.ts';
 import { builtinPlugins, pluginMissingBuiltins, pluginSupportsSlot } from '../../../shared/plugins.ts';
 import type { InstalledPlugin, PluginBannerChip, PluginIntent, PluginLibrary } from '../../../shared/plugins.ts';
 import type { Course, Workspace } from '../../../shared/workspace.ts';
@@ -18,16 +20,20 @@ import { FocusCard } from './FocusCard.tsx';
 import { HabitCard } from './HabitCard.tsx';
 import { HomePluginCard } from '../plugins/HomePluginCard.tsx';
 import { buildPluginContext } from '../plugins/contextBuilder.ts';
-import { workspaceKernel } from '../plugins/kernel.ts';
 import { resolvePluginIcon } from '../plugins/pluginIcons.tsx';
 import { cancelPluginJobs, isPluginCancelled, runPlugin } from '../plugins/runPlugin.ts';
 import { HomeLayoutGrid } from './HomeLayoutEditor.tsx';
 import type { HomeCardDefinition, HomeLayoutDraft } from './HomeLayoutEditor.tsx';
 import type { HomeWidgetContext } from './HomeWidgetFrame.tsx';
+import type { HomeWidgetConfigs } from '../../../shared/homeWidgets.ts';
 import { extraHomeCards } from './homeWidgetRegistry.tsx';
 import { applyWeatherToSky, formatMinuteClock, getWelcomeSky, localMinuteOfDay, resolveSkyBoundaries } from './welcomeSky.ts';
 import type { SkyPhase, SkyTimeOptions, SolarSchedule } from './welcomeSky.ts';
-import { fetchLiveWeather, formatTemperature, useWelcomeWeather, weatherConditionMeta } from './welcomeWeather.ts';
+import { fetchExtendedWeather, formatTemperature, useWelcomeWeather, weatherConditionMeta } from './welcomeWeather.ts';
+import { WeatherSourceFields } from './WeatherSourceFields.tsx';
+import { WeatherPopover } from './WeatherPopover.tsx';
+import { WelcomeWallpaperFields } from './WelcomeWallpaperFields.tsx';
+import { wallpaperImageUrl } from '../../services/fileApi.ts';
 import './home.css';
 
 const skyIcons: Record<SkyPhase, typeof Sunrise> = {
@@ -192,13 +198,21 @@ function greeting(now: Date, solar?: SolarSchedule) {
 
 type SettingsTarget = 'all' | 'welcome' | 'habits';
 
-function HomeForm({ home, target, weatherPluginEnabled, skyPluginEnabled, close, submit }: {
+function HomeForm({ home, target, weatherPluginEnabled, skyPluginEnabled, close, submit, roots }: {
   home: Home; target: SettingsTarget; weatherPluginEnabled: boolean; skyPluginEnabled: boolean;
   close: () => void; submit: (next: Home) => Promise<boolean>;
+  roots: HomeWidgetContext['roots'];
 }) {
   const [name, setName] = useState(home.name);
   const [clock, setClock] = useState(home.welcome?.clock ?? true);
   const [courseCount, setCourseCount] = useState(home.welcome?.courseCount ?? true);
+  const [showSeconds, setShowSeconds] = useState(home.welcome?.showSeconds ?? false);
+  const [showGoal, setShowGoal] = useState(home.welcome?.showGoal ?? false);
+  const [showLearningAge, setShowLearningAge] = useState(home.welcome?.showLearningAge ?? false);
+  const [learningSince, setLearningSince] = useState(home.welcome?.learningSince ?? '');
+  const [wallpaper, setWallpaper] = useState({
+    wallpaper: home.welcome?.wallpaper, wallpaperOpacity: home.welcome?.wallpaperOpacity, wallpaperTint: home.welcome?.wallpaperTint,
+  });
   const [weather, setWeather] = useState<WelcomeWeather>(() => ({
     ...defaultWelcomeWeather,
     mode: isPagesDemo ? 'manual' : defaultWelcomeWeather.mode,
@@ -224,7 +238,7 @@ function HomeForm({ home, target, weatherPluginEnabled, skyPluginEnabled, close,
     probeAbort.current = controller;
     setProbe({ kind: 'loading', text: '正在查询…' });
     try {
-      const live = await fetchLiveWeather(weather.city, weather.unit, true, controller.signal);
+      const live = await fetchExtendedWeather(weather, true, controller.signal);
       if (controller.signal.aborted) return;
       const unitLabel = live.unit === 'f' ? '°F' : '°C';
       const sunNote = live.sunrise && live.sunset ? `（日出 ${live.sunrise} · 日落 ${live.sunset}）` : '';
@@ -255,9 +269,12 @@ function HomeForm({ home, target, weatherPluginEnabled, skyPluginEnabled, close,
         note: weather.note.trim(),
       };
       const keepWeather = cleanedWeather.enabled || Boolean(home.welcome?.weather);
-      const nextWelcome = keepWeather
-        ? { clock, courseCount, weather: cleanedWeather }
-        : (home.welcome || !clock || !courseCount ? { clock, courseCount } : undefined);
+      const nextWelcome = home.welcome || !clock || !courseCount || keepWeather || showSeconds || showGoal || showLearningAge || wallpaper.wallpaper
+        ? { clock, courseCount, ...(showSeconds ? { showSeconds } : {}), ...(showGoal ? { showGoal } : {}),
+          ...(showLearningAge ? { showLearningAge } : {}), ...(learningSince ? { learningSince } : {}),
+          ...(wallpaper.wallpaper ? wallpaper : {}),
+          ...(keepWeather ? { weather: cleanedWeather } : {}) }
+        : undefined;
       setBusy(true);
       setError('');
       try {
@@ -276,7 +293,16 @@ function HomeForm({ home, target, weatherPluginEnabled, skyPluginEnabled, close,
       {target !== 'habits' && <>
         <label>称呼（选填）<input value={name} maxLength={40} onChange={(event) => setName(event.target.value)} /></label>
         <label className="check"><input type="checkbox" checked={clock} onChange={(event) => setClock(event.target.checked)} />显示时钟</label>
+        {clock && <label className="check"><input type="checkbox" checked={showSeconds} onChange={(event) => setShowSeconds(event.target.checked)} />显示秒数</label>}
         <label className="check"><input type="checkbox" checked={courseCount} onChange={(event) => setCourseCount(event.target.checked)} />显示课程数量</label>
+        <label className="check"><input type="checkbox" checked={showGoal} onChange={(event) => setShowGoal(event.target.checked)} />显示学习目标倒计时</label>
+        <label className="check"><input type="checkbox" checked={showLearningAge}
+          onChange={(event) => setShowLearningAge(event.target.checked)} />显示学习龄</label>
+        {showLearningAge && <label>学习起始日（选填）<input type="date" value={learningSince} max={localDay(new Date())}
+          onChange={(event) => setLearningSince(event.target.value)} /><small>留空时使用已有的课程创建、专注或打卡记录。</small></label>}
+        <WelcomeWallpaperFields value={wallpaper} change={(next) => setWallpaper({
+          wallpaper: next.wallpaper, wallpaperOpacity: next.wallpaperOpacity, wallpaperTint: next.wallpaperTint,
+        })} roots={roots} />
         {weatherPluginEnabled && <label className="check"><input type="checkbox" checked={weather.enabled} onChange={(event) => {
           setWeather({ ...weather, enabled: event.target.checked });
           setError('');
@@ -292,11 +318,13 @@ function HomeForm({ home, target, weatherPluginEnabled, skyPluginEnabled, close,
                   {modePill.ready && <span className="sliding-pill" aria-hidden="true"
                     data-animated={modePill.animated || undefined} style={modePill.pillStyle} />}
                   <button type="button" aria-pressed={weather.mode === 'auto'} onClick={() => {
+                    probeAbort.current?.abort();
                     setWeather({ ...weather, mode: 'auto' });
                     setProbe({ kind: 'idle', text: '' });
                     setError('');
                   }}>自动联网</button>
                   <button type="button" aria-pressed={weather.mode === 'manual'} onClick={() => {
+                    probeAbort.current?.abort();
                     setWeather({ ...weather, mode: 'manual' });
                     setProbe({ kind: 'idle', text: '' });
                     setError('');
@@ -304,6 +332,7 @@ function HomeForm({ home, target, weatherPluginEnabled, skyPluginEnabled, close,
                 </div>
                 <label className="inline welcome-weather-unit">单位
                   <select aria-label="温度单位" value={weather.unit} onChange={(event) => {
+                    probeAbort.current?.abort();
                     setWeather({ ...weather, unit: event.target.value as 'c' | 'f' });
                     setProbe({ kind: 'idle', text: '' });
                   }}>
@@ -317,7 +346,8 @@ function HomeForm({ home, target, weatherPluginEnabled, skyPluginEnabled, close,
                   <label>城市或经纬度
                     <input ref={cityInputRef} value={weather.city} maxLength={40} placeholder="例如 南京、上海 或 31.23, 121.47"
                       onChange={(event) => {
-                        setWeather({ ...weather, city: event.target.value });
+                        probeAbort.current?.abort();
+                        setWeather({ ...weather, city: event.target.value, resolved: undefined });
                         setProbe({ kind: 'idle', text: '' });
                         setError('');
                       }} />
@@ -327,7 +357,14 @@ function HomeForm({ home, target, weatherPluginEnabled, skyPluginEnabled, close,
                 </div>
                 {probe.text && <p className={probe.kind === 'error' ? 'error welcome-weather-probe' : 'muted welcome-weather-probe'}
                   role={probe.kind === 'error' ? 'alert' : 'status'}>{probe.text}</p>}
-                <small className="muted">通过本机代理查询 Open-Meteo 实时天气，免 API Key，每 15 分钟自动更新；也可直接点下方保存自动获取。</small>
+                {!isPagesDemo && <WeatherSourceFields weather={weather} disabled={busy}
+                  active={weather.enabled && weather.mode === 'auto'} change={(next) => {
+                    probeAbort.current?.abort();
+                    setWeather(next);
+                    setProbe({ kind: 'idle', text: '' });
+                    setError('');
+                  }} />}
+                <small className="muted">实时天气每 15 分钟更新。</small>
               </> : <>
                 <div className="welcome-weather-manual-grid">
                   <label>天气状态
@@ -357,13 +394,19 @@ function HomeForm({ home, target, weatherPluginEnabled, skyPluginEnabled, close,
         {habits.map((habit, index) => <div className="habit-form-row" key={habit.id}>
           <label>习惯 {index + 1}<input maxLength={25} required value={habit.title} onChange={(event) =>
             setHabits(habits.map((entry) => entry.id === habit.id ? { ...entry, title: event.target.value } : entry))} /></label>
+          <label>每周目标<select value={habit.weeklyTarget ?? ''} onChange={(event) =>
+            setHabits(habits.map((entry) => entry.id === habit.id
+              ? { ...entry, weeklyTarget: event.target.value ? Number(event.target.value) : undefined } : entry))}>
+            <option value="">不设目标</option>
+            {[1, 2, 3, 4, 5, 6, 7].map((count) => <option key={count} value={count}>{count} 天</option>)}
+          </select></label>
           <button type="button" onClick={() => {
             if (Object.values(home.checkIns).some((entry) => entry.includes(habit.id))
               && !window.confirm('保存后会同时移除这项习惯的历史记录。继续移除？')) return;
             setHabits(habits.filter((entry) => entry.id !== habit.id));
           }}>移除</button>
         </div>)}
-        <button type="button" disabled={habits.length >= 8} onClick={() => setHabits([...habits, { id: crypto.randomUUID(), title: '' }])}>添加习惯</button>
+        <button type="button" disabled={habits.length >= MAX_HABITS} onClick={() => setHabits([...habits, { id: crypto.randomUUID(), title: '' }])}>添加习惯</button>
       </fieldset>}
       {error && <p role="alert" className="error">{error}</p>}
       <button type="submit" className="primary" disabled={busy}>保存首页设置</button>
@@ -371,7 +414,7 @@ function HomeForm({ home, target, weatherPluginEnabled, skyPluginEnabled, close,
   </Dialog>;
 }
 
-export function HomePage({ workspace, home, courses, current, disabled, select, save, plugins, savePlugin, onPluginIntent, onToast, managePlugins, draft, layoutChanged, setDraft, saveLayout, roots, updateRoots, openFile, saveCourse }: {
+export function HomePage({ workspace, home, courses, current, disabled, select, save, updateHome, changePages, plugins, savePlugin, onPluginIntent, onToast, managePlugins, draft, layoutChanged, setDraft, saveLayout, roots, updateRoots, openFile, saveCourse }: {
   workspace: Workspace; home: Home; courses: Course[]; current?: Course; disabled: boolean;
   select: (id: string) => void; save: (data: Home) => Promise<boolean>;
   plugins: PluginLibrary; savePlugin: (plugin: InstalledPlugin) => Promise<boolean>;
@@ -379,13 +422,17 @@ export function HomePage({ workspace, home, courses, current, disabled, select, 
   managePlugins: () => void;
   draft?: HomeLayoutDraft;
   layoutChanged: boolean; setDraft: (next?: HomeLayoutDraft) => void;
-  saveLayout: (cards: HomeLayout, original: HomeLayout) => Promise<boolean>;
+  saveLayout: (pageId: string, cards: HomeCardInstance[], original: HomeCardInstance[], seeds: HomeLayoutDraft['seeds']) => Promise<boolean>;
+  updateHome: (update: (latest: Home) => Home) => Promise<boolean>;
+  changePages: (update: (pages: HomePageConfig[], active: string) => { pages: HomePageConfig[]; active: string }, navigation?: boolean) => Promise<boolean>;
   roots: HomeWidgetContext['roots']; updateRoots: HomeWidgetContext['updateRoots'];
   openFile: HomeWidgetContext['openFile']; saveCourse: HomeWidgetContext['saveCourse'];
 }) {
   const [now, setNow] = useState(() => new Date());
   const [settings, setSettings] = useState<SettingsTarget>();
+  const [weatherOpen, setWeatherOpen] = useState(false);
   const [layoutError, setLayoutError] = useState('');
+  const history = useHomeHistory<HomeCardInstance[]>(draft?.cards ?? []);
   const [bannerChips, setBannerChips] = useState<Record<string, PluginBannerChip | null>>({});
   const [bannerBusy, setBannerBusy] = useState<Record<string, boolean>>({});
   const mountedRef = useRef(true);
@@ -415,27 +462,43 @@ export function HomePage({ workspace, home, courses, current, disabled, select, 
       document.removeEventListener('visibilitychange', update);
     };
   }, []);
-  useEffect(() => {
-    if (disabled) return;
-    const complete = finishFocus(home, now.getTime());
-    if (complete !== home) {
-      workspaceKernel.emit('focus:completed', undefined, 'core:focus', '完成 1 次专注');
-      void save(complete);
-    }
-  }, [home, disabled, now, save]);
-
   const upcoming = courses.flatMap((course) => course.tasks.filter((task) => task.status !== 'done').map((task) => ({ course, task })))
     .sort((a, b) => (a.task.dueAt || '9999-12-31').localeCompare(b.task.dueAt || '9999-12-31'));
-  const savedCards = getHomeLayout(home.layout, plugins);
+  const pages = getHomePages(home, plugins);
+  const page = pages.find(({ id }) => id === home.activePageId) ?? pages[0];
+  const savedCards = page.cards;
   const cards = draft
-    ? [...draft.cards, ...savedCards.filter(({ id }) => !draft.cards.some((card) => card.id === id))]
+    ? draft.cards
     : savedCards;
 
   const widgetContext: HomeWidgetContext = {
-    roots, updateRoots, openFile, saveCourse, courses, disabled, now, selectCourse: select, configs: home.widgets ?? {},
-    save: (id, config) => save({ ...home, widgets: { ...home.widgets, [id]: config } }),
+    roots, updateRoots, openFile, saveCourse, courses, disabled, now, selectCourse: select,
+    getConfig: (kind) => home.widgets?.[kind],
+    globalConfigs: home.widgets ?? {},
+    rssPolicy: home.rssPolicy,
+    saveRssPolicy: (rssPolicy) => updateHome((latest) => ({ ...latest, rssPolicy })),
+    shortcutsDisplay: savedCards.find(({ id }) => id === 'shortcuts')?.shortcutsDisplay,
+    saveShortcuts: (items, display) => updateHome((latest) => {
+      const widgets = { ...latest.widgets, shortcuts: items };
+      if (!display && !latest.pages) return { ...latest, widgets };
+      const pages = getHomePages(latest, plugins).map((entry) => entry.id === page.id ? {
+        ...entry, cards: entry.cards.map((card) => card.id === 'shortcuts' ? { ...card, shortcutsDisplay: display } : card),
+      } : entry);
+      return { ...latest, widgets, pages };
+    }),
+    save: (id, config) => updateHome((latest) => ({ ...latest, widgets: { ...latest.widgets, [id]: config } })),
   };
+  const updateInstance = (id: HomeInstanceId, update: (card: HomeCardInstance) => HomeCardInstance) =>
+    updateHome((latest) => ({
+      ...latest,
+      pages: latest.pages?.map((entry) => entry.id === page.id ? {
+        ...entry, cards: entry.cards.map((card) => card.id === id ? update(card) : card),
+      } : entry),
+    }));
   const todayKey = localDay(now);
+  const age = home.welcome?.showLearningAge ? learningAge(workspace, todayKey) : undefined;
+  const wallpaper = home.welcome?.wallpaper;
+  const wallpaperUrl = wallpaper?.kind === 'local' ? wallpaperImageUrl(wallpaper.location) : undefined;
   const weatherConfig = weatherPluginEnabled ? home.welcome?.weather : undefined;
   const liveWeather = useWelcomeWeather(weatherConfig);
   const activeCondition: WeatherCondition | undefined = weatherConfig?.enabled
@@ -466,6 +529,9 @@ export function HomePage({ workspace, home, courses, current, disabled, select, 
   const dayPercent = Math.round(sky.dayProgress * 100);
   const formattedTime = timeFormat.format(now);
   const [clockHour = formattedTime, clockMinute = ''] = formattedTime.split(':');
+  const clockSecond = home.welcome?.showSeconds ? String(now.getSeconds()).padStart(2, '0') : '';
+  const goal = home.welcome?.showGoal && home.widgets?.countdown?.date ? home.widgets.countdown : undefined;
+  const goalDays = goal ? Math.round((Date.parse(goal.date) - Date.parse(todayKey)) / 86_400_000) : 0;
   const welcomeSkyStyle = skyPluginEnabled ? ({
     '--sky-a': sky.colorA,
     '--sky-b': sky.colorB,
@@ -652,9 +718,9 @@ export function HomePage({ workspace, home, courses, current, disabled, select, 
           ? <RefreshCw className="welcome-weather-icon spinning" aria-hidden="true" />
           : <Icon className="welcome-weather-icon" aria-hidden="true" />,
         text: `${live.city} · ${live.label} ${live.temperature}${unitLabel}`,
-        title: `${live.city} · ${live.label} ${live.temperature}${unitLabel}${feels} · 更新于 ${updated}${staleNote}（点击刷新）`,
+        title: `${live.city} · ${live.label} ${live.temperature}${unitLabel}${feels} · 更新于 ${updated}${staleNote}（查看预报）`,
         status: 'ready' as const,
-        onClick: () => liveWeather.refresh(),
+        onClick: () => setWeatherOpen(true),
       };
     }
     if (liveWeather.loading) {
@@ -663,15 +729,15 @@ export function HomePage({ workspace, home, courses, current, disabled, select, 
         text: '获取天气…',
         title: `正在获取「${weatherConfig.city}」的实时天气`,
         status: 'loading' as const,
-        onClick: () => liveWeather.refresh(),
+        onClick: () => setWeatherOpen(true),
       };
     }
     return {
       icon: <Cloud className="welcome-weather-icon" aria-hidden="true" />,
       text: '天气暂不可用',
-      title: `${liveWeather.error || '暂时无法获取天气'}（点击重试）`,
+      title: `${liveWeather.error || '暂时无法获取天气'}（查看详情）`,
       status: 'error' as const,
-      onClick: () => liveWeather.refresh(),
+      onClick: () => setWeatherOpen(true),
     };
   })();
 
@@ -679,11 +745,18 @@ export function HomePage({ workspace, home, courses, current, disabled, select, 
     ['welcome', { title: '欢迎横幅', render: () => <section className="home-card home-welcome"
       data-sky={skyPluginEnabled ? sky.phase : 'static'}
       data-weather={linkedCondition} style={welcomeSkyStyle} aria-labelledby="home-welcome-title" onPointerMove={onCardSpotlightMove}>
-      {skyPluginEnabled && <div className="welcome-sky" aria-hidden="true">
-        <span className="welcome-sky-orb welcome-sky-orb-a" />
-        <span className="welcome-sky-orb welcome-sky-orb-b" />
-        <span className="welcome-sky-orb welcome-sky-orb-c" />
-        {linkedCondition && <WeatherSkyEffects condition={linkedCondition} phase={sky.phase} />}
+      {(skyPluginEnabled || wallpaper) && <div className="welcome-sky" aria-hidden="true">
+        {skyPluginEnabled && <>
+          <span className="welcome-sky-orb welcome-sky-orb-a" />
+          <span className="welcome-sky-orb welcome-sky-orb-b" />
+          <span className="welcome-sky-orb welcome-sky-orb-c" />
+        </>}
+        {wallpaper && <div className="welcome-wallpaper" data-preset={wallpaper.kind === 'preset' ? wallpaper.preset : undefined}
+          style={{ '--wallpaper-opacity': (home.welcome?.wallpaperOpacity ?? 40) / 100,
+            '--wallpaper-tint': (home.welcome?.wallpaperTint ?? 25) + '%' } as CSSProperties}>
+          {wallpaperUrl && <img key={wallpaperUrl} src={wallpaperUrl} alt="" onError={(event) => { event.currentTarget.hidden = true; }} />}
+        </div>}
+        {skyPluginEnabled && linkedCondition && <WeatherSkyEffects condition={linkedCondition} phase={sky.phase} />}
       </div>}
       <header className="home-card-header">
         <div className="home-card-heading">
@@ -704,7 +777,7 @@ export function HomePage({ workspace, home, courses, current, disabled, select, 
             </button>;
           })}
           {weatherBadge && <button type="button" className="quiet-button welcome-sky-pill welcome-weather-pill"
-            data-status={weatherBadge.status} disabled={disabled} title={weatherBadge.title} onClick={weatherBadge.onClick}>
+            aria-haspopup="dialog" data-status={weatherBadge.status} disabled={disabled} title={weatherBadge.title} onClick={weatherBadge.onClick}>
             {weatherBadge.icon}
             <span>{weatherBadge.text}</span>
           </button>}
@@ -720,12 +793,16 @@ export function HomePage({ workspace, home, courses, current, disabled, select, 
         <div className="welcome-intro">
           <h3>{greeting(now, sameTimezone ? liveSolar : undefined)}{home.name && <>，<span>{home.name}</span></>}</h3>
           {(home.welcome?.courseCount ?? true) && <p><BookOpen className="tool-icon" aria-hidden="true" />{courses.length} 门课程{skyPluginEnabled && <span className="welcome-poem" aria-hidden="true">· {sky.poem}</span>}</p>}
+          {goal && <p className="welcome-goal"><CalendarDays className="tool-icon" aria-hidden="true" />
+            {goal.title} · {goalDays === 0 ? '就是今天' : goalDays > 0 ? `还有 ${goalDays} 天` : `已过去 ${-goalDays} 天`}</p>}
+          {age !== undefined && <p className="welcome-learning-age"><BookOpen className="tool-icon" aria-hidden="true" />学习第 {age} 天</p>}
           {current && <button type="button" className="welcome-continue" disabled={disabled} onClick={() => select(current.id)}>
             继续学习 <span className="welcome-course">{current.name}</span><ArrowRight className="tool-icon" aria-hidden="true" />
           </button>}
         </div>
-        {(home.welcome?.clock ?? true) && <time className="welcome-clock" dateTime={todayKey + 'T' + formattedTime}>
-          <strong>{clockMinute ? <>{clockHour}<span className="clock-colon">:</span>{clockMinute}</> : formattedTime}</strong>
+        {(home.welcome?.clock ?? true) && <time className="welcome-clock" dateTime={todayKey + 'T' + formattedTime + (clockSecond ? ':' + clockSecond : '')}>
+          <strong>{clockMinute ? <>{clockHour}<span className="clock-colon">:</span>{clockMinute}</> : formattedTime}
+            {clockSecond && <small className="welcome-clock-seconds">:{clockSecond}</small>}</strong>
           <span><CalendarDays className="tool-icon" aria-hidden="true" />{dateFormat.format(now)}</span>
         </time>}
       </div>
@@ -736,7 +813,7 @@ export function HomePage({ workspace, home, courses, current, disabled, select, 
     </section> }],
     ['habits', { title: '习惯打卡', render: () =>
       <HabitCard home={home} now={now} disabled={disabled} save={save} edit={() => setSettings('habits')} /> }],
-    ['focus', { title: '番茄钟', render: () => <FocusCard home={home} now={now} disabled={disabled} save={save} /> }],
+    ['focus', { title: '番茄钟', render: () => <FocusCard home={home} courses={courses} now={now} disabled={disabled} save={save} /> }],
     ['tasks', { title: '学习待办', render: () => <section className="home-card home-tasks" aria-labelledby="home-tasks-title" onPointerMove={onCardSpotlightMove}>
       <header className="home-card-header">
         <div className="home-card-heading">
@@ -774,7 +851,7 @@ export function HomePage({ workspace, home, courses, current, disabled, select, 
         title: plugin.manifest.name,
         description: plugin.manifest.description,
         group: '插件',
-        render: () => missing.length > 0
+        render: (instance?: HomeCardInstance) => missing.length > 0
           ? <section className="home-card" onPointerMove={onCardSpotlightMove}>
               <header className="home-card-header">
                 <div className="home-card-heading">
@@ -787,32 +864,109 @@ export function HomePage({ workspace, home, courses, current, disabled, select, 
                 <p className="muted">依赖的内置插件「{missing.map((id) => builtinPlugins[id]).join('、')}」已停用，当前已自动休眠。</p>
               </div>
             </section>
-          : <HomePluginCard plugin={plugin} disabled={disabled} context={ctx}
-              save={savePlugin} onIntent={onPluginIntent} onToast={onToast}
-              onBannerChip={canBanner
+          : <HomePluginCard plugin={instance ? { ...plugin, home: instance.pluginSlot ?? { settings: {}, state: {} } } : plugin}
+              disabled={disabled || (!!draft && !!instance && !savedCards.some(({ id }) => id === instance.id))} context={ctx}
+              save={instance ? (next) => updateInstance(instance.id, (card) => ({ ...card, pluginSlot: next.home })) : savePlugin}
+              onIntent={onPluginIntent} onToast={onToast}
+              onBannerChip={canBanner && !instance
                 ? (chip) => setBannerChips((prev) => ({ ...prev, [plugin.manifest.id]: chip }))
                 : undefined} />,
       });
     }
   }
 
-  function changeLayout(next: HomeLayout) {
+  const instanceDefinitions = new Map<HomeInstanceId, HomeCardDefinition>(definitions);
+  for (const card of cards) {
+    if (card.id === card.kind) continue;
+    const source = definitions.get(card.kind);
+    if (!source) continue;
+    const saved = savedCards.find(({ id }) => id === card.id);
+    const data = saved ?? draft?.seeds[card.id] ?? card;
+    if (isHomeWidgetId(card.kind)) {
+      const id = card.kind;
+      const configs: HomeWidgetConfigs = { [id]: data.config };
+      const instance = extraHomeCards({
+        ...widgetContext,
+        disabled: disabled || !saved,
+        getConfig: (kind) => configs[kind],
+        shortcutsDisplay: (saved ?? card).shortcutsDisplay,
+        saveShortcuts: (items, display) => updateInstance(card.id, (latest) => ({ ...latest, config: items, shortcutsDisplay: display })),
+        save: (_, config) => updateInstance(card.id, (latest) => ({ ...latest, config })),
+      }).find(([kind]) => kind === id)?.[1];
+      if (instance) instanceDefinitions.set(card.id, { ...instance, title: card.title ?? instance.title });
+    } else {
+      instanceDefinitions.set(card.id, { ...source, title: card.title ?? source.title,
+        render: () => source.render({ ...card, pluginSlot: data.pluginSlot }) });
+    }
+  }
+
+  function changeLayout(next: HomeCardInstance[], record = true) {
     if (!draft) return;
+    if (record) history.push(next);
     setLayoutError('');
     setDraft({ ...draft, cards: next });
   }
 
-  return <div className="home-dashboard">
+  useEffect(() => {
+    if (draft && history.present !== draft.cards) setDraft({ ...draft, cards: history.present });
+  // The history cursor only changes for committed edits, undo and redo.
+  }, [history.present]);
+
+  useEffect(() => {
+    if (!draft || disabled) return;
+    function onKey(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.isComposing || event.altKey || !(event.ctrlKey || event.metaKey)
+        || event.key.toLowerCase() !== 'z' || document.querySelector('[role="dialog"]')
+        || (event.target instanceof HTMLElement && (event.target.isContentEditable || !!event.target.closest('input, textarea, select')))) return;
+      event.preventDefault();
+      if (event.shiftKey) history.redo();
+      else history.undo();
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [draft, disabled, history]);
+
+  function duplicateCard(card: HomeCardInstance) {
+    if (!draft || cards.length >= MAX_HOME_PAGE_CARDS) return;
+    const id = `card_${crypto.randomUUID()}` as const;
+    const saved = savedCards.find((entry) => entry.id === card.id) ?? draft.seeds[card.id];
+    const source = card.id === card.kind
+      ? (isHomeWidgetId(card.kind) ? { config: home.widgets?.[card.kind] } : {
+        pluginSlot: plugins.packages.find(({ manifest }) => pluginHomeId(manifest.id) === card.kind)?.home,
+      }) : { config: saved?.config, pluginSlot: saved?.pluginSlot };
+    const index = cards.indexOf(card) + 1;
+    const next = [...cards.slice(0, index), { ...card, id }, ...cards.slice(index)];
+    history.push(next);
+    setDraft({ ...draft, cards: next,
+      seeds: { ...draft.seeds, [id]: source } });
+  }
+
+  const grid = home.grid ?? defaultHomeGrid;
+  function changeGrid<K extends keyof HomeGridSettings>(key: K, value: HomeGridSettings[K]) {
+    void updateHome((latest) => ({ ...latest, grid: { ...(latest.grid ?? defaultHomeGrid), [key]: value } }));
+  }
+
+  return <div className="home-dashboard" data-density={grid.density} data-width={grid.width}>
     <header className="home-masthead">
       <h1>首页</h1>
       <div className="home-tools">
         {draft ? <>
+          <select aria-label="首页布局密度" value={grid.density} disabled={disabled}
+            onChange={(event) => changeGrid('density', event.target.value as HomeGridSettings['density'])}>
+            <option value="compact">紧凑</option><option value="comfortable">舒适</option><option value="spacious">宽松</option>
+          </select>
+          <select aria-label="首页布局宽度" value={grid.width} disabled={disabled}
+            onChange={(event) => changeGrid('width', event.target.value as HomeGridSettings['width'])}>
+            <option value="standard">标准宽度</option><option value="wide">加宽</option><option value="full">占满宽度</option>
+          </select>
+          <button type="button" className="quiet-button" disabled={disabled || !history.canUndo} onClick={history.undo}>撤销布局</button>
+          <button type="button" className="quiet-button" disabled={disabled || !history.canRedo} onClick={history.redo}>重做布局</button>
           <button type="button" className="quiet-button" disabled={disabled}
-            onClick={() => changeLayout(getHomeLayout(undefined, plugins))}>恢复默认布局</button>
+            onClick={() => changeLayout(getHomeLayout(undefined, plugins).map((card) => ({ ...card, kind: card.id })))}>恢复默认布局</button>
           <button type="button" disabled={disabled} onClick={() => { setLayoutError(''); setDraft(undefined); }}>取消</button>
           <button type="button" className="primary" disabled={disabled} onClick={async () => {
             setLayoutError('');
-            if (!layoutChanged || await saveLayout(cards, draft.original)) setDraft(undefined);
+            if (!layoutChanged || await saveLayout(draft.pageId, cards, draft.original, draft.seeds)) setDraft(undefined);
             else setLayoutError('首页布局未能保存。请检查上方的保存状态。');
           }}>保存首页布局</button>
         </> : <>
@@ -827,14 +981,20 @@ export function HomePage({ workspace, home, courses, current, disabled, select, 
             <Settings2 className="tool-icon" aria-hidden="true" />首页设置
           </button>
           <button type="button" className="home-edit-button" disabled={disabled} onClick={() => {
-            setDraft({ original: savedCards, cards: savedCards });
+            const geometry = savedCards.map(({ config: _config, pluginSlot: _slot, ...card }) => card);
+            history.reset(geometry);
+            setDraft({ pageId: page.id, original: geometry, cards: geometry, seeds: {} });
           }}><PencilLine className="tool-icon" aria-hidden="true" />编辑首页</button>
         </>}
       </div>
     </header>
+    <HomePageTabs pages={pages} active={page.id} disabled={disabled || !!settings} change={changePages} />
     {layoutError && <p className="error" role="alert">{layoutError}</p>}
-    <HomeLayoutGrid cards={cards} definitions={definitions} change={draft ? changeLayout : undefined} busy={disabled} />
-    {settings && <HomeForm home={home} target={settings} weatherPluginEnabled={weatherPluginEnabled}
+    <HomeLayoutGrid key={page.id} cards={cards} definitions={instanceDefinitions} change={draft ? changeLayout : undefined} busy={disabled}
+      duplicate={draft && cards.length < MAX_HOME_PAGE_CARDS ? duplicateCard : undefined} />
+    {settings && <HomeForm home={home} target={settings} weatherPluginEnabled={weatherPluginEnabled} roots={roots}
       skyPluginEnabled={skyPluginEnabled} submit={save} close={() => setSettings(undefined)} />}
+    {weatherOpen && weatherConfig?.mode === 'auto' && <WeatherPopover {...liveWeather} now={now} saving={disabled}
+      close={() => setWeatherOpen(false)} settings={() => { setWeatherOpen(false); setSettings('welcome'); }} />}
   </div>;
 }

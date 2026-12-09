@@ -1,14 +1,14 @@
-import type { HomeCardId } from '../../../shared/home.ts';
+import type { HomeInstanceId } from '../../../shared/home.ts';
 
 export type PackInput = {
-  id: HomeCardId;
+  id: HomeInstanceId;
   columns: number;
   height: number;
   locked: boolean;
 };
 
 export type PackedSlot = {
-  id: HomeCardId;
+  id: HomeInstanceId;
   colStart: number;
   colSpan: number;
   top: number;
@@ -92,7 +92,7 @@ export function packHomeGrid(
 }
 
 export type DropCandidateRect = {
-  id: HomeCardId;
+  id: HomeInstanceId;
   left: number;
   top: number;
   width: number;
@@ -100,7 +100,7 @@ export type DropCandidateRect = {
 };
 
 export function findBestDropTarget(params: {
-  dragId: HomeCardId;
+  dragId: HomeInstanceId;
   pointer: { x: number; y: number };
   dragRect: { left: number; top: number; width: number; height: number };
   sourceRect?: { left: number; top: number; width: number; height: number };
@@ -109,7 +109,7 @@ export function findBestDropTarget(params: {
   gridWidth: number;
   gap: number;
   totalCols?: number;
-}): { id: HomeCardId; cx: number; cy: number; reason: 'pointer' | 'overlap' | 'pocket' } | undefined {
+}): { id: HomeInstanceId; cx: number; cy: number; reason: 'pointer' | 'overlap' | 'pocket' } | undefined {
   const { dragId, pointer, dragRect, sourceRect, candidates, packItems, gridWidth, gap, totalCols = 12 } = params;
 
   const dragRight = dragRect.left + dragRect.width;
@@ -191,7 +191,7 @@ export function findBestDropTarget(params: {
   if (packItems.length < 2 || fromIndex < 0 || trackWidth <= 0) return undefined;
   if (curDist < 64) return undefined;
 
-  let bestPocket: { id: HomeCardId; cx: number; cy: number; dist: number } | undefined;
+  let bestPocket: { id: HomeInstanceId; cx: number; cy: number; dist: number } | undefined;
   for (let to = 0; to < packItems.length; to++) {
     if (to === fromIndex) continue;
     const trial = [...packItems];

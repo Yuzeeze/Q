@@ -1,6 +1,8 @@
 import { relativePathSchema } from '../../../shared/actions.ts';
 import { dashboardEntryLimit, dashboardEntrySchema } from '../../../shared/homeWidgets.ts';
 import type { DashboardEntry, InsightSource } from '../../../shared/homeWidgets.ts';
+import { parseOpml } from '../../../shared/opml.ts';
+import type { HomeWidgetConfigs } from '../../../shared/homeWidgets.ts';
 
 type Dict = Record<string, unknown>;
 const object = (value: unknown): Dict | undefined =>
@@ -121,19 +123,15 @@ export function parseDashboardImport(kind: InsightSource, sources: { name: strin
   return { entries: all.slice(0, dashboardEntryLimit), total: all.length };
 }
 
-export function parseFeed(text: string): { subscriptions: DashboardEntry[]; entries: DashboardEntry[] } {
+export function parseFeed(text: string): NonNullable<HomeWidgetConfigs['media']> {
   const xml = new DOMParser().parseFromString(text, 'application/xml');
   if (xml.getElementsByTagName('parsererror').length || xml.doctype) throw new Error('请选择有效的 RSS、Atom 或 OPML 文件。');
   const root = xml.documentElement.localName.toLowerCase();
   const read = (node: Element, key: string) => [...node.children].find((child) => child.localName === key)?.textContent?.trim() ?? '';
   if (root === 'opml') {
-    const subscriptions = [...xml.getElementsByTagName('outline')].flatMap((node, index) => {
-      const url = webAddress(node.getAttribute('xmlUrl') ?? '');
-      if (!url) return [];
-      const title = first(node.getAttribute('title'), node.getAttribute('text'), url);
-      return [{ id: 'source-' + index, url, title: title.slice(0, 240) }];
-    });
-    return { subscriptions: subscriptions.slice(0, dashboardEntryLimit), entries: [] };
+    return { subscriptions: parseOpml(text).map(({ title, xmlUrl, htmlUrl, category }, index) => ({
+      id: 'source-' + index, url: xmlUrl, title, htmlUrl, category,
+    })), entries: [] };
   }
   if (!['rss', 'feed', 'rdf'].includes(root)) throw new Error('请选择 RSS、Atom 或 OPML 文件。');
   const parent = xml.getElementsByTagName('channel')[0] ?? xml.documentElement;

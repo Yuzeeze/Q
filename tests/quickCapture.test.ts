@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { applyQuickCapture } from '../shared/applyQuickCapture.ts';
+import { emptyCourse, workspaceSchema } from '../shared/workspace.ts';
 import {
   QUICK_CAPTURE_MAX_FOCUS_LABEL,
   QUICK_CAPTURE_MAX_FOCUS_MINUTES,
@@ -275,4 +277,25 @@ test('curatedQuotes has 36+ authentic entries and pick helpers behave determinis
   }
   const outOfRange = pickNextRandomQuote(sample, -1, () => 0.5);
   assert.ok(outOfRange && outOfRange.index >= 0 && outOfRange.index < sample.length);
+});
+test('quick capture commits validated records and only undoes unchanged entries', () => {
+  const course = emptyCourse('linear-algebra', '线性代数');
+  const workspace = workspaceSchema.parse({ schemaVersion: 1, activeCourseId: course.id, courses: [course] });
+  const date = new Date(2026, 11, 9, 15, 30);
+  const run = (query: string, id: string) => {
+    const intent = parseQuickCapture(query, workspace.courses, date);
+    assert.ok(intent?.ready);
+    return applyQuickCapture(workspace, intent, date, id);
+  };
+  const task = run('t 线性代数 复习矩阵 @明天', 'task-1');
+  const saved = workspaceSchema.parse(task.workspace);
+  assert.equal(saved.courses[0].tasks[0].dueAt, '2026-12-10');
+  assert.equal(task.undo(saved).courses[0].tasks.length, 0);
+  saved.courses[0].tasks[0].status = 'done';
+  assert.equal(task.undo(saved), saved);
+  const note = run('n 线性代数 补复盘', 'review-1');
+  assert.equal(note.workspace.courses[0].study.review, '- 15:30 补复盘');
+  assert.equal(note.undo(note.workspace).courses[0].study.review, '');
+  assert.equal(run('m 忘了转置', 'mistake-1').workspace.home.reviewItems?.[0].title, '忘了转置');
+  assert.equal(run('f 15 读课件', 'focus-1').workspace.home.timer.durationSeconds, 900);
 });
