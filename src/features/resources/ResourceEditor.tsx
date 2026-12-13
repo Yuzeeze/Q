@@ -7,7 +7,7 @@ import { FilePicker } from './FileLibrary.tsx';
 import { LocalPickerButton } from '../../components/LocalPickerButton.tsx';
 
 export const resourceKinds = {
-  web: '网页', internal: '站内课程', obsidian: 'Obsidian', vscode: 'VS Code', markdown: 'Markdown', pdf: 'PDF',
+  web: '网页', internal: '站内课程', obsidian: 'Obsidian', vscode: 'VS Code', markdown: 'Markdown', pdf: 'PDF', video: '本地视频',
 } satisfies Record<Resource['kind'], string>;
 
 function newResource(kind: Resource['kind'], base: Pick<Resource, 'id' | 'title' | 'icon'> = { id: crypto.randomUUID(), title: '', icon: '' }): Resource {
@@ -19,7 +19,8 @@ function newResource(kind: Resource['kind'], base: Pick<Resource, 'id' | 'title'
     case 'obsidian': return { ...common, kind, vault: '', file: '' };
     case 'vscode': return { ...common, kind, path: '' };
     case 'markdown':
-    case 'pdf': return { ...common, kind, rootId: '', path: '' };
+    case 'pdf':
+    case 'video': return { ...common, kind, rootId: '', path: '' };
   }
 }
 
@@ -65,8 +66,18 @@ export function ResourceEditor({ items, change, courses, roots }: {
               <option key={kind} value={kind}>{label}</option>)}
           </select></label>
         </div>
-        {item.kind === 'web' && <label>网页地址<input type="url" required placeholder="https://example.org/"
-          value={item.url} onChange={(event) => update({ ...item, url: event.target.value })} /></label>}
+        {item.kind === 'web' && <>
+          <label>网页地址<input type="url" required placeholder="https://example.org/"
+            value={item.url} onChange={(event) => update({ ...item, url: event.target.value })} /></label>
+          <label>打开方式<select value={item.openMode ?? 'external'} onChange={(event) => {
+            const nextMode = event.target.value as 'external' | 'split';
+            update(nextMode === 'external' ? { id: item.id, title: item.title, icon: item.icon, kind: 'web', url: item.url }
+              : { ...item, openMode: nextMode });
+          }}>
+            <option value="external">外部新标签打开（默认）</option>
+            <option value="split">在课程分屏中预览（支持 YouTube / B站 / 可嵌入讲义）</option>
+          </select></label>
+        </>}
         {item.kind === 'internal' && <label>目标课程<select required value={item.courseId}
           onChange={(event) => update({ ...item, courseId: event.target.value })}>
           <option value="">选择课程</option>
@@ -99,7 +110,7 @@ export function ResourceEditor({ items, change, courses, roots }: {
             }} />
           </div>
         </div>}
-        {(item.kind === 'markdown' || item.kind === 'pdf') && <FilePicker item={item} roots={roots} update={update} />}
+        {(item.kind === 'markdown' || item.kind === 'pdf' || item.kind === 'video') && <FilePicker item={item} roots={roots} update={update} />}
         <div className="row">
           <button type="button" disabled={index === 0} onClick={() => change(moveItem(items, index, -1))}>上移</button>
           <button type="button" disabled={index === items.length - 1} onClick={() => change(moveItem(items, index, 1))}>下移</button>

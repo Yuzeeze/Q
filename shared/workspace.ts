@@ -1,20 +1,51 @@
 import { z } from 'zod';
+import { aiPreferencesSchema, defaultAiPreferences, sourceAnchorSchema } from './ai.ts';
 import { appearanceSchema, defaultAppearance } from './appearance.ts';
 import { defaultHome, homeSchema } from './home.ts';
 import { defaultPluginLibrary, pluginLibrarySchema, pluginWidgetConfigSchema } from './plugins.ts';
 import { fileLocationSchema, idSchema, relativePathSchema, resourceSchema, titleSchema } from './actions.ts';
 
+const subtaskSchema = z.strictObject({
+  id: idSchema,
+  title: titleSchema,
+  done: z.boolean(),
+});
 const taskSchema = z.strictObject({
-  id: idSchema, title: titleSchema, notes: z.string().max(4000),
+  id: idSchema,
+  title: titleSchema,
+  notes: z.string().max(4000),
   dueAt: z.union([z.literal(''), z.iso.date()]),
-  status: z.enum(['todo', 'doing', 'done']), resourceId: idSchema.nullable(),
+  status: z.enum(['todo', 'doing', 'done']),
+  resourceId: idSchema.nullable(),
+  moduleId: idSchema.nullable().default(null),
+  subtasks: z.array(subtaskSchema).max(30).default([]),
+});
+const reviewItemSchema = z.strictObject({
+  id: idSchema,
+  prompt: z.string().trim().min(1).max(500),
+  notes: z.string().max(2000).default(''),
+  mastered: z.boolean().default(false),
+  anchor: sourceAnchorSchema.nullable().default(null),
 });
 const studySchema = z.strictObject({
-  currentTopic: z.string().max(500), nextAction: z.string().max(1000), review: z.string().max(4000),
+  currentTopic: z.string().max(500),
+  nextAction: z.string().max(1000),
+  review: z.string().max(4000),
+  reviewItems: z.array(reviewItemSchema).max(200).default([]),
 });
-const pdfPositionSchema = fileLocationSchema.extend({ page: z.number().int().min(1).max(1000000) });
+const courseModuleSchema = z.strictObject({
+  id: idSchema,
+  title: titleSchema,
+});
+export const pdfPositionSchema = fileLocationSchema.extend({
+  page: z.number().int().min(1).max(1000000),
+  zoom: z.number().min(0.5).max(3).optional(),
+});
+export type Subtask = z.infer<typeof subtaskSchema>;
 export type Task = z.infer<typeof taskSchema>;
+export type ReviewItem = z.infer<typeof reviewItemSchema>;
 export type StudyState = z.infer<typeof studySchema>;
+export type CourseModule = z.infer<typeof courseModuleSchema>;
 export type PdfPosition = z.infer<typeof pdfPositionSchema>;
 
 export const SCHEMA_VERSION = 1;
@@ -44,7 +75,7 @@ export const widgetSchema = z.discriminatedUnion('type', [
     config: z.strictObject({
       rootId: z.union([z.literal(''), idSchema]),
       folder: z.union([z.literal(''), relativePathSchema]),
-      kind: z.enum(['all', 'markdown', 'pdf']),
+      kind: z.enum(['all', 'markdown', 'pdf', 'video']),
     }),
   }),
   z.strictObject({ ...widgetBase, type: z.literal('tasks'), config: z.strictObject({}) }),
@@ -75,7 +106,9 @@ const courseSchema = z.strictObject({
   archived: z.boolean(),
   widgets: z.array(widgetSchema).max(40),
   tasks: z.array(taskSchema).max(300).default([]),
-  study: studySchema.default({ currentTopic: '', nextAction: '', review: '' }),
+  study: studySchema.default({ currentTopic: '', nextAction: '', review: '', reviewItems: [] }),
+  modules: z.array(courseModuleSchema).max(40).default([]),
+  aiRole: z.string().max(2000).default(''),
   navigationPath: navigationPathSchema.optional(),
 }).transform((course) => ({ ...course, navigationPath: course.navigationPath ?? defaultNavigationPath(course.id) }));
 
@@ -84,6 +117,7 @@ export const workspaceSchema = z.strictObject({
   appearance: appearanceSchema.default(defaultAppearance),
   home: homeSchema.default(defaultHome),
   plugins: pluginLibrarySchema.default(defaultPluginLibrary),
+  ai: aiPreferencesSchema.default(defaultAiPreferences),
   activeCourseId: idSchema.nullable(),
   courses: z.array(courseSchema).max(200),
   pdfPositions: z.array(pdfPositionSchema).max(500).default([]),
@@ -145,7 +179,9 @@ export function courseResources(course: Course) {
 export function emptyCourse(id: string, name: string, description = ''): Course {
   return {
     id, name, description, archived: false, widgets: [], tasks: [],
-    study: { currentTopic: '', nextAction: '', review: '' },
+    study: { currentTopic: '', nextAction: '', review: '', reviewItems: [] },
+    modules: [],
+    aiRole: '',
     navigationPath: defaultNavigationPath(id),
   };
 }

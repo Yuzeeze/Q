@@ -1,6 +1,8 @@
 import { useId, useState } from 'react';
+import type { AiProviderPublic } from '../../../shared/ai.ts';
 import type { Appearance } from '../../../shared/appearance.ts';
 import { AppearancePanel } from './AppearancePanel.tsx';
+import { AiSettingsPanel } from './AiSettingsPanel.tsx';
 import { PluginPanel } from '../plugins/PluginPanel.tsx';
 import { MAX_CONFIG_BYTES, workspaceSchema } from '../../../shared/workspace.ts';
 import type { Workspace } from '../../../shared/workspace.ts';
@@ -18,13 +20,24 @@ export function exportConfig(workspace: Workspace) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-const sections = { appearance: '外观', plugins: '插件', roots: '目录授权', backup: '备份与恢复' } as const;
+const sections = { appearance: '外观', plugins: '插件', roots: '目录授权', ai: 'AI 助教', backup: '备份与恢复' } as const;
 export type SettingsSection = keyof typeof sections;
 const sectionKeys = Object.keys(sections) as SettingsSection[];
 
-export function ConfigPanel({ workspace, disabled, close, restore, roots, rootsError, refreshRoots, updateRoots, previewAppearance, initialSection, onImported }: {
-  workspace: Workspace; disabled: boolean; close: () => void; restore: (workspace: Workspace) => Promise<boolean>;
-  roots: RootGrant[]; rootsError: string; refreshRoots: () => void; updateRoots: (roots: RootGrant[]) => void;
+export function ConfigPanel({
+  workspace, disabled, close, restore, roots, rootsError, refreshRoots, updateRoots,
+  aiProviders, updateAiProviders, previewAppearance, initialSection, onImported,
+}: {
+  workspace: Workspace;
+  disabled: boolean;
+  close: () => void;
+  restore: (workspace: Workspace) => Promise<boolean>;
+  roots: RootGrant[];
+  rootsError: string;
+  refreshRoots: () => void;
+  updateRoots: (roots: RootGrant[]) => void;
+  aiProviders: AiProviderPublic[];
+  updateAiProviders: (providers: AiProviderPublic[]) => void;
   previewAppearance: (value: Appearance | undefined) => void;
   initialSection: SettingsSection;
   onImported: (workspace: Workspace) => void;
@@ -69,6 +82,8 @@ export function ConfigPanel({ workspace, disabled, close, restore, roots, rootsE
           save={(appearance) => restore({ ...workspace, appearance })} />}
         {section === 'plugins' && <PluginPanel library={workspace.plugins} disabled={disabled} save={(plugins) => restore({ ...workspace, plugins })} />}
         {section === 'roots' && <RootPanel roots={roots} loadError={rootsError} refresh={refreshRoots} update={updateRoots} />}
+        {section === 'ai' && <AiSettingsPanel aiPrefs={workspace.ai} providers={aiProviders} disabled={disabled}
+          savePrefs={(ai) => restore({ ...workspace, ai })} updateProviders={updateAiProviders} />}
         {section === 'backup' && <div className="form">
           <section className="panel">
             <h3>配置备份</h3>

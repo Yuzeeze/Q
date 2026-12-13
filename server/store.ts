@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { MAX_CONFIG_BYTES, snapshotSchema, workspaceSchema } from '../shared/workspace.ts';
-import type { Snapshot, Workspace } from '../shared/workspace.ts';
+import { MAX_CONFIG_BYTES, pdfPositionSchema, snapshotSchema, workspaceSchema } from '../shared/workspace.ts';
+import type { PdfPosition, Snapshot, Workspace } from '../shared/workspace.ts';
 import { AppError, atomicWrite, hasCode, withWriteLock } from './filesystem.ts';
 import { createDemo } from './demo.ts';
 
@@ -68,5 +68,28 @@ export function createStore(directory: string) {
     });
   }
 
-  return { load, save };
+  async function patchPdfPosition(input: PdfPosition): Promise<Snapshot> {
+    const position = pdfPositionSchema.parse(input);
+    return withWriteLock(lock, async () => {
+      const previous = await read();
+      if (!previous) throw new AppError(500, 'missing_workspace', '主配置尚未初始化。');
+      const existing = previous.snapshot.workspace.pdfPositions.filter(
+        ({ rootId, path }) => rootId !== position.rootId || path !== position.path,
+      );
+      const nextWorkspace = workspaceSchema.parse({
+        ...previous.snapshot.workspace,
+        pdfPositions: [...existing.slice(-499), position],
+      });
+      const snapshot = { revision: randomUUID(), workspace: nextWorkspace };
+      const encoded = stringifyJson(snapshot);
+      if (Buffer.byteLength(encoded) > MAX_CONFIG_BYTES) {
+        throw new AppError(413, 'config_too_large', '配置文件过大。');
+      }
+      await atomicWrite(backup, previous.bytes);
+      await atomicWrite(primary, encoded);
+      return snapshot;
+    });
+  }
+
+  return { load, save, patchPdfPosition };
 }

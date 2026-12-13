@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { formatAnchorLabel } from '../../../shared/ai.ts';
 import { courseResources } from '../../../shared/workspace.ts';
 import type { Course, StudyState, Task } from '../../../shared/workspace.ts';
 import { Dialog } from '../../components/Dialog.tsx';
@@ -7,7 +8,9 @@ import { ResourceAction } from '../../services/actionRouter.tsx';
 import type { ActionContext } from '../../services/actionRouter.tsx';
 
 const statuses = { todo: '待办', doing: '进行中', done: '完成' } as const;
-const blankTask = (): Task => ({ id: crypto.randomUUID(), title: '', notes: '', dueAt: '', status: 'todo', resourceId: null });
+const blankTask = (): Task => ({
+  id: crypto.randomUUID(), title: '', notes: '', dueAt: '', status: 'todo', resourceId: null, moduleId: null, subtasks: [],
+});
 
 export function TasksWidget({ course, context }: { course: Course; context: ActionContext }) {
   const [draft, setDraft] = useState<Task>();
@@ -90,14 +93,49 @@ export function StudyWidget({ course, context }: { course: Course; context: Acti
   const [draft, setDraft] = useState<StudyState>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const { currentTopic, nextAction, review } = course.study;
+  const { currentTopic, nextAction, review, reviewItems } = course.study;
+  const pendingItems = reviewItems.filter((item) => !item.mastered);
   return <>
     <div className="study-summary preserve-lines">
       {currentTopic && <p><strong>当前章节</strong> {currentTopic}</p>}
       {nextAction && <p><strong>下一步</strong> {nextAction}</p>}
       {review && <p><strong>待巩固</strong> {review}</p>}
-      {!currentTopic && !nextAction && !review && <p className="muted">暂无学习进度。</p>}
+      {!currentTopic && !nextAction && !review && reviewItems.length === 0 && <p className="muted">暂无学习进度。</p>}
     </div>
+    {reviewItems.length > 0 && <div className="review-items-block">
+      <small className="muted">可追溯待巩固（{pendingItems.length} 项待复习 / 共 {reviewItems.length} 项）</small>
+      <ul className="plain-list review-items-list">
+        {reviewItems.map((item) => <li key={item.id} className="review-item" data-mastered={item.mastered}>
+          <div className="row">
+            <label className="check review-item-check">
+              <input type="checkbox" checked={item.mastered} disabled={context.disabled || busy} onChange={() => {
+                void context.saveCourse({
+                  ...course,
+                  study: {
+                    ...course.study,
+                    reviewItems: reviewItems.map((entry) => entry.id === item.id ? { ...entry, mastered: !entry.mastered } : entry),
+                  },
+                });
+              }} />
+              <span>{item.prompt}</span>
+            </label>
+            <button type="button" className="quiet-button review-item-delete" aria-label={'移除待巩固 ' + item.prompt}
+              disabled={context.disabled || busy} onClick={() => {
+                void context.saveCourse({
+                  ...course,
+                  study: { ...course.study, reviewItems: reviewItems.filter((entry) => entry.id !== item.id) },
+                });
+              }}>×</button>
+          </div>
+          {item.notes && <small className="muted preserve-lines">{item.notes}</small>}
+          {item.anchor && context.openAnchor && (
+            <button type="button" className="anchor-chip" onClick={() => context.openAnchor!(item.anchor!)}>
+              ↩ {formatAnchorLabel(item.anchor)}
+            </button>
+          )}
+        </li>)}
+      </ul>
+    </div>}
     <button type="button" disabled={context.disabled} onClick={() => { setError(''); setDraft(course.study); }}>填写进度</button>
     {draft && <Dialog title="手动学习进度" onClose={() => { if (!busy) setDraft(undefined); }}>
       <form className="form" onSubmit={async (event) => {

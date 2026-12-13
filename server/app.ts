@@ -3,14 +3,19 @@ import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import fastifyStatic from '@fastify/static';
 import { z } from 'zod';
-import { MAX_CONFIG_BYTES } from '../shared/workspace.ts';
+import { aiChatRequestSchema, aiProviderInputSchema } from '../shared/ai.ts';
+import { MAX_CONFIG_BYTES, pdfPositionSchema } from '../shared/workspace.ts';
 import type { Workspace } from '../shared/workspace.ts';
 import { AppError } from './filesystem.ts';
 import { createStore } from './store.ts';
 import { fileLocationSchema, idSchema } from '../shared/actions.ts';
-import { librarySchema, localPickerSchema, noteWriteSchema, rootSchema } from '../shared/files.ts';
+import {
+  librarySchema, localPickerSchema, noteAssetReadSchema, noteAssetUploadSchema,
+  noteCreateSchema, noteWriteSchema, rootSchema, rootUpdateSchema,
+} from '../shared/files.ts';
 import { createRootStore } from './roots.ts';
 import { createResources } from './resources.ts';
+import { createAiStore } from './ai.ts';
 import { runnerCsp, runnerHtml } from './pluginRunner.ts';
 import { createLocalPicker } from './localPicker.ts';
 import type { ChooseLocalPath } from './localPicker.ts';
@@ -40,6 +45,7 @@ export function createApp(options: AppOptions): FastifyInstance {
   const store = createStore(options.dataDirectory);
   const roots = createRootStore(options.dataDirectory);
   const resources = createResources(roots, options.dataDirectory);
+  const ai = createAiStore(options.dataDirectory);
   const pickLocal = createLocalPicker(roots, resources, options.chooseLocalPath);
 
   app.addHook('onRequest', async (request, reply) => {
@@ -80,16 +86,20 @@ export function createApp(options: AppOptions): FastifyInstance {
     .header('Content-Security-Policy', runnerCsp)
     .header('Cache-Control', 'no-store')
     .type('text/html; charset=utf-8').send(runnerHtml));
+
   app.get('/api/workspace', async () => store.load());
   app.put('/api/workspace', async (request) => {
     const result = saveEnvelope.safeParse(request.body);
     if (!result.success) throw new AppError(400, 'invalid_request', '保存请求缺少有效版本或配置。');
     return store.save(result.data.workspace as Workspace, result.data.revision);
   });
+  app.patch('/api/workspace/pdf-position', async (request) => store.patchPdfPosition(validate(pdfPositionSchema, request.body)));
 
   app.get('/api/roots', async () => roots.list());
   app.post('/api/roots', async (request) => roots.grant(validate(rootSchema, request.body)));
+  app.patch('/api/roots', async (request) => roots.update(validate(rootUpdateSchema, request.body)));
   app.delete('/api/roots', async (request) => roots.revoke(validate(idSchema, request.body)));
+
   app.post('/api/local-picker', async (request, reply) => {
     const selection = validate(localPickerSchema, request.body);
     const controller = new AbortController();
@@ -101,15 +111,64 @@ export function createApp(options: AppOptions): FastifyInstance {
       reply.raw.off('close', abort);
     }
   });
+
   app.get('/api/files', async (request) => resources.list(validate(librarySchema, request.query)));
   app.get('/api/note', async (request) => resources.note(validate(fileLocationSchema, request.query)));
+  app.post('/api/note', { bodyLimit: 8 * 1024 * 1024 }, async (request) => {
+    const { rootId, path, text } = validate(noteCreateSchema, request.body);
+    return resources.createNote({ rootId, path }, text);
+  });
   app.put('/api/note', { bodyLimit: 8 * 1024 * 1024 }, async (request) => {
     const { rootId, path, version, text } = validate(noteWriteSchema, request.body);
     return resources.saveNote({ rootId, path }, version, text);
   });
+  app.get('/api/note-asset', async (request, reply) => {
+    const { rootId, notePath, ref } = validate(noteAssetReadSchema, request.query);
+    const { bytes, mimeType } = await resources.readNoteAsset(rootId, notePath, ref);
+    return reply
+      .header('Content-Security-Policy', "default-src 'none'")
+      .type(mimeType)
+      .send(bytes);
+  });
+  app.post('/api/note-asset', { bodyLimit: 18 * 1024 * 1024 }, async (request) => {
+    const { rootId, notePath, mimeType, dataBase64 } = validate(noteAssetUploadSchema, request.body);
+    return resources.saveNoteAsset(rootId, notePath, mimeType, dataBase64);
+  });
+
   app.get('/api/pdf', async (request, reply) => {
-    const bytes = await resources.pdf(validate(fileLocationSchema, request.query));
-    return reply.type('application/pdf').header('Content-Disposition', 'attachment').send(bytes);
+    const range = typeof request.headers.range === 'string' ? request.headers.range : undefined;
+    const media = await resources.openMedia(validate(fileLocationSchema, request.query), 'pdf', range);
+    reply.code(media.status);
+    for (const [key, value] of Object.entries(media.headers)) reply.header(key, value);
+    return reply.send(media.stream);
+  });
+  app.get('/api/video', async (request, reply) => {
+    const range = typeof request.headers.range === 'string' ? request.headers.range : undefined;
+    const media = await resources.openMedia(validate(fileLocationSchema, request.query), 'video', range);
+    reply.code(media.status);
+    for (const [key, value] of Object.entries(media.headers)) reply.header(key, value);
+    return reply.send(media.stream);
+  });
+
+  app.get('/api/ai/providers', async () => ai.listProviders());
+  app.post('/api/ai/providers', async (request) => ai.upsertProvider(validate(aiProviderInputSchema, request.body)));
+  app.delete('/api/ai/providers', async (request) => ai.removeProvider(validate(idSchema, request.body)));
+  app.post('/api/ai/providers/test', async (request) => ai.testProvider(validate(idSchema, request.body)));
+  app.get('/api/ai/chats', async (request) => {
+    const { courseId } = validate(z.strictObject({ courseId: idSchema }), request.query);
+    return ai.getChat(courseId);
+  });
+  app.delete('/api/ai/chats', async (request) => ai.clearChat(validate(idSchema, request.body)));
+  app.post('/api/ai/chat', { bodyLimit: 4 * 1024 * 1024 }, async (request, reply) => {
+    const payload = validate(aiChatRequestSchema, request.body);
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    reply.raw.once('close', abort);
+    try {
+      await ai.streamChat(payload, reply, controller.signal);
+    } finally {
+      reply.raw.off('close', abort);
+    }
   });
 
   if (options.pdfAssetDirectory) {
@@ -125,7 +184,7 @@ export function createApp(options: AppOptions): FastifyInstance {
       if (!reply.hasHeader('Content-Security-Policy')) reply.header('Content-Security-Policy',
         "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; "
         + "style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; img-src 'self' data: blob:; "
-        + "script-src 'self' 'wasm-unsafe-eval'; frame-src 'self'");
+        + "media-src 'self' blob:; script-src 'self' 'wasm-unsafe-eval'; frame-src 'self' https:");
       return payload;
     });
     app.register(fastifyStatic, { root: options.staticDirectory });

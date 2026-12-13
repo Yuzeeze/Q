@@ -1,5 +1,5 @@
 import { snapshotSchema } from '../../shared/workspace.ts';
-import type { Snapshot, Workspace } from '../../shared/workspace.ts';
+import type { PdfPosition, Snapshot, Workspace } from '../../shared/workspace.ts';
 
 export class ApiError extends Error {
   readonly code: string;
@@ -31,6 +31,10 @@ export async function loadWorkspace(): Promise<Snapshot> {
 
 export async function saveWorkspace(workspace: Workspace, revision: string): Promise<Snapshot> {
   return snapshotSchema.parse(await api('/api/workspace', 'PUT', { workspace, revision }));
+}
+
+export async function patchPdfPosition(position: PdfPosition): Promise<Snapshot> {
+  return snapshotSchema.parse(await api('/api/workspace/pdf-position', 'PATCH', position));
 }
 
 export function message(error: unknown): string {

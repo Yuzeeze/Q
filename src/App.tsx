@@ -1,12 +1,11 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { PanelLeftClose, PanelLeftOpen, Search } from 'lucide-react';
+import type { AiProviderPublic } from '../shared/ai.ts';
 import { defaultAppearance } from '../shared/appearance.ts';
 import type { Appearance } from '../shared/appearance.ts';
 import type { InstalledPlugin } from '../shared/plugins.ts';
 import type { RootGrant } from '../shared/files.ts';
-import { Dialog } from './components/Dialog.tsx';
 import { QuickJump } from './components/QuickJump.tsx';
-import type { LocalResource } from './services/actionRouter.tsx';
 import type { Course, Workspace } from '../shared/workspace.ts';
 import { replaceCourse } from '../shared/workspace.ts';
 import { CourseForm } from './features/courses/CourseForm.tsx';
@@ -18,12 +17,11 @@ import { ConfigPanel, exportConfig } from './features/settings/ConfigPanel.tsx';
 import type { SettingsSection } from './features/settings/ConfigPanel.tsx';
 import { appearanceVariables } from './features/settings/appearanceStyle.ts';
 import { api, message } from './services/api.ts';
+import { listAiProviders } from './services/aiApi.ts';
 import { followInCurrentPage, routeHref } from './services/navigation.ts';
 import { useWorkspaceRoute } from './services/useWorkspaceRoute.ts';
 import { useWorkspace } from './services/useWorkspace.ts';
 
-const NoteViewer = lazy(() => import('./features/notes/NoteViewer.tsx'));
-const PdfViewer = lazy(() => import('./features/pdf/PdfViewer.tsx'));
 const narrowScreen = '(max-width: 760px)';
 
 export function App() {
@@ -31,9 +29,11 @@ export function App() {
   const { route, navigate } = useWorkspaceRoute();
   const layouts = useLayoutDrafts();
   const [form, setForm] = useState<Course | 'new'>();
-  const [viewer, setViewer] = useState<LocalResource>();
   const [roots, setRoots] = useState<RootGrant[]>([]);
   const [rootsError, setRootsError] = useState('');
+  const [aiProviders, setAiProviders] = useState<AiProviderPublic[]>([]);
+  const [zen, setZen] = useState(false);
+
   const refreshRoots = useCallback(() => {
     void api<RootGrant[]>('/api/roots').then(
       (values) => { setRoots(values); setRootsError(''); },
@@ -41,6 +41,10 @@ export function App() {
     );
   }, []);
   useEffect(refreshRoots, [refreshRoots]);
+
+  useEffect(() => {
+    void listAiProviders().then(setAiProviders, () => {});
+  }, []);
 
   const [settings, setSettings] = useState<SettingsSection>();
   const [jump, setJump] = useState(false);
@@ -51,6 +55,7 @@ export function App() {
   const [localError, setLocalError] = useState('');
   const main = useRef<HTMLElement>(null);
   const sidebarToggle = useRef<HTMLButtonElement>(null);
+  const lastNavigatedCourse = useRef<string>(undefined);
 
   const workspace = state.workspace;
   const appearance = appearancePreview ?? workspace?.appearance ?? defaultAppearance;
@@ -62,7 +67,7 @@ export function App() {
   const selectedId = route.page === 'course' ? route.id ?? workspace?.activeCourseId : workspace?.activeCourseId;
   const course = workspace?.courses.find((entry) => entry.id === selectedId && !entry.archived);
   const drawerOpen = narrow && drawer;
-  const sidebar = narrow ? drawer : rail;
+  const sidebar = narrow ? drawer : (!zen && rail);
 
   useEffect(() => {
     const media = window.matchMedia(narrowScreen);
@@ -83,16 +88,16 @@ export function App() {
         requestAnimationFrame(() => sidebarToggle.current?.focus());
       }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k'
-        && !form && !viewer && !settings && !jump && !drawerOpen && workspace) {
+        && !form && !settings && !jump && !drawerOpen && workspace) {
         event.preventDefault();
         setJump(true);
       }
     };
     window.addEventListener('keydown', handle);
     return () => window.removeEventListener('keydown', handle);
-  }, [form, viewer, settings, jump, drawerOpen, workspace]);
+  }, [form, settings, jump, drawerOpen, workspace]);
 
-  useEffect(() => { setDrawer(false); }, [home, selectedId]);
+  useEffect(() => { setDrawer(false); setZen(false); }, [home, selectedId]);
   useLayoutEffect(() => { if (main.current) main.current.scrollTop = 0; }, [home, selectedId]);
   useLayoutEffect(() => {
     const style = document.documentElement.style;
@@ -102,8 +107,17 @@ export function App() {
   }, [appearance]);
 
   useEffect(() => {
-    if (home || settings || !workspace || !course || state.saving || state.draft || workspace.activeCourseId === course.id) return;
-    void state.commit({ ...workspace, activeCourseId: course.id }, 'course-navigation').catch((failure) => setLocalError(message(failure)));
+    if (home || settings || !workspace || !course || state.saving || state.draft) return;
+    if (workspace.activeCourseId === course.id) {
+      lastNavigatedCourse.current = course.id;
+      return;
+    }
+    if (lastNavigatedCourse.current === course.id) return;
+    lastNavigatedCourse.current = course.id;
+    void state.commit({ ...workspace, activeCourseId: course.id }, 'course-navigation').then(
+      (ok) => { if (!ok) lastNavigatedCourse.current = undefined; },
+      (failure) => { lastNavigatedCourse.current = undefined; setLocalError(message(failure)); },
+    );
   }, [home, settings, workspace, course, state.saving, state.draft, state.commit]);
 
   function perform(next: Workspace) {
@@ -149,14 +163,13 @@ export function App() {
     ...workspace.plugins,
     packages: workspace.plugins.packages.map((entry) => entry.manifest.id === plugin.manifest.id ? plugin : entry),
   } });
-  const viewingPosition = viewer && workspace.pdfPositions.find(({ rootId, path }) => rootId === viewer.rootId && path === viewer.path);
 
-  return <div className="workbench">
+  return <div className={'workbench' + (zen ? ' zen-mode' : '')}>
     <a className="skip-link" href="#workspace-main" tabIndex={drawerOpen ? -1 : undefined} onClick={(event) => {
       event.preventDefault();
       main.current?.focus();
     }}>跳到主内容</a>
-    <header className="app-header" inert={drawerOpen}>
+    {!zen && <header className="app-header" inert={drawerOpen}>
       <div className="masthead-start">
         <button ref={sidebarToggle} type="button" className="sidebar-toggle" aria-controls="course-sidebar" aria-expanded={sidebar}
           aria-label={sidebar ? '收起课程' : '展开课程'} title={sidebar ? '收起课程' : '展开课程'}
@@ -179,7 +192,7 @@ export function App() {
         <span aria-live="polite" className="save-status" data-pending={saveStatus !== '已保存'}>{saveStatus}</span>
         <button type="button" className="quiet-button settings-trigger" onClick={() => setSettings('appearance')}>设置</button>
       </div>
-    </header>
+    </header>}
     <div className={'shell' + (sidebar ? '' : ' sidebar-hidden')} data-drawer={drawerOpen}>
       {narrow && <button type="button" className="drawer-shade" tabIndex={-1} inert={!drawerOpen}
         aria-hidden={!drawerOpen} aria-label="关闭课程导航" onClick={() => closeDrawer()} />}
@@ -207,11 +220,18 @@ export function App() {
           managePlugins={() => setSettings('plugins')} save={(next) => state.commit({ ...workspace, home: next })}
           plugins={workspace.plugins} savePlugin={saveHomePlugin} />
           : course ? <CoursePage key={course.id} course={course} disabled={disabled}
-            context={{ course, courses, roots, plugins: workspace.plugins, disabled, selectCourse, saveCourse, openFile: setViewer }}
+            context={{ course, courses, roots, plugins: workspace.plugins, disabled, selectCourse, saveCourse, openFile: () => {} }}
             editCourse={() => setForm(course)} saveCourse={saveCourse} showHome={showHome}
             draft={layouts.drafts.get(course.id)} startLayout={() => layouts.begin(course)} editLayout={(widgets) => layouts.edit(course.id, widgets)}
             undoLayout={() => layouts.undo(course.id)} closeLayout={() => layouts.discard(course.id)}
             canMoveUp={siblingIndex > 0} canMoveDown={siblingIndex < siblings.length - 1}
+            pdfPositions={workspace.pdfPositions}
+            aiPrefs={workspace.ai}
+            aiProviders={aiProviders}
+            rememberPdf={(rootId, path, page, zoom) => state.patchPdfPosition({ rootId, path, page, ...(zoom ? { zoom } : {}) })}
+            openAiSettings={() => setSettings('ai')}
+            zen={zen}
+            onZenChange={setZen}
             shiftCourse={(shift) => {
               const other = siblings[siblingIndex + shift];
               if (!other) return;
@@ -253,16 +273,7 @@ export function App() {
       initialSection={settings} onImported={(imported) => {
         if (!home) navigate(imported.activeCourseId ? { page: 'course', id: imported.activeCourseId } : { page: 'home' }, true);
       }} roots={roots} rootsError={rootsError} updateRoots={setRoots} refreshRoots={refreshRoots}
+      aiProviders={aiProviders} updateAiProviders={setAiProviders}
       previewAppearance={setAppearancePreview} />}
-    {viewer && <Suspense fallback={<Dialog title={viewer.title} className="reader-dialog" onClose={() => setViewer(undefined)}><p role="status">正在加载阅读器…</p></Dialog>}>
-      {viewer.kind === 'markdown'
-        ? <NoteViewer key={viewer.rootId + '/' + viewer.path} location={viewer} title={viewer.title} close={() => setViewer(undefined)} />
-        : <PdfViewer key={viewer.rootId + '/' + viewer.path} location={viewer} title={viewer.title} lastPage={viewingPosition?.page ?? 1}
-          close={() => setViewer(undefined)} remember={async (page) => {
-            if (disabled) return false;
-            const previous = workspace.pdfPositions.filter(({ rootId, path }) => rootId !== viewer.rootId || path !== viewer.path);
-            return state.commit({ ...workspace, pdfPositions: [...previous.slice(-499), { rootId: viewer.rootId, path: viewer.path, page }] });
-          }} />}
-    </Suspense>}
   </div>;
 }

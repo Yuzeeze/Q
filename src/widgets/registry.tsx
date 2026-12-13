@@ -70,7 +70,7 @@ export const widgetRegistry: Record<RegisteredWidget, Definition> = {
       <label>文件类型<select value={widget.config.kind} onChange={(event) => change({
         ...widget, config: { ...widget.config, kind: event.target.value as typeof widget.config.kind },
       })}>
-        <option value="all">Markdown 和 PDF</option><option value="markdown">Markdown</option><option value="pdf">PDF</option>
+        <option value="all">Markdown、PDF 和视频</option><option value="markdown">Markdown</option><option value="pdf">PDF</option><option value="video">本地视频</option>
       </select></label>
     </>,
   },

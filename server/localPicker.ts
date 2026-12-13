@@ -12,6 +12,7 @@ import type { RootStore } from './roots.ts';
 const pickerSettings = {
   markdown: { title: '选择 Markdown 笔记', filter: 'Markdown (*.md)|*.md' },
   pdf: { title: '选择 PDF 文件', filter: 'PDF (*.pdf)|*.pdf' },
+  video: { title: '选择本地课程视频', filter: '视频 (*.mp4;*.webm;*.m4v)|*.mp4;*.webm;*.m4v' },
   'obsidian-note': { title: '选择 Obsidian 库中的笔记', filter: 'Markdown (*.md)|*.md' },
   'obsidian-vault': { title: '选择 Obsidian 库的根目录', filter: '' },
   'vscode-file': { title: '选择在 VS Code 中打开的文件', filter: '所有文件 (*.*)|*.*' },
@@ -103,7 +104,7 @@ export function createLocalPicker(roots: RootStore, resources: ReturnType<typeof
       if (!isAbsolute(path) || (process.platform === 'win32' && !windowsPathSchema.safeParse(path).success)) {
         throw new AppError(400, 'invalid_selection', '请选择有效的本机文件或目录。');
       }
-      if (kind === 'markdown' || kind === 'pdf') {
+      if (kind === 'markdown' || kind === 'pdf' || kind === 'video') {
         return { kind: 'document', location: await resources.locate(path, kind, rootId) };
       }
       const info = await lstat(path).catch(() => undefined);

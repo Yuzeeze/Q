@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { defaultAiPreferences } from '../shared/ai.ts';
 import { defaultAppearance } from '../shared/appearance.ts';
 import { defaultHome } from '../shared/home.ts';
 import { defaultPluginLibrary } from '../shared/plugins.ts';
@@ -51,5 +52,5 @@ export function createDemo(): Workspace {
     selected.widgets.push({ ...base('作业'), type: 'tasks', config: {} });
     if (index !== 1 && index !== 2) selected.widgets.push({ ...base('学习进度'), type: 'study', config: {} });
   }
-  return { schemaVersion: SCHEMA_VERSION, appearance: defaultAppearance, home: defaultHome, plugins: defaultPluginLibrary, activeCourseId: courses[0].id, courses, pdfPositions: [] };
+  return { schemaVersion: SCHEMA_VERSION, appearance: defaultAppearance, home: defaultHome, plugins: defaultPluginLibrary, ai: defaultAiPreferences, activeCourseId: courses[0].id, courses, pdfPositions: [] };
 }

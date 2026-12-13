@@ -23,7 +23,7 @@ export const windowsPathSchema = z.string().min(1).max(1600).refine((value) => v
     && (normalized.length === 3 || normalized.slice(3).replace(/\/$/u, '').split('/').every(validSegment));
 }, '请输入本机 Windows 绝对路径，例如 C:\\Projects\\Course');
 
-const webUrl = clean.refine((value) => {
+export const webUrlSchema = clean.refine((value) => {
   if (!/^https?:\/\//iu.test(value) || value.includes('\\')) return false;
   try {
     const url = new URL(value);
@@ -36,9 +36,9 @@ const webUrl = clean.refine((value) => {
 export const fileLocationSchema = z.strictObject({ rootId: idSchema, path: relativePathSchema });
 export type FileLocation = z.infer<typeof fileLocationSchema>;
 
-const base = { id: idSchema, title: titleSchema, icon: z.string().max(12) };
+const base = { id: idSchema, title: titleSchema, icon: z.string().max(12), moduleId: idSchema.nullable().optional() };
 export const resourceSchema = z.discriminatedUnion('kind', [
-  z.strictObject({ ...base, kind: z.literal('web'), url: webUrl }),
+  z.strictObject({ ...base, kind: z.literal('web'), url: webUrlSchema, openMode: z.enum(['external', 'split']).optional() }),
   z.strictObject({ ...base, kind: z.literal('internal'), courseId: idSchema }),
   z.strictObject({
     ...base, kind: z.literal('obsidian'), vault: clean.max(240),
@@ -52,6 +52,10 @@ export const resourceSchema = z.discriminatedUnion('kind', [
   z.strictObject({
     ...base, kind: z.literal('pdf'), ...fileLocationSchema.shape,
     path: relativePathSchema.refine((value) => /\.pdf$/iu.test(value), '请选择 .pdf 文件'),
+  }),
+  z.strictObject({
+    ...base, kind: z.literal('video'), ...fileLocationSchema.shape,
+    path: relativePathSchema.refine((value) => /\.(?:mp4|webm|m4v)$/iu.test(value), '请选择 .mp4、.webm 或 .m4v 视频文件'),
   }),
 ]);
 export type Resource = z.infer<typeof resourceSchema>;

@@ -1,8 +1,8 @@
 import { lstat, mkdir, readFile, realpath, stat } from 'node:fs/promises';
 import { isAbsolute, join, parse, relative, sep } from 'node:path';
 import { z } from 'zod';
-import { DEMO_ROOT_ID, rootSchema } from '../shared/files.ts';
-import type { RootGrant } from '../shared/files.ts';
+import { DEMO_ROOT_ID, rootSchema, rootUpdateSchema } from '../shared/files.ts';
+import type { RootGrant, RootGrantInput, RootGrantUpdate } from '../shared/files.ts';
 import { AppError, atomicWrite, hasCode, withWriteLock } from './filesystem.ts';
 import { generateExamples } from './demoFiles.ts';
 import { stringifyJson } from './store.ts';
@@ -15,20 +15,22 @@ export function inside(root: string, candidate: string) {
   return !isAbsolute(tail) && tail !== '..' && !tail.startsWith('..' + sep);
 }
 
-async function canonicalDirectory(directory: string) {
+async function canonicalDirectory(directory: string, allowRootLink = false) {
   try {
     if (!isAbsolute(directory) || (process.platform === 'win32' && !/^[a-z]:[\\/]/iu.test(directory))) {
       throw new Error('absolute local path required');
     }
-    const info = await lstat(directory);
-    if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('directory required');
+    const info = allowRootLink ? await stat(directory) : await lstat(directory);
+    if (!info.isDirectory() || (!allowRootLink && info.isSymbolicLink())) throw new Error('directory required');
     const path = await realpath(directory);
     if (path === parse(path).root || (process.platform === 'win32' && !/^[a-z]:[\\/]/iu.test(path))) {
       throw new Error('drive root or network directory');
     }
     return path;
   } catch {
-    throw new AppError(400, 'invalid_directory', '请输入可访问的本机子目录。盘符根目录、网络路径和目录链接不支持。');
+    throw new AppError(400, 'invalid_directory', allowRootLink
+      ? '请输入可访问的本机子目录。盘符根目录和网络路径不支持。'
+      : '请输入可访问的本机子目录。盘符根目录、网络路径和目录链接不支持（若需使用目录联接，请勾选允许跟随链接）。');
   }
 }
 
@@ -69,7 +71,7 @@ export function createRootStore(dataDirectory: string) {
     const directory = await canonicalDirectory(examples);
     if (!inside(await realpath(dataDirectory), directory)) throw new AppError(403, 'path_escape', '演示目录超出了应用数据目录。');
     await generateExamples(directory);
-    const roots = [{ id: DEMO_ROOT_ID, label: '演示资料', directory, writable: true }];
+    const roots: RootGrant[] = [{ id: DEMO_ROOT_ID, label: '演示资料', directory, writable: true, followLinks: false }];
     await write(roots);
     return roots;
   }
@@ -78,7 +80,8 @@ export function createRootStore(dataDirectory: string) {
     return (await read()) ?? withWriteLock(lock, readOrCreate);
   }
 
-  async function grant(input: RootGrant) {
+  async function grant(rawInput: RootGrantInput) {
+    const input = rootSchema.parse(rawInput);
     if (input.id === DEMO_ROOT_ID) throw new AppError(400, 'reserved_root', 'demo 是内置演示目录 ID。');
     return withWriteLock(lock, async () => {
       const roots = await readOrCreate();
@@ -86,12 +89,30 @@ export function createRootStore(dataDirectory: string) {
         throw new AppError(409, 'root_exists', '授权 ID 已存在，请使用不同 ID 或先撤销旧授权。');
       }
       if (roots.length >= 40) throw new AppError(400, 'too_many_roots', '目录授权已达上限。');
-      const directory = await canonicalDirectory(input.directory);
+      const directory = await canonicalDirectory(input.directory, input.followLinks);
       const dataPath = await realpath(dataDirectory);
       if (inside(directory, dataPath) || inside(dataPath, directory)) {
         throw new AppError(400, 'data_overlap', '授权目录不能与应用数据目录重叠。');
       }
       const next = [...roots, { ...input, directory }];
+      await write(next, roots);
+      return next;
+    });
+  }
+
+  async function update(rawPatch: RootGrantUpdate) {
+    const patch = rootUpdateSchema.parse(rawPatch);
+    if (patch.id === DEMO_ROOT_ID) throw new AppError(400, 'reserved_root', '内置演示目录权限不可修改。');
+    return withWriteLock(lock, async () => {
+      const roots = await readOrCreate();
+      const target = roots.find((root) => root.id === patch.id);
+      if (!target) throw new AppError(404, 'root_not_found', '未找到对应的目录授权。');
+      const updated: RootGrant = {
+        ...target,
+        writable: patch.writable ?? target.writable,
+        followLinks: patch.followLinks ?? target.followLinks,
+      };
+      const next = roots.map((root) => root.id === patch.id ? updated : root);
       await write(next, roots);
       return next;
     });
@@ -110,13 +131,13 @@ export function createRootStore(dataDirectory: string) {
   async function get(id: string) {
     const found = (await list()).find((root) => root.id === id);
     if (!found) throw new AppError(403, 'root_not_granted', '该目录尚未授权。请在设置中使用目录 ID ' + id + ' 添加授权。');
-    if (await canonicalDirectory(found.directory) !== found.directory) {
+    if (await canonicalDirectory(found.directory, found.followLinks) !== found.directory) {
       throw new AppError(403, 'root_changed', '授权目录已变化，请重新授权。');
     }
     return found;
   }
 
-  return { list, grant, revoke, get };
+  return { list, grant, update, revoke, get };
 }
 
 export type RootStore = ReturnType<typeof createRootStore>;
