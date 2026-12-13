@@ -61,7 +61,7 @@ function glassPalette(color: string, lightText: boolean, transparency: number) {
 }
 
 export function appearanceVariables(appearance: Appearance) {
-  const { background, accent, fontFamily, fontSize, dialogTransparency, dialogTint } = appearance;
+  const { background, accent, fontFamily, fontSize, dialogTransparency, dialogTint, liquidGlass } = appearance;
   const dark = contrast('#ffffff', background) >= contrast('#000000', background);
   const fallback = dark ? '#ffffff' : '#000000';
   const surface = dark ? mix('#292929', background, 0.66) : '#ffffff';
@@ -81,11 +81,29 @@ export function appearanceVariables(appearance: Appearance) {
   const glassBackgrounds = [...backgrounds, glass.base, glass.extreme];
   const primary = dark ? highlight : mix(highlight, '#000000', 0.06);
   const primaryText = contrast('#ffffff', primary) >= contrast('#000000', primary) ? '#ffffff' : '#000000';
-  return {
+  const variables = {
     '--canvas': background, '--surface': surface, '--sidebar': sidebar, '--input': input,
     '--text': text, '--muted': muted, '--accent': highlight,
     '--accent-soft': selection, '--primary': primary, '--primary-text': primaryText,
     '--border': mix(surface, text, 0.14), '--control-border': mix(surface, text, 0.32),
+    '--border-subtle': mix(surface, text, dark ? 0.085 : 0.08),
+    '--border-hairline': dark ? 'rgb(255 255 255 / .11)' : 'rgb(255 255 255 / .76)',
+    '--border-glass': dark ? 'rgb(255 255 255 / .14)' : 'color-mix(in srgb, var(--border) 74%, rgb(255 255 255 / .64))',
+    '--surface-glass': dark ? 'color-mix(in srgb, var(--surface) 74%, transparent)' : 'color-mix(in srgb, var(--surface) 76%, transparent)',
+    '--surface-glass-strong': dark ? 'color-mix(in srgb, var(--surface) 86%, transparent)' : 'color-mix(in srgb, var(--surface) 88%, transparent)',
+    '--surface-elevated': dark ? mix(surface, '#ffffff', 0.05) : '#ffffff',
+    '--shadow-control': dark
+      ? '0 1px 2px rgb(0 0 0 / .28), inset 0 1px 0 rgb(255 255 255 / .07)'
+      : '0 1px 2px rgb(15 24 18 / .05), inset 0 1px 0 rgb(255 255 255 / .82)',
+    '--shadow-card': dark
+      ? '0 2px 6px rgb(0 0 0 / .24), 0 10px 28px -8px rgb(0 0 0 / .32), inset 0 1px 0 rgb(255 255 255 / .08)'
+      : '0 1px 2px rgb(15 24 18 / .04), 0 8px 24px -6px rgb(15 24 18 / .06), inset 0 1px 0 rgb(255 255 255 / .86)',
+    '--shadow-card-hover': dark
+      ? '0 16px 38px -10px rgb(0 0 0 / .46), 0 4px 14px -2px rgb(0 0 0 / .3), inset 0 1px 0 rgb(255 255 255 / .13)'
+      : '0 16px 36px -10px rgb(15 24 18 / .12), 0 4px 12px -2px rgb(15 24 18 / .06), inset 0 1px 0 rgb(255 255 255 / .94)',
+    '--shadow-popover': dark
+      ? '0 24px 64px -14px rgb(0 0 0 / .56), 0 8px 22px -6px rgb(0 0 0 / .34), inset 0 1px 0 rgb(255 255 255 / .12)'
+      : '0 22px 58px -14px rgb(15 24 18 / .18), 0 8px 20px -6px rgb(15 24 18 / .08), inset 0 1px 0 rgb(255 255 255 / .88)',
     '--danger': danger,
     '--glass-base': glass.base,
     '--glass-opacity': glassOpacity,
@@ -134,5 +152,30 @@ export function appearanceVariables(appearance: Appearance) {
       ? '0 0 7px rgb(198 220 255 / .72)'
       : '0 0 0 1px rgb(255 255 255 / .65), 0 0 7px rgb(104 134 212 / .48)',
     '--sky-flash': dark ? 'rgb(226 240 255 / .38)' : 'rgb(112 138 214 / .32)',
+  };
+  if (!liquidGlass) return variables;
+  return {
+    ...variables,
+    '--surface-glass': dark ? 'color-mix(in srgb, var(--surface) 46%, transparent)' : 'color-mix(in srgb, var(--surface) 44%, transparent)',
+    '--surface-glass-strong': dark ? 'color-mix(in srgb, var(--surface) 64%, transparent)' : 'color-mix(in srgb, var(--surface) 62%, transparent)',
+    '--input': dark ? 'color-mix(in srgb, var(--surface) 62%, transparent)' : 'color-mix(in srgb, var(--surface) 48%, transparent)',
+    '--border-glass': dark ? 'rgb(255 255 255 / .18)' : 'rgb(255 255 255 / .74)',
+    '--border-hairline': dark ? 'rgb(255 255 255 / .22)' : 'rgb(255 255 255 / .92)',
+    '--blur-glass': 'blur(26px) saturate(210%)',
+    '--blur-subtle': 'blur(18px) saturate(180%)',
+    '--shadow-control': dark
+      ? '0 2px 6px rgb(0 0 0 / .34), inset 0 1px 0 rgb(255 255 255 / .14), inset 0 -1px 0 rgb(0 0 0 / .22)'
+      : '0 2px 6px color-mix(in srgb, var(--accent) 12%, rgb(15 24 40 / .08)), inset 0 1px 0 rgb(255 255 255 / .92), inset 0 -1px 0 rgb(15 24 40 / .05)',
+    '--shadow-card': dark
+      ? '0 2px 4px rgb(0 0 0 / .34), 0 18px 46px -14px rgb(0 0 0 / .62), inset 0 1px 0 rgb(255 255 255 / .18), inset 0 -1px 0 rgb(255 255 255 / .05)'
+      : '0 2px 4px rgb(15 24 40 / .04), 0 18px 42px -14px color-mix(in srgb, var(--accent) 24%, rgb(15 24 40 / .16)), inset 0 1px 0 rgb(255 255 255 / .92), inset 0 -1px 0 rgb(255 255 255 / .36)',
+    '--shadow-card-hover': dark
+      ? '0 6px 14px rgb(0 0 0 / .44), 0 32px 68px -18px rgb(0 0 0 / .76), inset 0 1.5px 0 rgb(255 255 255 / .26), inset 0 -1px 0 rgb(255 255 255 / .08)'
+      : '0 6px 14px rgb(15 24 40 / .06), 0 30px 64px -18px color-mix(in srgb, var(--accent) 32%, rgb(15 24 40 / .22)), inset 0 1.5px 0 rgb(255 255 255 / .98), inset 0 -1px 0 rgb(255 255 255 / .46)',
+    '--shadow-popover': dark
+      ? '0 32px 76px -16px rgb(0 0 0 / .74), 0 8px 22px -6px rgb(0 0 0 / .46), inset 0 1px 0 rgb(255 255 255 / .22)'
+      : '0 30px 70px -16px color-mix(in srgb, var(--accent) 28%, rgb(15 24 40 / .26)), 0 8px 22px -6px rgb(15 24 40 / .1), inset 0 1px 0 rgb(255 255 255 / .94)',
+    '--card-sheen': dark ? 'rgb(255 255 255 / .14)' : 'rgb(255 255 255 / .56)',
+    '--card-rim-light': dark ? 'color-mix(in srgb, var(--accent) 56%, rgb(255 255 255 / .48))' : 'color-mix(in srgb, var(--accent) 30%, rgb(255 255 255 / .94))',
   };
 }

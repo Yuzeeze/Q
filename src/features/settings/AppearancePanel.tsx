@@ -1,16 +1,16 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useEffect, useId, useState, useSyncExternalStore } from 'react';
 import type { FormEvent } from 'react';
-import { colorSchema, defaultAppearance, defaultDialogTransparency, maxDialogTransparency } from '../../../shared/appearance.ts';
-import type { Appearance } from '../../../shared/appearance.ts';
+import { appearancePresets, colorSchema, defaultAppearance, defaultDialogTransparency, maxDialogTransparency } from '../../../shared/appearance.ts';
+import type { Appearance, AppearancePresetId } from '../../../shared/appearance.ts';
 import { message } from '../../services/api.ts';
 import { fonts } from './appearanceStyle.ts';
 
-const presets = [
-  { label: '纸白', background: defaultAppearance.background, accent: defaultAppearance.accent },
-  { label: '暖沙', background: '#f4ede1', accent: '#765437' },
-  { label: '雾绿', background: '#e9efe6', accent: '#3d644d' },
-  { label: '夜读', background: '#201e23', accent: '#b59cf6' },
-];
+const presets = appearancePresets;
+
+const surfaces = [
+  { id: 'classic', label: '经典纸面', hint: '不透明卡片，安静耐看' },
+  { id: 'liquid', label: '液态玻璃', hint: '光学折射与灵动胶囊，随光影流动' },
+] as const;
 
 const transparencyPreference = '(prefers-reduced-transparency: reduce)';
 
@@ -25,9 +25,15 @@ const systemReducesTransparency = () => window.matchMedia(transparencyPreference
 function ColorField({ label, color, update }: {
   label: string; color: string; update: (value: string) => void;
 }) {
-  return <label className="appearance-color">{label}
-    <input type="color" value={colorSchema.safeParse(color).data ?? '#000000'} onChange={(event) => update(event.target.value)} />
-  </label>;
+  const id = useId();
+  const valid = colorSchema.safeParse(color).data;
+  return <div className="appearance-color">
+    <div className="appearance-color-head">
+      <label htmlFor={id}>{label}</label>
+      {valid && <span className="appearance-color-hex" aria-hidden="true">{valid}</span>}
+    </div>
+    <input id={id} type="color" value={valid ?? '#000000'} onChange={(event) => update(event.target.value)} />
+  </div>;
 }
 
 export function AppearancePanel({ value, disabled, preview, save }: {
@@ -73,9 +79,25 @@ export function AppearancePanel({ value, disabled, preview, save }: {
 
   const reducedTransparency = useSyncExternalStore(subscribeToTransparency, systemReducesTransparency);
   const transparency = draft.dialogTransparency ?? (reducedTransparency ? 0 : defaultDialogTransparency);
-  const dirty = Object.keys(value).some((key) => draft[key as keyof Appearance] !== value[key as keyof Appearance]);
+  const keys = new Set([...Object.keys(value), ...Object.keys(draft)]) as Set<keyof Appearance>;
+  const dirty = Array.from(keys).some((key) => draft[key] !== value[key]);
   return <form className="form appearance-form" onSubmit={(event) => void submit(event)}>
     <p className="muted">修改会立刻显示在页面上。想保留下次继续用，点「保存外观」。</p>
+    <fieldset disabled={disabled}>
+      <legend>界面材质</legend>
+      <div className="appearance-surfaces">
+        {surfaces.map(({ id, label, hint }) => {
+          const selected = draft.liquidGlass === (id === 'liquid');
+          return <button type="button" aria-pressed={selected} key={id} onClick={() => change({ ...draft, liquidGlass: id === 'liquid' })}>
+            <span aria-hidden="true" className="appearance-surface-swatch" data-surface={id}>
+              <span className="appearance-surface-card"><span /><span /></span>
+            </span>
+            <span className="appearance-surface-label">{label}</span>
+            <small className="muted">{hint}</small>
+          </button>;
+        })}
+      </div>
+    </fieldset>
     <fieldset disabled={disabled}>
       <legend>选择一套配色</legend>
       <div className="appearance-presets">
@@ -113,6 +135,29 @@ export function AppearancePanel({ value, disabled, preview, save }: {
             onChange={(event) => change({ ...draft, accent: event.target.value })} /></label>
         </div>
       </details>
+    </fieldset>
+    <fieldset disabled={disabled}>
+      <legend>日出日落自动主题</legend>
+      <label className="check">
+        <input type="checkbox" checked={!!draft.autoSolarTheme}
+          onChange={(event) => change({
+            ...draft,
+            autoSolarTheme: event.target.checked,
+            dayPreset: draft.dayPreset ?? 'mist',
+            nightPreset: draft.nightPreset ?? 'night',
+          })} />
+        随当地真实日出/日落自动切换浅色与深色主题
+      </label>
+      {draft.autoSolarTheme && <div className="appearance-fields" style={{ marginTop: 10 }}>
+        <label>日间主题<select value={draft.dayPreset ?? 'mist'}
+          onChange={(event) => change({ ...draft, dayPreset: event.target.value as AppearancePresetId })}>
+          {presets.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+        </select></label>
+        <label>夜间主题<select value={draft.nightPreset ?? 'night'}
+          onChange={(event) => change({ ...draft, nightPreset: event.target.value as AppearancePresetId })}>
+          {presets.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+        </select></label>
+      </div>}
     </fieldset>
     <fieldset disabled={disabled}>
       <legend>弹窗玻璃</legend>

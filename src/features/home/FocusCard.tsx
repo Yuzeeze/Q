@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Settings2, Timer } from 'lucide-react';
 import { focusDeadlineLimit, focusRemaining, localDay, resolveFocusDurations, shiftDay } from '../../../shared/home.ts';
 import type { FocusMode, FocusSettings, FocusTimer, Home } from '../../../shared/home.ts';
@@ -33,6 +33,8 @@ export function FocusCard({ home, courses, now, disabled, save }: {
   const [settingsError, setSettingsError] = useState('');
   const [analytics, setAnalytics] = useState(false);
   const [binding, setBinding] = useState({ courseId: timer.courseId ?? '', taskId: timer.taskId ?? '' });
+  useEffect(() => { setLabel(timer.label); }, [timer.label]);
+  useEffect(() => { setBinding({ courseId: timer.courseId ?? '', taskId: timer.taskId ?? '' }); }, [timer.courseId, timer.taskId]);
   const pill = useSlidingPill<HTMLDivElement>("[aria-pressed='true']", timer.mode);
   const running = timer.deadline !== null;
   const seconds = focusRemaining(timer, now.getTime());
@@ -59,17 +61,19 @@ export function FocusCard({ home, courses, now, disabled, save }: {
         <span className="home-card-icon"><Timer aria-hidden="true" /></span>
         <h2 id="focus-title">番茄钟</h2>
       </div>
-      <div className="segmented" aria-label="计时模式" ref={pill.containerRef} data-pill={pill.ready ? 'ready' : undefined}>
-        {pill.ready && <span className="sliding-pill" aria-hidden="true" data-animated={pill.animated || undefined} style={pill.pillStyle} />}
-        {Object.entries(modes).map(([mode, label]) => <button type="button" disabled={disabled || running}
-          key={mode} aria-pressed={timer.mode === mode} onClick={() => {
-            if (mode !== timer.mode) changeMode(mode as FocusMode);
-          }}>{label}</button>)}
+      <div className="row">
+        <div className="segmented" aria-label="计时模式" ref={pill.containerRef} data-pill={pill.ready ? 'ready' : undefined}>
+          {pill.ready && <span className="sliding-pill" aria-hidden="true" data-animated={pill.animated || undefined} style={pill.pillStyle} />}
+          {Object.entries(modes).map(([mode, label]) => <button type="button" disabled={disabled || running}
+            key={mode} aria-pressed={timer.mode === mode} onClick={() => {
+              if (mode !== timer.mode) changeMode(mode as FocusMode);
+            }}>{label}</button>)}
+        </div>
+        <button type="button" className="quiet-button home-icon-button" aria-label="配置番茄钟" title="配置番茄钟" disabled={disabled}
+          onClick={() => { setSettingsError(''); setSettings(home.focusSettings ?? {}); }}>
+          <Settings2 className="tool-icon" aria-hidden="true" />
+        </button>
       </div>
-      <button type="button" className="quiet-button home-icon-button" aria-label="配置番茄钟" disabled={disabled}
-        onClick={() => { setSettingsError(''); setSettings(home.focusSettings ?? {}); }}>
-        <Settings2 className="tool-icon" aria-hidden="true" />
-      </button>
     </header>
     <div className="focus-controls">
       <div className="focus-ring" data-running={running || undefined}>
@@ -125,16 +129,18 @@ export function FocusCard({ home, courses, now, disabled, save }: {
         if (await save({ ...home, focusSettings: settings, timer: next })) setSettings(undefined);
         else setSettingsError('番茄钟设置未能保存。');
       }}>
-        {minuteFields.map(({ key, label, limit, initial }) => <label key={key}>{label}
-          <input type="number" required min={1} max={limit} defaultValue={settings[key] ?? initial}
-            onChange={(event) => setSettings({ ...settings, [key]: event.target.valueAsNumber })} />
-        </label>)}
-        <label className="checkbox"><input type="checkbox" checked={settings.autoStartBreak ?? false}
+        <div className="appearance-fields">
+          {minuteFields.map(({ key, label, limit, initial }) => <label key={key}>{label}
+            <input type="number" required min={1} max={limit} defaultValue={settings[key] ?? initial}
+              onChange={(event) => setSettings({ ...settings, [key]: event.target.valueAsNumber })} />
+          </label>)}
+        </div>
+        <label className="check"><input type="checkbox" checked={settings.autoStartBreak ?? false}
           onChange={(event) => setSettings({ ...settings, autoStartBreak: event.target.checked })} />自动开始休息</label>
-        <label className="checkbox"><input type="checkbox" checked={settings.autoStartFocus ?? false}
+        <label className="check"><input type="checkbox" checked={settings.autoStartFocus ?? false}
           onChange={(event) => setSettings({ ...settings, autoStartFocus: event.target.checked })} />自动开始下一轮专注</label>
         {settingsError && <p role="alert" className="error">{settingsError}</p>}
-        <div className="row">
+        <div className="row focus-settings-actions">
           <button type="button" className="quiet-button" onClick={async () => {
             const permission = await requestNotificationPermission();
             setSettingsError(permission === 'granted' ? '' : '浏览器未开启通知权限。');

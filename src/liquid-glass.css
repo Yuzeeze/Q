@@ -1,0 +1,813 @@
+/* Liquid Glass: Optical refraction, dynamic Fresnel prism rims, and Dynamic Island fluid motion.
+   Enabled from 设置 → 外观 → 界面材质 → 液态玻璃, which sets html[data-liquid='true'].
+   Colours remain 100% theme-driven from the active appearance tokens across light and dark modes. */
+
+html[data-liquid='true'] {
+  --radius-xs: 10px;
+  --radius-sm: 13px;
+  --radius-md: 18px;
+  --radius-lg: 24px;
+  --radius-xl: 32px;
+
+  /* Fluid spring physics curves (Dynamic Island inspired) */
+  --lg-ease-jelly: cubic-bezier(.22, 1.28, .36, 1);
+  --lg-ease-morph: cubic-bezier(.32, .72, 0, 1);
+  --lg-ease-settle: cubic-bezier(.16, 1, .3, 1);
+
+  /* Natural top-left optical studio lighting (stable, zero distracting cursor shadow) */
+  --lg-light-angle: 138deg;
+
+  /* Light-mode Daylight Crystal optical palette */
+  --lg-optics-bright: 1.04;
+  --lg-optics-island: blur(28px) saturate(215%) brightness(var(--lg-optics-bright));
+  --lg-optics-card: blur(26px) saturate(195%) brightness(var(--lg-optics-bright));
+  --lg-optics-soft: blur(18px) saturate(180%) brightness(var(--lg-optics-bright));
+  --lg-blur: var(--lg-optics-card);
+  --lg-blur-soft: var(--lg-optics-soft);
+
+  --lg-fill: color-mix(in srgb, var(--surface) 40%, transparent);
+  --lg-fill-strong: color-mix(in srgb, var(--surface) 64%, transparent);
+  --lg-fill-soft: color-mix(in srgb, var(--surface) 28%, transparent);
+  --lg-fill-pill: color-mix(in srgb, var(--surface) 84%, transparent);
+
+  --lg-specular-peak: rgb(255 255 255 / .92);
+  --lg-specular-mid: rgb(255 255 255 / .46);
+  --lg-prism-cyan: rgb(118 220 255 / .52);
+  --lg-prism-violet: rgb(196 154 255 / .42);
+  --lg-prism-accent: color-mix(in srgb, var(--accent) 44%, rgb(255 255 255 / .72));
+
+  --lg-crown: linear-gradient(
+    180deg,
+    rgb(255 255 255 / .56) 0%,
+    rgb(255 255 255 / .16) 24%,
+    transparent 56%
+  );
+  --lg-sheen: linear-gradient(
+    var(--lg-light-angle),
+    rgb(255 255 255 / .44) 0%,
+    color-mix(in srgb, var(--accent) 8%, rgb(255 255 255 / .1)) 34%,
+    transparent 62%
+  );
+  --lg-prism-rim: conic-gradient(
+    from var(--lg-light-angle),
+    var(--lg-specular-peak) 0deg,
+    var(--lg-prism-cyan) 44deg,
+    rgb(255 255 255 / .22) 105deg,
+    var(--lg-prism-accent) 168deg,
+    var(--lg-prism-violet) 216deg,
+    rgb(255 255 255 / .18) 286deg,
+    var(--lg-specular-peak) 360deg
+  );
+  --lg-island-shadow:
+    0 1px 1px rgb(15 24 40 / .05),
+    0 14px 36px -12px color-mix(in srgb, var(--accent) 24%, rgb(15 24 40 / .18)),
+    0 4px 12px -4px rgb(15 24 40 / .08),
+    inset 0 1px 0 rgb(255 255 255 / .94),
+    inset 0 -1px 0 rgb(255 255 255 / .34);
+  --lg-island-shadow-deep:
+    0 2px 4px rgb(15 24 40 / .06),
+    0 24px 56px -14px color-mix(in srgb, var(--accent) 30%, rgb(15 24 40 / .24)),
+    0 6px 16px -4px rgb(15 24 40 / .1),
+    inset 0 1.5px 0 rgb(255 255 255 / .98),
+    inset 0 -1px 0 rgb(255 255 255 / .4);
+}
+
+/* Dark-mode Obsidian Liquid Glass optical palette */
+html[data-liquid='true'][data-scheme='dark'] {
+  --lg-optics-bright: 1.08;
+  --lg-fill: color-mix(in srgb, var(--surface) 44%, rgb(10 14 24 / .28));
+  --lg-fill-strong: color-mix(in srgb, var(--surface) 64%, rgb(10 14 24 / .36));
+  --lg-fill-soft: color-mix(in srgb, var(--surface) 30%, rgb(8 12 20 / .2));
+  --lg-fill-pill: color-mix(in srgb, var(--surface) 78%, rgb(255 255 255 / .14));
+
+  --lg-specular-peak: rgb(255 255 255 / .56);
+  --lg-specular-mid: rgb(255 255 255 / .22);
+  --lg-prism-cyan: rgb(104 226 255 / .46);
+  --lg-prism-violet: rgb(198 148 255 / .42);
+  --lg-prism-accent: color-mix(in srgb, var(--accent) 62%, rgb(255 255 255 / .36));
+
+  --lg-crown: linear-gradient(
+    180deg,
+    rgb(255 255 255 / .18) 0%,
+    rgb(255 255 255 / .05) 26%,
+    transparent 58%
+  );
+  --lg-sheen: linear-gradient(
+    var(--lg-light-angle),
+    rgb(255 255 255 / .14) 0%,
+    color-mix(in srgb, var(--accent) 12%, transparent) 38%,
+    transparent 64%
+  );
+  --lg-prism-rim: conic-gradient(
+    from var(--lg-light-angle),
+    var(--lg-specular-peak) 0deg,
+    var(--lg-prism-cyan) 48deg,
+    rgb(255 255 255 / .08) 110deg,
+    var(--lg-prism-accent) 174deg,
+    var(--lg-prism-violet) 224deg,
+    rgb(255 255 255 / .07) 292deg,
+    var(--lg-specular-peak) 360deg
+  );
+  --lg-island-shadow:
+    0 1px 2px rgb(0 0 0 / .42),
+    0 20px 48px -14px rgb(0 0 0 / .7),
+    0 0 0 1px rgb(255 255 255 / .06),
+    inset 0 1px 0 rgb(255 255 255 / .24),
+    inset 0 -1px 0 rgb(255 255 255 / .06);
+  --lg-island-shadow-deep:
+    0 4px 10px rgb(0 0 0 / .48),
+    0 28px 66px -16px rgb(0 0 0 / .82),
+    0 0 0 1px rgb(255 255 255 / .09),
+    inset 0 1.5px 0 rgb(255 255 255 / .32),
+    inset 0 -1px 0 rgb(255 255 255 / .09);
+}
+
+/* Real SVG Optical Convex Refraction + RGB Chromatic Dispersion (Chromium / Edge) */
+html[data-liquid='true'][data-liquid-optics='svg'] {
+  --lg-optics-island: url(#lg-refract-island) blur(18px) saturate(225%) brightness(var(--lg-optics-bright));
+  --lg-optics-card: url(#lg-refract-card) blur(20px) saturate(205%) brightness(var(--lg-optics-bright));
+  --lg-blur: var(--lg-optics-card);
+}
+
+/* ==========================================================================
+   Tier 1: Ambient Optical Caustic Stage (Multi-layered fluid aura)
+   ========================================================================== */
+html[data-liquid='true'] body {
+  background:
+    radial-gradient(68% 60% at 8% -6%, color-mix(in srgb, var(--accent) 32%, transparent), transparent 64%),
+    radial-gradient(60% 54% at 96% 2%, color-mix(in srgb, var(--accent) 20%, rgb(104 166 255 / .34)), transparent 62%),
+    radial-gradient(58% 58% at 84% 100%, color-mix(in srgb, var(--accent) 16%, rgb(224 128 242 / .28)), transparent 66%),
+    radial-gradient(54% 52% at 4% 96%, color-mix(in srgb, var(--accent) 22%, rgb(72 214 198 / .3)), transparent 64%),
+    color-mix(in srgb, var(--canvas) 84%, var(--accent) 16%);
+}
+
+html[data-liquid='true'][data-scheme='dark'] body {
+  background:
+    radial-gradient(66% 58% at 10% -4%, color-mix(in srgb, var(--accent) 36%, transparent), transparent 64%),
+    radial-gradient(58% 52% at 94% 4%, color-mix(in srgb, var(--accent) 22%, rgb(68 138 255 / .34)), transparent 62%),
+    radial-gradient(56% 56% at 82% 98%, color-mix(in srgb, var(--accent) 18%, rgb(186 92 246 / .28)), transparent 66%),
+    radial-gradient(52% 50% at 4% 94%, color-mix(in srgb, var(--accent) 24%, rgb(48 196 184 / .28)), transparent 64%),
+    color-mix(in srgb, var(--canvas) 88%, rgb(6 10 22));
+}
+
+html[data-liquid='true'] body::before {
+  content: '';
+  position: fixed;
+  inset: -14vmax;
+  z-index: -2;
+  pointer-events: none;
+  background:
+    radial-gradient(34% 30% at 22% 24%, color-mix(in srgb, var(--accent) 26%, transparent), transparent 68%),
+    radial-gradient(32% 28% at 78% 22%, color-mix(in srgb, var(--accent) 16%, rgb(116 178 255 / .38)), transparent 68%),
+    radial-gradient(30% 28% at 66% 78%, color-mix(in srgb, var(--accent) 14%, rgb(232 142 224 / .32)), transparent 68%),
+    radial-gradient(28% 26% at 24% 78%, color-mix(in srgb, var(--accent) 18%, rgb(82 220 204 / .34)), transparent 68%);
+  animation: lg-aurora-drift 28s ease-in-out infinite alternate;
+  will-change: transform;
+}
+
+@keyframes lg-aurora-drift {
+  0% { transform: translate3d(-1.8%, -1.2%, 0) scale(1) rotate(0deg); }
+  50% { transform: translate3d(1.2%, 1.6%, 0) scale(1.045) rotate(1.2deg); }
+  100% { transform: translate3d(2%, -0.8%, 0) scale(1.02) rotate(-1deg); }
+}
+
+/* ==========================================================================
+   Tier 2: Floating Dynamic Liquid Header & Interactive Island Capsules
+   ========================================================================== */
+html[data-liquid='true'] .workbench .app-header {
+  position: relative;
+  isolation: isolate;
+  margin: 12px 14px 0;
+  padding: 8px 18px;
+  border: 1px solid transparent;
+  border-radius: 28px;
+  background: var(--lg-crown), var(--lg-sheen), var(--lg-fill);
+  backdrop-filter: var(--lg-optics-island);
+  box-shadow: var(--lg-island-shadow);
+  transition:
+    background-color 320ms var(--lg-ease-morph),
+    box-shadow 360ms var(--lg-ease-morph),
+    transform 360ms var(--lg-ease-jelly),
+    margin 360ms var(--lg-ease-morph),
+    border-radius 360ms var(--lg-ease-morph);
+}
+
+html[data-liquid='true'] .workbench .app-header::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  padding: 1.25px;
+  border-radius: inherit;
+  pointer-events: none;
+  background: var(--lg-prism-rim);
+  opacity: .88;
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  transition: opacity 260ms ease;
+}
+
+html[data-liquid='true'] .workbench .app-header[data-scrolled='true'] {
+  background: var(--lg-crown), var(--lg-sheen), var(--lg-fill-strong);
+  box-shadow: var(--lg-island-shadow-deep);
+  transform: translate3d(0, 1px, 0);
+}
+
+html[data-liquid='true'] .workbench .app-header[data-scrolled='true']::after {
+  opacity: 1;
+}
+
+/* Liquid Glass Search Capsule (.jump-trigger) */
+html[data-liquid='true'] .workbench .jump-trigger {
+  position: relative;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-hairline);
+  background: var(--lg-crown), var(--lg-fill-soft);
+  backdrop-filter: var(--lg-optics-soft);
+  box-shadow:
+    inset 0 1px 0 var(--lg-specular-peak),
+    inset 0 -1px 0 rgb(255 255 255 / .12),
+    0 4px 14px -6px color-mix(in srgb, var(--accent) 24%, rgb(0 0 0 / .16));
+  transition:
+    transform 320ms var(--lg-ease-jelly),
+    background-color 220ms ease,
+    border-color 220ms ease,
+    box-shadow 280ms var(--lg-ease-morph);
+}
+
+html[data-liquid='true'] .workbench .jump-trigger:hover:enabled {
+  border-color: color-mix(in srgb, var(--accent) 46%, var(--lg-specular-peak));
+  background: var(--lg-crown), var(--lg-fill-strong);
+  transform: translate3d(0, -1px, 0) scale(1.015);
+  box-shadow:
+    inset 0 1px 0 var(--lg-specular-peak),
+    0 10px 26px -10px color-mix(in srgb, var(--accent) 38%, rgb(0 0 0 / .22)),
+    0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+html[data-liquid='true'] .workbench .jump-trigger:active:enabled {
+  transform: scale(.975, .945);
+  transition-duration: 110ms;
+}
+
+/* Dynamic Island Live Pills: Ambient Audio & Focus Timer */
+html[data-liquid='true'] .workbench .topbar-ambient-pill,
+html[data-liquid='true'] .workbench .home-focus-mini {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  border-radius: var(--radius-pill);
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--lg-specular-peak));
+  background:
+    linear-gradient(180deg, rgb(255 255 255 / .36), transparent 55%),
+    color-mix(in srgb, var(--accent) 20%, var(--lg-fill-strong));
+  backdrop-filter: var(--lg-optics-soft);
+  box-shadow:
+    inset 0 1px 0 var(--lg-specular-peak),
+    0 6px 20px -6px color-mix(in srgb, var(--accent) 48%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent);
+  transition:
+    transform 340ms var(--lg-ease-jelly),
+    box-shadow 300ms var(--lg-ease-morph),
+    background-color 220ms ease;
+  animation: lg-island-breathe 3.6s ease-in-out infinite;
+}
+
+html[data-liquid='true'] .workbench .home-focus-mini {
+  padding: 4px 12px 4px 10px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+  letter-spacing: .02em;
+}
+
+html[data-liquid='true'] .workbench .home-focus-mini::before {
+  content: '';
+  inline-size: 7px;
+  block-size: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 28%, transparent), 0 0 10px var(--accent);
+  animation: lg-pulse-dot 1.8s ease-in-out infinite;
+}
+
+html[data-liquid='true'] .workbench .topbar-ambient-pill:hover,
+html[data-liquid='true'] .workbench .home-focus-mini:hover {
+  transform: scale(1.045);
+  box-shadow:
+    inset 0 1px 0 var(--lg-specular-peak),
+    0 10px 26px -6px color-mix(in srgb, var(--accent) 60%, transparent),
+    0 0 0 1.5px color-mix(in srgb, var(--accent) 34%, transparent);
+}
+
+html[data-liquid='true'] .workbench .topbar-ambient-pill:active {
+  transform: scale(.94, .92);
+}
+
+@keyframes lg-island-breathe {
+  0%, 100% {
+    box-shadow:
+      inset 0 1px 0 var(--lg-specular-peak),
+      0 6px 20px -6px color-mix(in srgb, var(--accent) 44%, transparent),
+      0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent);
+  }
+  50% {
+    box-shadow:
+      inset 0 1px 0 var(--lg-specular-peak),
+      0 8px 26px -4px color-mix(in srgb, var(--accent) 62%, transparent),
+      0 0 0 2px color-mix(in srgb, var(--accent) 28%, transparent);
+  }
+}
+
+@keyframes lg-pulse-dot {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.28); opacity: .72; }
+}
+
+/* Header buttons elastic liquid feel */
+html[data-liquid='true'] .workbench .app-header :is(.sidebar-toggle, .settings-trigger) {
+  border-radius: var(--radius-pill);
+  border-color: var(--border-hairline);
+  background: var(--lg-crown), var(--lg-fill-soft);
+  transition:
+    transform 300ms var(--lg-ease-jelly),
+    background-color 200ms ease,
+    border-color 200ms ease,
+    box-shadow 240ms ease;
+}
+
+html[data-liquid='true'] .workbench .app-header :is(.sidebar-toggle, .settings-trigger):hover:enabled {
+  background: var(--lg-crown), var(--lg-fill-strong);
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--lg-specular-peak));
+  transform: translate3d(0, -1px, 0) scale(1.03);
+  box-shadow: var(--shadow-control), 0 6px 16px -6px color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+html[data-liquid='true'] .workbench .app-header :is(.sidebar-toggle, .settings-trigger):active:enabled {
+  transform: scale(.93, .91);
+  transition-duration: 100ms;
+}
+
+/* ==========================================================================
+   Tier 3A: Floating Liquid Glass Sidebar
+   ========================================================================== */
+@media (min-width: 761px) {
+  html[data-liquid='true'] .workbench { --rail-width: calc(16rem + 26px); }
+
+  html[data-liquid='true'] .workbench .sidebar-content { inline-size: calc(var(--rail-width) - 26px); }
+
+  html[data-liquid='true'] .workbench .sidebar {
+    position: relative;
+    isolation: isolate;
+    margin: 12px 13px;
+    border: 1px solid transparent;
+    border-radius: 30px;
+    background: var(--lg-crown), var(--lg-sheen), var(--lg-fill);
+    backdrop-filter: var(--lg-optics-card);
+    -webkit-backdrop-filter: var(--lg-optics-card);
+    box-shadow: var(--lg-island-shadow);
+    transition:
+      border-color 240ms var(--ease-soft),
+      box-shadow 300ms var(--lg-ease-morph),
+      margin 380ms var(--ease-drawer),
+      visibility 0s linear 0s;
+  }
+
+  html[data-liquid='true'] .workbench .sidebar::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: 4;
+    padding: 1.15px;
+    border-radius: inherit;
+    pointer-events: none;
+    background: var(--lg-prism-rim);
+    opacity: .72;
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    mask-composite: exclude;
+  }
+
+  html[data-liquid='true'] .workbench .sidebar[data-open='false'] {
+    margin-inline: 0;
+    border-color: transparent;
+    box-shadow: none;
+    transition:
+      border-color 180ms ease-out,
+      box-shadow 180ms ease-out,
+      margin 310ms var(--ease-fluid),
+      visibility 0s linear 310ms;
+  }
+
+  html[data-liquid='true'] .workbench .sidebar[data-open='false']::after {
+    opacity: 0;
+  }
+}
+
+@media (min-width: 1051px) {
+  html[data-liquid='true'] .workbench { --rail-width: calc(14.75rem + 26px); }
+}
+
+html[data-liquid='true'] .workbench .sidebar-search input {
+  border-radius: var(--radius-pill);
+  border-color: var(--border-hairline);
+  background: var(--lg-crown), var(--lg-fill-soft);
+  box-shadow: inset 0 1px 0 var(--lg-specular-mid);
+  transition: background-color 200ms ease, border-color 200ms ease, box-shadow 220ms ease;
+}
+
+html[data-liquid='true'] .workbench .sidebar-search input:focus {
+  background: var(--lg-fill-strong);
+  border-color: color-mix(in srgb, var(--accent) 56%, var(--lg-specular-peak));
+  box-shadow:
+    inset 0 1px 0 var(--lg-specular-peak),
+    0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+html[data-liquid='true'] .workbench .course-nav-course,
+html[data-liquid='true'] .workbench .sidebar-home {
+  border-radius: var(--radius-sm);
+  transition:
+    transform 280ms var(--lg-ease-jelly),
+    background-color 200ms ease,
+    box-shadow 240ms ease;
+}
+
+html[data-liquid='true'] .workbench .course-nav-course[aria-current='page'],
+html[data-liquid='true'] .workbench .sidebar-home[aria-current='page'] {
+  background: var(--lg-crown), var(--lg-fill-pill);
+  box-shadow:
+    inset 0 1px 0 var(--lg-specular-peak),
+    0 4px 14px -6px color-mix(in srgb, var(--accent) 40%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--accent) 22%, var(--border-hairline));
+}
+
+html[data-liquid='true'] .workbench .course-nav-course:active,
+html[data-liquid='true'] .workbench .sidebar-home:active {
+  transform: scale(.975);
+}
+
+/* ==========================================================================
+   Tier 3B: Convex Optical Liquid Glass Cards & Widgets
+   ========================================================================== */
+html[data-liquid='true'] .workbench :is(.home-card, .widget, .panel, .empty, .layout-toolbar, .home-add-row) {
+  position: relative;
+  isolation: isolate;
+  border: 1px solid transparent;
+  background: var(--lg-crown), var(--lg-sheen), var(--lg-fill);
+  backdrop-filter: var(--lg-optics-card);
+  box-shadow: var(--shadow-card);
+  transition:
+    transform 360ms var(--lg-ease-jelly),
+    box-shadow 320ms var(--lg-ease-morph),
+    background-color 260ms ease,
+    border-color 240ms ease;
+}
+
+/* Clean Luminous Specular Glint (hover-only, zero dark cursor shadow) & Fresnel Prism Rim */
+html[data-liquid='true'] .workbench .home-slot:not([data-editing='true']) .home-card::before,
+html[data-liquid='true'] .workbench .course-view:not(:has(.layout-toolbar)) .widget::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 1;
+  opacity: 0;
+  background:
+    radial-gradient(
+      340px circle at var(--spot-x, 50%) var(--spot-y, 50%),
+      rgb(255 255 255 / .34),
+      rgb(255 255 255 / .08) 44%,
+      transparent 72%
+    );
+  transition: opacity 280ms var(--lg-ease-morph);
+}
+
+html[data-liquid='true'][data-scheme='dark'] .workbench .home-slot:not([data-editing='true']) .home-card::before,
+html[data-liquid='true'][data-scheme='dark'] .workbench .course-view:not(:has(.layout-toolbar)) .widget::before {
+  background:
+    radial-gradient(
+      340px circle at var(--spot-x, 50%) var(--spot-y, 50%),
+      rgb(255 255 255 / .11),
+      color-mix(in srgb, var(--accent) 7%, transparent) 46%,
+      transparent 74%
+    );
+}
+
+html[data-liquid='true'] .workbench .home-slot:not([data-editing='true']) .home-card::after,
+html[data-liquid='true'] .workbench .course-view:not(:has(.layout-toolbar)) .widget::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  padding: 1.2px;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: .78;
+  background: var(--lg-prism-rim);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  transition: opacity 260ms var(--lg-ease-morph);
+}
+
+@media (hover: hover) {
+  html[data-liquid='true'] .workbench .home-slot:not([data-editing='true']) .home-card:hover {
+    transform: translate3d(0, -2px, 0);
+    box-shadow: var(--shadow-card-hover);
+  }
+
+  html[data-liquid='true'] .workbench .home-slot:not([data-editing='true']) .home-card:hover::before,
+  html[data-liquid='true'] .workbench .course-view:not(:has(.layout-toolbar)) .widget:hover::before {
+    opacity: 1;
+  }
+
+  html[data-liquid='true'] .workbench .home-slot:not([data-editing='true']) .home-card:hover::after,
+  html[data-liquid='true'] .workbench .course-view:not(:has(.layout-toolbar)) .widget:hover::after {
+    opacity: 1;
+    background:
+      radial-gradient(
+        240px circle at var(--spot-x, 50%) var(--spot-y, 50%),
+        var(--lg-specular-peak),
+        var(--lg-prism-cyan) 44%,
+        transparent 72%
+      ),
+      var(--lg-prism-rim);
+  }
+}
+
+/* Panels / empty states / layout toolbar prism edge */
+html[data-liquid='true'] .workbench :is(.panel, .empty, .layout-toolbar, .home-add-row) {
+  border-color: var(--border-hairline);
+}
+
+html[data-liquid='true'] .workbench .home-card.home-welcome {
+  border-color: color-mix(in srgb, var(--sky-a) 34%, var(--border-hairline));
+  box-shadow: var(--lg-island-shadow);
+}
+
+html[data-liquid='true'] .workbench .home-card-icon {
+  border-radius: 11px;
+  background:
+    linear-gradient(180deg, rgb(255 255 255 / .36), transparent 60%),
+    color-mix(in srgb, var(--home-tone) 18%, transparent);
+  box-shadow:
+    inset 0 1px 0 var(--lg-specular-peak),
+    0 2px 8px -3px color-mix(in srgb, var(--home-tone) 38%, transparent);
+}
+
+html[data-liquid='true'] .workbench .task-toolbar {
+  border-radius: var(--radius-md);
+  background: var(--lg-crown), color-mix(in srgb, var(--surface) 68%, transparent);
+  backdrop-filter: var(--lg-optics-soft);
+  box-shadow: inset 0 1px 0 var(--lg-specular-mid);
+}
+
+/* Legibility on translucent surfaces */
+html[data-liquid='true'] .workbench :is(.plugin-ring-track, .focus-ring-track) {
+  stroke: color-mix(in srgb, var(--text) 18%, transparent);
+}
+
+html[data-liquid='true'] .workbench .habit-day[data-level='0'] {
+  background: color-mix(in srgb, var(--text) 12%, transparent);
+}
+
+/* ==========================================================================
+   Tier 3C: Dynamic Island Liquid Capsule Tab Bars & Elastic Sliding Pills
+   ========================================================================== */
+html[data-liquid='true'] :is(.workbench, dialog) :is(.home-page-tabs, .settings-nav, .plugin-tabs-bar, .segmented) {
+  position: relative;
+  isolation: isolate;
+  padding: 3px;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-pill);
+  background: var(--lg-fill-soft);
+  backdrop-filter: var(--lg-optics-soft);
+  box-shadow:
+    inset 0 1px 2px rgb(0 0 0 / .06),
+    inset 0 -1px 0 var(--lg-specular-mid),
+    0 4px 16px -8px color-mix(in srgb, var(--accent) 20%, rgb(0 0 0 / .12));
+}
+
+html[data-liquid='true'] :is(.workbench, dialog) :is(.home-page-tabs, .settings-nav, .plugin-tabs-bar, .segmented) button {
+  position: relative;
+  z-index: 1;
+  border-radius: var(--radius-pill);
+  transition: color 200ms ease, transform 260ms var(--lg-ease-jelly), background-color 200ms ease;
+}
+
+html[data-liquid='true'] :is(.workbench, dialog) :is(.home-page-tabs, .settings-nav, .plugin-tabs-bar, .segmented) button:active:enabled {
+  transform: scale(.94, .92);
+  transition-duration: 90ms;
+}
+
+/* Avoid nested backdrop-filter compositing artifacts inside glass cards */
+html[data-liquid='true'] .workbench .home-card .segmented {
+  backdrop-filter: none;
+}
+
+/* Floating Liquid Droplet Sliding Pill */
+html[data-liquid='true'] :is(.workbench, dialog) :is(.settings-nav, .home-page-tabs, .segmented) > .sliding-pill {
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--lg-specular-peak);
+  background: var(--lg-crown), var(--lg-fill-pill);
+  box-shadow:
+    inset 0 1.5px 0 var(--lg-specular-peak),
+    inset 0 -1px 0 color-mix(in srgb, var(--accent) 16%, transparent),
+    0 6px 18px -6px color-mix(in srgb, var(--accent) 44%, rgb(0 0 0 / .24)),
+    0 1px 3px rgb(0 0 0 / .08);
+}
+
+html[data-liquid='true'] :is(.workbench, dialog) .sliding-pill[data-animated='true'] {
+  transition:
+    transform 460ms var(--lg-ease-jelly),
+    width 460ms var(--lg-ease-jelly),
+    height 420ms var(--lg-ease-morph),
+    box-shadow 260ms ease,
+    filter 260ms ease;
+}
+
+html[data-liquid='true'] :is(.workbench, dialog) .sliding-pill[data-moving='true'] {
+  box-shadow:
+    inset 0 1.5px 0 var(--lg-specular-peak),
+    0 10px 26px -6px color-mix(in srgb, var(--accent) 58%, rgb(0 0 0 / .28)),
+    0 0 0 1px color-mix(in srgb, var(--accent) 30%, var(--lg-specular-peak));
+  filter: brightness(1.06);
+}
+
+/* When HomePageTabs uses sliding-pill, make active button transparent so the liquid droplet shines through */
+html[data-liquid='true'] .workbench .home-page-tabs[data-has-pill='true'] button[aria-current='page'] {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+html[data-liquid='true'] .workbench .home-page-tabs:not([data-has-pill='true']) button[aria-current='page'] {
+  border-color: var(--lg-specular-peak);
+  background: var(--lg-crown), var(--lg-fill-pill);
+  box-shadow:
+    inset 0 1px 0 var(--lg-specular-peak),
+    0 6px 16px -6px color-mix(in srgb, var(--accent) 38%, rgb(0 0 0 / .2));
+}
+
+/* ==========================================================================
+   Tier 4: Elevated Dynamic Island Toasts, Popovers & Crystal Dialogs
+   ========================================================================== */
+html[data-liquid='true'] :is(.course-management-actions, .workspace-toast, .focus-complete-bar, .course-drag-preview, .pdf-render-status) {
+  position: relative;
+  border: 1px solid transparent;
+  border-radius: var(--radius-lg);
+  background: var(--lg-crown), var(--lg-sheen), var(--lg-fill-strong);
+  backdrop-filter: var(--lg-optics-island);
+  box-shadow: var(--lg-island-shadow-deep);
+}
+
+html[data-liquid='true'] :is(.workspace-toast, .focus-complete-bar) {
+  border-radius: var(--radius-pill);
+  animation: lg-island-pop 460ms var(--lg-ease-jelly) both;
+}
+
+html[data-liquid='true'] :is(.course-management-actions, .workspace-toast, .focus-complete-bar)::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  padding: 1.25px;
+  border-radius: inherit;
+  pointer-events: none;
+  background: var(--lg-prism-rim);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+}
+
+@keyframes lg-island-pop {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(.84, .76);
+  }
+  65% {
+    opacity: 1;
+    transform: translate3d(0, -2px, 0) scale(1.025, 1.02);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1, 1);
+  }
+}
+
+/* Crystal Dialogs */
+html[data-liquid='true'] dialog.glass-dialog {
+  border-radius: var(--radius-xl);
+  border-color: var(--border-hairline);
+  background-image:
+    var(--lg-crown),
+    var(--lg-sheen);
+  backdrop-filter: var(--lg-optics-island);
+  box-shadow:
+    var(--shadow-popover),
+    0 42px 96px -28px rgb(6 10 24 / .48),
+    inset 0 1.5px 0 var(--lg-specular-peak),
+    inset 1px 0 0 var(--lg-specular-mid),
+    inset -1px 0 0 var(--lg-prism-cyan);
+}
+
+html[data-liquid='true'] dialog.glass-dialog::backdrop {
+  background-color: color-mix(in srgb, var(--glass-scrim) 72%, transparent);
+  backdrop-filter: blur(14px) saturate(165%);
+}
+
+/* Primary buttons get luminous liquid sheen */
+html[data-liquid='true'] :is(.workbench, dialog) button.primary {
+  position: relative;
+  border-radius: var(--radius-pill);
+  background-image: linear-gradient(180deg, rgb(255 255 255 / .24) 0%, transparent 56%);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / .46),
+    0 8px 22px -8px color-mix(in srgb, var(--primary) 68%, transparent);
+  transition:
+    transform 300ms var(--lg-ease-jelly),
+    box-shadow 260ms var(--lg-ease-morph),
+    filter 200ms ease;
+}
+
+html[data-liquid='true'] :is(.workbench, dialog) button.primary:hover:enabled {
+  transform: translate3d(0, -1px, 0) scale(1.02);
+  filter: brightness(1.05);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / .56),
+    0 12px 28px -8px color-mix(in srgb, var(--primary) 80%, transparent);
+}
+
+html[data-liquid='true'] :is(.workbench, dialog) button.primary:active:enabled {
+  transform: scale(.95, .93);
+  transition-duration: 95ms;
+}
+
+/* ==========================================================================
+   Responsive & Accessibility Safeguards
+   ========================================================================== */
+@media (max-width: 760px) {
+  html[data-liquid='true'] .workbench .app-header {
+    margin: 8px 8px 0;
+    border-radius: 22px;
+  }
+
+  html[data-liquid='true'] .workbench .sidebar {
+    border-color: var(--border-hairline);
+    background: var(--lg-crown), var(--lg-fill-strong);
+    backdrop-filter: var(--lg-optics-island);
+    -webkit-backdrop-filter: var(--lg-optics-island);
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  /* Respect system readability preference while preserving the user's explicit Liquid Glass choice */
+  html[data-liquid='true'] {
+    --lg-optics-island: blur(18px) saturate(165%) brightness(var(--lg-optics-bright));
+    --lg-optics-card: blur(16px) saturate(155%) brightness(var(--lg-optics-bright));
+    --lg-optics-soft: blur(12px) saturate(145%);
+    --lg-blur: var(--lg-optics-card);
+    --lg-blur-soft: var(--lg-optics-soft);
+    --lg-fill: color-mix(in srgb, var(--surface) 72%, transparent);
+    --lg-fill-strong: color-mix(in srgb, var(--surface) 84%, transparent);
+    --lg-fill-soft: color-mix(in srgb, var(--surface) 60%, transparent);
+    --lg-fill-pill: color-mix(in srgb, var(--surface) 92%, transparent);
+  }
+
+  html[data-liquid='true'][data-liquid-optics='svg'] {
+    --lg-optics-island: url(#lg-refract-island) blur(16px) saturate(175%) brightness(var(--lg-optics-bright));
+    --lg-optics-card: url(#lg-refract-card) blur(16px) saturate(165%) brightness(var(--lg-optics-bright));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-liquid='true'] body::before,
+  html[data-liquid='true'] .workbench .topbar-ambient-pill,
+  html[data-liquid='true'] .workbench .home-focus-mini,
+  html[data-liquid='true'] .workbench .home-focus-mini::before,
+  html[data-liquid='true'] :is(.workspace-toast, .focus-complete-bar) {
+    animation: none;
+  }
+
+  html[data-liquid='true'] .workbench .home-slot:not([data-editing='true']) .home-card:hover {
+    transform: none;
+  }
+}
+
+@media (forced-colors: active) {
+  html[data-liquid='true'] .workbench .app-header::after,
+  html[data-liquid='true'] .workbench .sidebar::after,
+  html[data-liquid='true'] .workbench .home-card::before,
+  html[data-liquid='true'] .workbench .home-card::after,
+  html[data-liquid='true'] .workbench .widget::before,
+  html[data-liquid='true'] .workbench .widget::after {
+    display: none;
+  }
+}

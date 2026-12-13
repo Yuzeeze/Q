@@ -36,8 +36,10 @@ export type LiveWeather = {
 };
 
 const CACHE_TTL_MS = 15 * 60 * 1000;
+const MAX_LIVE_CACHE_ENTRIES = 24;
 const STORAGE_PREFIX = 'mlw-welcome-weather:v2:';
-const memoryCache = new Map<string, { data: LiveWeather; until: number }>();
+type LiveWeatherCacheEntry = { data: LiveWeather; until: number };
+const memoryCache = new Map<string, LiveWeatherCacheEntry>();
 
 const geocodingSchema = z.object({
   results: z.array(z.object({
@@ -116,26 +118,41 @@ function cacheKey(city: string, unit: 'c' | 'f') {
   return `${city.trim().toLowerCase()}|${unit}`;
 }
 
+function rememberLiveWeather(key: string, entry: LiveWeatherCacheEntry, now: number) {
+  for (const [cachedKey, cached] of memoryCache) {
+    if (cached.until <= now) memoryCache.delete(cachedKey);
+  }
+  memoryCache.delete(key);
+  memoryCache.set(key, entry);
+  if (memoryCache.size > MAX_LIVE_CACHE_ENTRIES) memoryCache.delete(memoryCache.keys().next().value!);
+}
+
 function readCached(key: string): LiveWeather | undefined {
   const now = Date.now();
   const hit = memoryCache.get(key);
-  if (hit && hit.until > now) return hit.data;
+  if (hit && hit.until > now) {
+    rememberLiveWeather(key, hit, now);
+    return hit.data;
+  }
+  memoryCache.delete(key);
   if (typeof sessionStorage === 'undefined') return undefined;
   try {
     const raw = sessionStorage.getItem(STORAGE_PREFIX + key);
     if (!raw) return undefined;
     const parsed = JSON.parse(raw) as { data?: LiveWeather; until?: number };
     if (parsed?.data && typeof parsed.until === 'number' && parsed.until > now) {
-      memoryCache.set(key, { data: parsed.data, until: parsed.until });
+      rememberLiveWeather(key, { data: parsed.data, until: parsed.until }, now);
       return parsed.data;
     }
+    sessionStorage.removeItem(STORAGE_PREFIX + key);
   } catch { /* sessionStorage is optional */ }
   return undefined;
 }
 
 function writeCached(key: string, data: LiveWeather) {
-  const entry = { data, until: Date.now() + CACHE_TTL_MS };
-  memoryCache.set(key, entry);
+  const now = Date.now();
+  const entry = { data, until: now + CACHE_TTL_MS };
+  rememberLiveWeather(key, entry, now);
   if (typeof sessionStorage === 'undefined') return;
   try {
     sessionStorage.setItem(STORAGE_PREFIX + key, JSON.stringify(entry));

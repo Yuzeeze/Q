@@ -9,6 +9,7 @@
   padding-inline: 6px;
   font-size: .8rem;
   color: var(--muted);
+  box-shadow: none;
 }
 .course-view .widget-header .widget-content-action:hover:enabled,
 :where(.workbench[data-saving='true']) .course-view .widget-header .widget-content-action:hover:disabled { color: var(--accent); }
@@ -18,27 +19,27 @@
 
 @media (min-width: 1051px) {
   :root {
-    --desktop-caption: .8rem;
-    --desktop-label: .875rem;
-    --desktop-title: 1.1rem;
+    --desktop-caption: .79rem;
+    --desktop-label: .865rem;
+    --desktop-title: 1.12rem;
     --desktop-control: 2.1rem;
-    --desktop-radius: 8px;
-    --desktop-panel-radius: 12px;
-    --desktop-space-1: 4px;
-    --desktop-space-2: 8px;
-    --desktop-space-3: 12px;
-    --desktop-space-4: 16px;
-    --desktop-space-6: 24px;
-    --desktop-press: color-mix(in srgb, var(--accent) 15%, transparent);
+    --desktop-radius: var(--radius-sm);
+    --desktop-panel-radius: var(--radius-lg);
+    --desktop-space-1: var(--space-1);
+    --desktop-space-2: var(--space-2);
+    --desktop-space-3: var(--space-3);
+    --desktop-space-4: var(--space-4);
+    --desktop-space-6: var(--space-6);
+    --desktop-press: color-mix(in srgb, var(--accent) 14%, transparent);
   }
 
-  :is(.workbench, dialog, .course-management-actions) :focus-visible { outline-offset: 2px; }
-  :is(.workbench, dialog) :is(button, input:not([type='checkbox'], [type='radio']), select, .button-like) {
+  :where(.workbench, dialog, .course-management-actions) :focus-visible { outline-offset: 2px; }
+  :where(.workbench, dialog) :where(button, input:not([type='checkbox'], [type='radio']), select, .button-like) {
     min-height: var(--desktop-control);
     border-radius: var(--desktop-radius);
   }
-  :is(.workbench, dialog) :is(button, .button-like) { font-size: var(--desktop-label); }
-  :is(.workbench, dialog) :is(button:not(.drawer-shade), .button-like, .course-nav-course):active:enabled,
+  :where(.workbench, dialog) :where(button, .button-like) { font-size: var(--desktop-label); }
+  :where(.workbench, dialog) :where(button:not(.drawer-shade, .habit-day), .button-like, .course-nav-course):active:enabled,
   .workbench a.course-nav-course:active {
     box-shadow: inset 0 0 0 1px var(--accent), inset 0 0 0 100px var(--desktop-press);
   }
@@ -48,7 +49,7 @@
   .workbench .jump-trigger { min-height: var(--desktop-control); }
   .workbench { --rail-width: 14.75rem; --rail-pad: var(--desktop-space-3); }
   .workbench .workspace { padding: 32px clamp(24px, 3vw, 48px) 48px; }
-  .workbench .sidebar { background: color-mix(in srgb, var(--sidebar) 84%, var(--canvas)); }
+  .workbench .sidebar { background: color-mix(in srgb, var(--sidebar) 76%, transparent); backdrop-filter: var(--blur-subtle); }
   .workbench .sidebar-content { padding-block: var(--desktop-space-3) var(--desktop-space-6); }
   .workbench .sidebar-home { margin-block-end: var(--desktop-space-4); }
   .workbench .sidebar-heading { margin-block-end: var(--desktop-space-1); }
@@ -59,6 +60,9 @@
     padding: var(--desktop-space-1) var(--desktop-space-2);
     border-radius: var(--desktop-radius);
     font-size: var(--desktop-label);
+  }
+  .workbench .course-nav-item.course-nav-course {
+    padding-inline-start: 14px;
   }
   .course-nav-panel :focus-visible { outline-offset: -2px; }
 
@@ -113,7 +117,6 @@
   @media (hover: hover) {
     .course-view:not(:has(.layout-toolbar)) .widget:hover .widget-type-icon {
       color: var(--accent);
-      transform: scale(1.08);
     }
   }
   .course-view .widget-content { padding: 12px 14px; }
@@ -137,6 +140,7 @@
     color: var(--text);
     background: transparent;
     border: 1px solid transparent;
+    box-shadow: none;
     border-radius: var(--desktop-radius);
     text-decoration: none;
   }
@@ -146,8 +150,8 @@
     border-color: transparent;
   }
   .workbench .resource-open:active { box-shadow: inset 0 0 0 1px var(--accent); }
-  .course-view .resource-type-icon { color: var(--muted); transition: color var(--motion-fade) var(--ease-out), transform 240ms var(--ease-fluid); }
-  .course-view .resource-open:hover .resource-type-icon { color: var(--accent); transform: translateX(3px); }
+  .course-view .resource-type-icon { color: var(--muted); transition: color var(--motion-fade) var(--ease-out); }
+  .course-view .resource-open:hover .resource-type-icon { color: var(--accent); }
   @media (prefers-reduced-motion: reduce) {
     .course-view .resource-type-icon, .course-view .widget-type-icon { transition: none; }
     .course-view .resource-open:hover .resource-type-icon,
@@ -172,10 +176,10 @@
   .course-management-item:active:not([data-disabled]) { background: var(--desktop-press); }
   dialog {
     padding: var(--desktop-space-6);
-    border-radius: 16px;
+    border-radius: var(--radius-xl);
     box-shadow: var(--shadow-popover);
   }
-  dialog .dialog-header { padding-block-end: var(--desktop-space-2); border-block-end: 1px solid var(--border); }
+  dialog .dialog-header { padding-block-end: var(--desktop-space-3); border-block-end: 1px solid var(--border-subtle); }
   dialog .dialog-header h2 { font-size: var(--desktop-title); }
   .widget-dialog form > button[type='submit'] { justify-self: end; }
   .jump-results li { padding-block: var(--desktop-space-2); border-radius: var(--desktop-radius); }

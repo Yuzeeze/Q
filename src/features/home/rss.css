@@ -1,8 +1,28 @@
-.rss-subscriptions { display: grid; gap: .65rem; margin-block: .65rem; }
-.rss-categories { display: flex; gap: .4rem; flex-wrap: wrap; }
-.rss-categories button[aria-pressed='true'] { background: var(--accent-soft); }
-.rss-articles { display: grid; gap: .45rem; }
-.rss-articles[data-view='grid'] { grid-template-columns: repeat(auto-fit, minmax(min(14rem, 100%), 1fr)); }
-.rss-articles li { border: 1px solid var(--border); border-radius: .5rem; padding: .4rem; display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; }
-.rss-articles li > small { flex: 1 0 100%; }
-.rss-reader .markdown-preview img { display: block; max-width: 100%; height: auto; }
+.rss-subscriptions { display: grid; gap: .7rem; margin-block: .65rem; }
+.rss-categories { display: flex; gap: .38rem; flex-wrap: wrap; }
+.rss-categories button { border-radius: var(--radius-pill); min-height: 1.8rem; padding: .18rem .72rem; font-size: .82rem; }
+.rss-categories button[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--accent-soft) 86%, var(--surface));
+  border-color: color-mix(in srgb, var(--accent) 44%, var(--border-glass));
+  color: var(--accent);
+  text-shadow: 0 0 .28px currentColor;
+}
+.rss-articles { display: grid; gap: .5rem; }
+.rss-articles[data-view='grid'] { grid-template-columns: repeat(auto-fit, minmax(min(14.5rem, 100%), 1fr)); }
+.rss-articles li {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: .55rem .7rem;
+  background: color-mix(in srgb, var(--surface) 64%, transparent);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .4rem;
+  transition: border-color var(--motion-fade) ease, background-color var(--motion-fade) ease;
+}
+.rss-articles li:hover {
+  border-color: color-mix(in srgb, var(--accent) 34%, var(--border-glass));
+  background: var(--surface-glass-strong);
+}
+.rss-articles li > small { flex: 1 0 100%; color: var(--muted); }
+.rss-reader .markdown-preview img { display: block; max-width: 100%; height: auto; border-radius: var(--radius-sm); }

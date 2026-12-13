@@ -7,11 +7,11 @@ dialog.glass-dialog {
   --danger: var(--glass-danger, CanvasText);
   color: var(--text);
   background-color: var(--glass-fill);
-  border-color: color-mix(in srgb, var(--glass-fill) 42%, rgb(255 255 255 / .64));
-  box-shadow: 0 28px 72px -16px rgb(6 10 8 / .36),
-    0 9px 24px -9px rgb(6 10 8 / .25),
-    inset 0 1px 0 rgb(255 255 255 / .44),
-    inset 1px 0 0 rgb(255 255 255 / .22),
+  border-color: color-mix(in srgb, var(--glass-fill) 38%, rgb(255 255 255 / .68));
+  box-shadow: 0 32px 80px -18px rgb(6 10 8 / .38),
+    0 10px 26px -10px rgb(6 10 8 / .22),
+    inset 0 1px 0 rgb(255 255 255 / .5),
+    inset 1px 0 0 rgb(255 255 255 / .24),
     inset 0 -1px 0 rgb(255 255 255 / .12);
 }
 
@@ -20,17 +20,17 @@ dialog.glass-dialog::backdrop {
 }
 
 dialog.glass-dialog :is(input, textarea)::placeholder {
-  opacity: .44;
+  opacity: .48;
 }
 
 @supports (backdrop-filter: blur(1px)) {
   dialog.glass-dialog {
     background-color: color-mix(in srgb, var(--glass-fill) var(--glass-effective-opacity, var(--glass-opacity, 76%)), transparent);
-    background-image: radial-gradient(ellipse 115% 80% at 3% -17%, rgb(255 255 255 / .07), transparent 72%);
+    background-image: radial-gradient(ellipse 115% 76% at 8% -14%, rgb(255 255 255 / .09), transparent 70%);
     backdrop-filter: var(--glass-effective-filter, var(--glass-filter, blur(18px) saturate(138%)));
   }
 
-  dialog.glass-dialog::backdrop { backdrop-filter: blur(2px); }
+  dialog.glass-dialog::backdrop { backdrop-filter: blur(4px); }
 }
 
 @media (prefers-reduced-transparency: reduce) {

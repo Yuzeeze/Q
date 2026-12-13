@@ -54,13 +54,13 @@ export async function requestRoots(method: 'GET' | 'POST' | 'PUT' | 'DELETE' = '
   return result.data;
 }
 
-const legacyDialogKey = 'mlw-dialog-appearance';
-const legacyDialogSchema = appearanceSchema.pick({ dialogTransparency: true, dialogTint: true }).extend({ revision: z.uuid() });
-type DialogAppearance = Pick<Workspace['appearance'], 'dialogTransparency' | 'dialogTint'>;
+const extrasKey = 'mlw-appearance-extras';
+const extrasSchema = appearanceSchema.pick({ dialogTransparency: true, dialogTint: true, liquidGlass: true }).extend({ revision: z.uuid() });
+type AppearanceExtras = Pick<Workspace['appearance'], 'dialogTransparency' | 'dialogTint' | 'liquidGlass'>;
 
 export type WorkspaceSnapshot = Snapshot & {
-  supportsDialogAppearance: boolean;
-  dialogAppearanceTemporary?: boolean;
+  supportsAppearanceExtras: boolean;
+  appearanceExtrasTemporary?: boolean;
 };
 
 function readSnapshot(value: unknown): WorkspaceSnapshot {
@@ -69,44 +69,52 @@ function readSnapshot(value: unknown): WorkspaceSnapshot {
   const appearance = (value as { workspace: { appearance?: object } }).workspace.appearance;
   return {
     ...snapshot,
-    supportsDialogAppearance: !!appearance && Object.hasOwn(appearance, 'dialogTransparency') && Object.hasOwn(appearance, 'dialogTint'),
+    supportsAppearanceExtras: !!appearance && Object.hasOwn(appearance, 'dialogTransparency')
+      && Object.hasOwn(appearance, 'dialogTint') && Object.hasOwn(appearance, 'liquidGlass'),
   };
 }
 
-function withDialogAppearance(snapshot: WorkspaceSnapshot, appearance: DialogAppearance): WorkspaceSnapshot {
-  const { dialogTransparency, dialogTint } = appearance;
+function withExtras(snapshot: WorkspaceSnapshot, extras: AppearanceExtras): WorkspaceSnapshot {
+  const { dialogTransparency, dialogTint, liquidGlass } = extras;
   return {
     ...snapshot,
-    workspace: { ...snapshot.workspace, appearance: { ...snapshot.workspace.appearance, dialogTransparency, dialogTint } },
+    workspace: {
+      ...snapshot.workspace,
+      appearance: { ...snapshot.workspace.appearance, dialogTransparency, dialogTint, liquidGlass },
+    },
   };
 }
 
 export async function loadWorkspace(): Promise<WorkspaceSnapshot> {
   const snapshot = readSnapshot(await api('/api/workspace'));
-  const { dialogTransparency, dialogTint } = snapshot.workspace.appearance;
-  if (dialogTransparency !== null || dialogTint !== null) return snapshot;
+  const { dialogTransparency, dialogTint, liquidGlass } = snapshot.workspace.appearance;
+  if (dialogTransparency !== null || dialogTint !== null || liquidGlass) return snapshot;
   try {
-    const saved = legacyDialogSchema.safeParse(JSON.parse(localStorage.getItem(legacyDialogKey) ?? 'null'));
+    const saved = extrasSchema.safeParse(JSON.parse(localStorage.getItem(extrasKey) ?? 'null'));
     // The revision also lets the same workspace keep its settings after the backend is upgraded.
-    if (saved.success && saved.data.revision === snapshot.revision) return withDialogAppearance(snapshot, saved.data);
+    if (saved.success && saved.data.revision === snapshot.revision) return withExtras(snapshot, saved.data);
   } catch { /* Storage is optional for reading the workspace. */ }
   return snapshot;
 }
 
 export async function saveWorkspace(workspace: Workspace, previous: WorkspaceSnapshot): Promise<WorkspaceSnapshot> {
-  const { dialogTransparency, dialogTint, ...legacyAppearance } = workspace.appearance;
-  const payload = previous.supportsDialogAppearance ? workspace : { ...workspace, appearance: legacyAppearance };
+  const { dialogTransparency, dialogTint, liquidGlass, ...legacyAppearance } = workspace.appearance;
+  const payload = previous.supportsAppearanceExtras ? workspace : { ...workspace, appearance: legacyAppearance };
   const snapshot = readSnapshot(await api('/api/workspace', 'PUT', { workspace: payload, revision: previous.revision }));
-  if (previous.supportsDialogAppearance || (dialogTransparency === null && dialogTint === null)) return snapshot;
+  if (previous.supportsAppearanceExtras) {
+    try { localStorage.removeItem(extrasKey); } catch { /* The workspace already holds the settings. */ }
+    return snapshot;
+  }
+  if (dialogTransparency === null && dialogTint === null && !liquidGlass) return snapshot;
 
-  const settings = { dialogTransparency, dialogTint };
-  const merged = withDialogAppearance(snapshot, settings);
+  const settings = { dialogTransparency, dialogTint, liquidGlass };
+  const merged = withExtras(snapshot, settings);
   try {
-    localStorage.setItem(legacyDialogKey, JSON.stringify({ ...settings, revision: snapshot.revision }));
+    localStorage.setItem(extrasKey, JSON.stringify({ ...settings, revision: snapshot.revision }));
     return merged;
   } catch {
     // The server already saved other changes. Keep its new revision even if the browser blocks local storage.
-    return { ...merged, dialogAppearanceTemporary: true };
+    return { ...merged, appearanceExtrasTemporary: true };
   }
 }
 

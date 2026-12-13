@@ -72,6 +72,7 @@ export function buildKernelDefinitions(
     welcome: { service: 'banner', slots: ['home.card'] },
     sky: { service: 'sky', slots: ['sky.engine'], dependsOn: ['banner'] },
     weather: { service: 'weather', slots: ['banner.chip'], dependsOn: ['banner'] },
+    ambient: { service: 'ambient', slots: ['banner.chip'], dependsOn: ['banner'] },
     habits: { service: 'habits', slots: ['home.card'] },
     focus: { service: 'focus', slots: ['home.card'] },
     stopwatch: { service: 'stopwatch', slots: ['home.card'] },

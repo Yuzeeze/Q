@@ -5,6 +5,7 @@ export const builtinPlugins = {
   welcome: '首页欢迎横幅',
   sky: '昼夜流动天光',
   weather: '实时与手动天气',
+  ambient: '专注环境音',
   habits: '习惯打卡',
   focus: '番茄钟',
   stopwatch: '计时器',
@@ -24,7 +25,12 @@ export const pluginPermissions = {
   'read:habits': '读取习惯打卡与连胜',
   'read:focus': '读取番茄钟与专注统计',
   'read:sky': '读取当前天光时段与天气',
+  'read:review': '读取复习清单与错题本',
   'action:navigate': '请求跳转到首页或指定课程',
+  'write:tasks': '受控写入：创建课程任务',
+  'write:habits': '受控写入：切换今日习惯打卡',
+  'write:focus': '受控写入：启动专注番茄钟',
+  'write:note-append': '受控写入：向课程备注追加内容',
 } as const;
 export type PluginPermission = keyof typeof pluginPermissions;
 export const pluginPermissionKeys = Object.keys(pluginPermissions) as PluginPermission[];
@@ -84,7 +90,7 @@ export type PluginCommandSpec = z.infer<typeof pluginCommandSchema>;
 
 export const pluginPackageSchema = z.strictObject({
   format: z.literal('mlw-plugin'),
-  apiVersion: z.union([z.literal(1), z.literal(2)]),
+  apiVersion: z.union([z.literal(1), z.literal(2), z.literal(3)]),
   id: idSchema,
   name: titleSchema,
   version: z.string().regex(/^\d{1,4}\.\d{1,4}\.\d{1,4}$/u),
@@ -246,6 +252,39 @@ const leafViewNode = z.discriminatedUnion('kind', [
   }),
   z.strictObject({ kind: z.literal('link'), label: z.string().min(1).max(120), url: safeHttpUrlSchema }),
   z.strictObject({ kind: z.literal('divider') }),
+  z.strictObject({
+    kind: z.literal('table'),
+    columns: z.array(z.strictObject({ key: dataKeySchema, label: z.string().min(1).max(60) })).min(1).max(8),
+    rows: z.array(z.record(dataKeySchema, z.union([z.string().max(240), z.number().finite()]))).max(60),
+    sortable: z.boolean().optional(),
+    searchable: z.boolean().optional(),
+  }),
+  z.strictObject({
+    kind: z.literal('chart'),
+    chartType: z.enum(['line', 'bar', 'heatmap']),
+    labels: z.array(z.string().max(40)).min(2).max(31),
+    values: z.array(z.number().finite().min(0).max(1e6)).min(2).max(31),
+    label: z.string().max(120).optional(),
+    caption: z.string().max(80).optional(),
+  }),
+  z.strictObject({ kind: z.literal('markdown'), text: z.string().max(6000) }),
+  z.strictObject({
+    kind: z.literal('tabs'),
+    tabs: z.array(z.strictObject({ id: idSchema, label: z.string().min(1).max(40), content: z.string().max(4000) })).min(1).max(8),
+    defaultTab: idSchema.optional(),
+  }),
+  z.strictObject({
+    kind: z.literal('calendar'),
+    month: z.string().regex(/^\d{4}-\d{2}$/u),
+    marks: z.record(z.iso.date(), z.number().int().min(0).max(4)),
+    label: z.string().max(120).optional(),
+  }),
+  z.strictObject({
+    kind: z.literal('timer'),
+    deadline: z.number().int().positive(),
+    label: z.string().max(120).optional(),
+    mode: z.enum(['countdown', 'countup']).optional(),
+  }),
 ]);
 export type PluginLeafNode = z.infer<typeof leafViewNode>;
 
@@ -255,11 +294,29 @@ const viewNode = z.union([
 ]);
 export type PluginViewNode = z.infer<typeof viewNode>;
 
-export const pluginIntentSchema = z.discriminatedUnion('target', [
+export const pluginIntentSchema = z.union([
   z.strictObject({ kind: z.literal('navigate'), target: z.literal('home') }),
   z.strictObject({ kind: z.literal('navigate'), target: z.literal('course'), courseId: idSchema }),
+  z.strictObject({ kind: z.literal('write:task'), courseId: idSchema, title: z.string().trim().min(1).max(160), dueAt: z.iso.date().optional() }),
+  z.strictObject({ kind: z.literal('write:habit'), habitId: idSchema, day: z.iso.date().optional() }),
+  z.strictObject({ kind: z.literal('write:focus'), minutes: z.number().int().min(1).max(180), label: z.string().trim().max(120).optional(), courseId: idSchema.optional() }),
+  z.strictObject({ kind: z.literal('write:note-append'), courseId: idSchema, text: z.string().trim().min(1).max(1000) }),
 ]);
 export type PluginIntent = z.infer<typeof pluginIntentSchema>;
+
+export function pluginIntentPermission(intent: PluginIntent): PluginPermission {
+  switch (intent.kind) {
+    case 'navigate': return 'action:navigate';
+    case 'write:task': return 'write:tasks';
+    case 'write:habit': return 'write:habits';
+    case 'write:focus': return 'write:focus';
+    case 'write:note-append': return 'write:note-append';
+  }
+}
+
+export function pluginIntentAllowed(intent: PluginIntent, permissions?: readonly PluginPermission[]): boolean {
+  return !!permissions?.includes(pluginIntentPermission(intent));
+}
 
 export const pluginBannerChipSchema = z.strictObject({
   text: z.string().trim().min(1).max(40),
@@ -301,4 +358,11 @@ export type PluginContextSlice = {
     dayProgress: number;
     weather?: string;
   };
+  review?: {
+    id: string;
+    kind: 'review' | 'mistake';
+    title: string;
+    date: string;
+    courseId?: string;
+  }[];
 };

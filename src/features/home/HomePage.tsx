@@ -1,15 +1,17 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties } from 'react';
 import {
-  ArrowRight, BookOpen, CalendarDays, CheckCircle2, Cloud, CloudDrizzle, CloudFog,
+  ArrowRight, BookOpen, CalendarDays, CheckCircle2, ChevronDown, ChevronUp, Cloud, CloudDrizzle, CloudFog,
   CloudLightning, CloudMoon, CloudRain, CloudSnow, CloudSun, LayoutGrid, ListTodo,
-  MoonStar, PencilLine, RefreshCw, Settings2, Sun, Sunrise, Sunset, Wind,
+  MoonStar, PencilLine, RefreshCw, Settings2, Sun, Sunrise, Sunset, Volume2, VolumeX, Wind,
 } from 'lucide-react';
+import { ambientAudio, ambientSoundIds } from '../../services/ambientAudio.ts';
+import type { AmbientSoundId } from '../../services/ambientAudio.ts';
 import { defaultHomeGrid, defaultWelcomeWeather, getHomeLayout, getHomePages, isHomeWidgetId, learningAge, localDay, MAX_HABITS, MAX_HOME_PAGE_CARDS, pluginHomeId, weatherConditions } from '../../../shared/home.ts';
 import type { Home, HomeCardId, HomeCardInstance, HomeGridSettings, HomeInstanceId, HomePageConfig, WeatherCondition, WelcomeWeather } from '../../../shared/home.ts';
 import { HomePageTabs } from './HomePageTabs.tsx';
 import { useHomeHistory } from './useHomeHistory.ts';
-import { builtinPlugins, pluginMissingBuiltins, pluginSupportsSlot } from '../../../shared/plugins.ts';
+import { builtinPlugins, pluginIntentAllowed, pluginMissingBuiltins, pluginSupportsSlot } from '../../../shared/plugins.ts';
 import type { InstalledPlugin, PluginBannerChip, PluginIntent, PluginLibrary } from '../../../shared/plugins.ts';
 import type { Course, Workspace } from '../../../shared/workspace.ts';
 import { Dialog } from '../../components/Dialog.tsx';
@@ -18,7 +20,7 @@ import { isPagesDemo, message } from '../../services/api.ts';
 import { onCardSpotlightMove } from '../../services/useCardSpotlight.ts';
 import { FocusCard } from './FocusCard.tsx';
 import { HabitCard } from './HabitCard.tsx';
-import { HomePluginCard } from '../plugins/HomePluginCard.tsx';
+import { BannerPluginDialog, HomePluginCard } from '../plugins/HomePluginCard.tsx';
 import { buildPluginContext } from '../plugins/contextBuilder.ts';
 import { resolvePluginIcon } from '../plugins/pluginIcons.tsx';
 import { cancelPluginJobs, isPluginCancelled, runPlugin } from '../plugins/runPlugin.ts';
@@ -43,6 +45,15 @@ const skyIcons: Record<SkyPhase, typeof Sunrise> = {
   dusk: Sunset,
   evening: CloudMoon,
   night: MoonStar,
+};
+
+const ambientSoundLabels: Record<AmbientSoundId, string> = {
+  rain: '细雨',
+  wind: '微风',
+  fireplace: '炉火',
+  pink: '粉红噪音',
+  brown: '深沉棕噪',
+  cafe: '咖啡馆',
 };
 
 const weatherIcons: Record<WeatherCondition, typeof Sun> = {
@@ -198,9 +209,20 @@ function greeting(now: Date, solar?: SolarSchedule) {
 
 type SettingsTarget = 'all' | 'welcome' | 'habits';
 
-function HomeForm({ home, target, weatherPluginEnabled, skyPluginEnabled, close, submit, roots }: {
-  home: Home; target: SettingsTarget; weatherPluginEnabled: boolean; skyPluginEnabled: boolean;
-  close: () => void; submit: (next: Home) => Promise<boolean>;
+export type BannerPluginChanges = {
+  builtinToggles: Partial<Record<'sky' | 'weather' | 'ambient', boolean>>;
+  packageUpdates: { id: string; enabled: boolean; showOnBanner: boolean }[];
+  bannerOrder: string[];
+};
+
+function HomeForm({ home, target, plugins, bannerChips, managePlugins, inspectPlugin, close, submit, roots }: {
+  home: Home; target: SettingsTarget;
+  plugins: PluginLibrary;
+  bannerChips: Record<string, PluginBannerChip | null>;
+  managePlugins: () => void;
+  inspectPlugin: (id: string, tab: 'panel' | 'settings') => void;
+  close: () => void;
+  submit: (next: Home, pluginChanges?: BannerPluginChanges) => Promise<boolean>;
   roots: HomeWidgetContext['roots'];
 }) {
   const [name, setName] = useState(home.name);
@@ -210,6 +232,28 @@ function HomeForm({ home, target, weatherPluginEnabled, skyPluginEnabled, close,
   const [showGoal, setShowGoal] = useState(home.welcome?.showGoal ?? false);
   const [showLearningAge, setShowLearningAge] = useState(home.welcome?.showLearningAge ?? false);
   const [learningSince, setLearningSince] = useState(home.welcome?.learningSince ?? '');
+  const [draftSkyEnabled, setDraftSkyEnabled] = useState(() => !plugins.disabledBuiltins.includes('sky'));
+  const [draftWeatherPluginEnabled, setDraftWeatherPluginEnabled] = useState(() => !plugins.disabledBuiltins.includes('weather'));
+  const [draftAmbientEnabled, setDraftAmbientEnabled] = useState(() => !plugins.disabledBuiltins.includes('ambient'));
+  const bannerPackages = plugins.packages.filter((pkg) => pluginSupportsSlot(pkg.manifest, 'banner'));
+  const packageById = new Map(bannerPackages.map((pkg) => [pkg.manifest.id, pkg]));
+  const [bannerState, setBannerState] = useState(() => bannerPackages.map((pkg) => ({
+    id: pkg.manifest.id,
+    enabled: pkg.enabled,
+    showOnBanner: pkg.showOnBanner ?? true,
+  })));
+  const effectiveDisabledBuiltins = Array.from(new Set([
+    ...plugins.disabledBuiltins.filter((id) => id !== 'sky' && id !== 'weather' && id !== 'ambient'),
+    ...(draftSkyEnabled ? [] : ['sky' as const]),
+    ...(draftWeatherPluginEnabled ? [] : ['weather' as const]),
+    ...(draftAmbientEnabled ? [] : ['ambient' as const]),
+  ]));
+  const activeBannerRows = bannerState.filter((item) => {
+    const pkg = packageById.get(item.id);
+    return !!pkg && item.enabled && pluginMissingBuiltins(pkg.manifest, effectiveDisabledBuiltins).length === 0;
+  });
+  const enabledBannerCount = activeBannerRows.length;
+  const shownBannerCount = activeBannerRows.filter((item) => item.showOnBanner).length;
   const [wallpaper, setWallpaper] = useState({
     wallpaper: home.welcome?.wallpaper, wallpaperOpacity: home.welcome?.wallpaperOpacity, wallpaperTint: home.welcome?.wallpaperTint,
   });
@@ -253,7 +297,7 @@ function HomeForm({ home, target, weatherPluginEnabled, skyPluginEnabled, close,
   return <Dialog title={title} onClose={() => { if (!busy) close(); }}>
     <form className="form" onSubmit={async (event) => {
       event.preventDefault();
-      if (target !== 'habits' && weatherPluginEnabled && weather.enabled && weather.mode === 'auto' && !weather.city.trim()) {
+      if (target !== 'habits' && draftWeatherPluginEnabled && weather.enabled && weather.mode === 'auto' && !weather.city.trim()) {
         return setError('请填写城市名称或经纬度，或切换为「手动自定义」。');
       }
       const titles = habits.map(({ title }) => title.trim());
@@ -278,10 +322,19 @@ function HomeForm({ home, target, weatherPluginEnabled, skyPluginEnabled, close,
       setBusy(true);
       setError('');
       try {
+        const pluginChanges: BannerPluginChanges | undefined = target === 'habits' ? undefined : {
+          builtinToggles: {
+            sky: draftSkyEnabled,
+            weather: draftWeatherPluginEnabled,
+            ambient: draftAmbientEnabled,
+          },
+          packageUpdates: bannerState.map(({ id, enabled, showOnBanner }) => ({ id, enabled, showOnBanner })),
+          bannerOrder: bannerState.map(({ id }) => id),
+        };
         if (await submit({
           ...home, name: name.trim(), welcome: nextWelcome,
           habits: habits.map((habit, index) => ({ ...habit, title: titles[index] })), checkIns,
-        })) {
+        }, pluginChanges)) {
           close();
         } else setError('首页设置保存失败。');
       } catch (failure) {
@@ -292,22 +345,122 @@ function HomeForm({ home, target, weatherPluginEnabled, skyPluginEnabled, close,
     }}>
       {target !== 'habits' && <>
         <label>称呼（选填）<input value={name} maxLength={40} onChange={(event) => setName(event.target.value)} /></label>
-        <label className="check"><input type="checkbox" checked={clock} onChange={(event) => setClock(event.target.checked)} />显示时钟</label>
-        {clock && <label className="check"><input type="checkbox" checked={showSeconds} onChange={(event) => setShowSeconds(event.target.checked)} />显示秒数</label>}
-        <label className="check"><input type="checkbox" checked={courseCount} onChange={(event) => setCourseCount(event.target.checked)} />显示课程数量</label>
-        <label className="check"><input type="checkbox" checked={showGoal} onChange={(event) => setShowGoal(event.target.checked)} />显示学习目标倒计时</label>
-        <label className="check"><input type="checkbox" checked={showLearningAge}
-          onChange={(event) => setShowLearningAge(event.target.checked)} />显示学习龄</label>
+        <div className="welcome-basic-checks">
+          <label className="check"><input type="checkbox" checked={clock} onChange={(event) => setClock(event.target.checked)} />显示时钟</label>
+          {clock && <label className="check"><input type="checkbox" checked={showSeconds} onChange={(event) => setShowSeconds(event.target.checked)} />显示秒数</label>}
+          <label className="check"><input type="checkbox" checked={courseCount} onChange={(event) => setCourseCount(event.target.checked)} />显示课程数量</label>
+          <label className="check"><input type="checkbox" checked={showGoal} onChange={(event) => setShowGoal(event.target.checked)} />显示学习目标倒计时</label>
+          <label className="check"><input type="checkbox" checked={showLearningAge}
+            onChange={(event) => setShowLearningAge(event.target.checked)} />显示学习龄</label>
+        </div>
         {showLearningAge && <label>学习起始日（选填）<input type="date" value={learningSince} max={localDay(new Date())}
           onChange={(event) => setLearningSince(event.target.value)} /><small>留空时使用已有的课程创建、专注或打卡记录。</small></label>}
+        <fieldset className="resource-form welcome-banner-controls">
+          <legend>横幅胶囊与全局插件</legend>
+          <div className="row welcome-banner-controls-head">
+            <small className="muted">全局生效，与「设置 → 插件」和微内核同步，作用于所有首页标签页。</small>
+            <button type="button" className="quiet-button" disabled={busy} onClick={() => {
+              close();
+              managePlugins();
+            }}>打开插件中心</button>
+          </div>
+          <div className="welcome-banner-builtins">
+            <label className="check">
+              <input type="checkbox" checked={draftSkyEnabled} disabled={busy}
+                onChange={(event) => setDraftSkyEnabled(event.target.checked)} />
+              <span>昼夜流动天光</span>
+            </label>
+            <label className="check">
+              <input type="checkbox" checked={draftWeatherPluginEnabled} disabled={busy}
+                onChange={(event) => {
+                  setDraftWeatherPluginEnabled(event.target.checked);
+                  setError('');
+                }} />
+              <span>实时与手动天气</span>
+            </label>
+            <label className="check">
+              <input type="checkbox" checked={draftAmbientEnabled} disabled={busy}
+                onChange={(event) => setDraftAmbientEnabled(event.target.checked)} />
+              <span>专注环境音</span>
+            </label>
+          </div>
+          {bannerPackages.length > 0 ? <>
+            <div className="row welcome-banner-plugin-bar">
+              <small className="muted">已安装插件胶囊（显示 {shownBannerCount} / {bannerPackages.length}）</small>
+              <div className="row welcome-banner-plugin-bulk">
+                <button type="button" className="quiet-button" disabled={busy || shownBannerCount === enabledBannerCount}
+                  onClick={() => setBannerState((prev) => prev.map((item) => {
+                    const pkg = packageById.get(item.id);
+                    const usable = !!pkg && item.enabled && pluginMissingBuiltins(pkg.manifest, effectiveDisabledBuiltins).length === 0;
+                    return usable ? { ...item, showOnBanner: true } : item;
+                  }))}>全部显示</button>
+                <button type="button" className="quiet-button" disabled={busy || shownBannerCount === 0}
+                  onClick={() => setBannerState((prev) => prev.map((item) => ({ ...item, showOnBanner: false })))}>
+                  全部隐藏
+                </button>
+              </div>
+            </div>
+            <ul className="plain-list welcome-banner-plugin-list">
+              {bannerState.map((item, index) => {
+                const pkg = packageById.get(item.id);
+                if (!pkg) return null;
+                const Icon = resolvePluginIcon(pkg.manifest.icon);
+                const chip = bannerChips[item.id];
+                const missing = pluginMissingBuiltins(pkg.manifest, effectiveDisabledBuiltins);
+                const canShow = item.enabled && missing.length === 0;
+                return <li key={item.id} className="welcome-banner-plugin-item" data-disabled={!canShow ? 'true' : undefined}>
+                  <div className="welcome-banner-plugin-main">
+                    <label className="check">
+                      <input type="checkbox" checked={item.showOnBanner} disabled={busy || !canShow}
+                        onChange={(event) => setBannerState((prev) => prev.map((entry) =>
+                          entry.id === item.id ? { ...entry, showOnBanner: event.target.checked } : entry))} />
+                      <Icon className="tool-icon plugin-entry-icon" aria-hidden="true" />
+                      <span>{pkg.manifest.name}</span>
+                    </label>
+                    {chip && canShow && item.showOnBanner && <span className="plugin-badge" data-tone="muted">{chip.text}</span>}
+                    {!item.enabled && <span className="plugin-badge" data-tone="muted">已停用</span>}
+                    {item.enabled && missing.length > 0 && <span className="plugin-badge" data-tone="muted">休眠 · 缺{missing.map((dep) => builtinPlugins[dep]).join('、')}</span>}
+                  </div>
+                  <div className="row welcome-banner-plugin-actions">
+                    <button type="button" className="quiet-button" disabled={busy || index === 0}
+                      aria-label={`上移 ${pkg.manifest.name}`} title="上移"
+                      onClick={() => setBannerState((prev) => {
+                        const next = [...prev];
+                        [next[index - 1], next[index]] = [next[index], next[index - 1]];
+                        return next;
+                      })}><ChevronUp className="tool-icon" aria-hidden="true" /></button>
+                    <button type="button" className="quiet-button" disabled={busy || index === bannerState.length - 1}
+                      aria-label={`下移 ${pkg.manifest.name}`} title="下移"
+                      onClick={() => setBannerState((prev) => {
+                        const next = [...prev];
+                        [next[index], next[index + 1]] = [next[index + 1], next[index]];
+                        return next;
+                      })}><ChevronDown className="tool-icon" aria-hidden="true" /></button>
+                    <button type="button" className="quiet-button" disabled={busy || (!pkg.manifest.fields.length && (!pkg.enabled || pluginMissingBuiltins(pkg.manifest, plugins.disabledBuiltins).length > 0))}
+                      aria-label={`调节 ${pkg.manifest.name}`} title="打开插件交互面板与参数设置"
+                      onClick={() => inspectPlugin(item.id, pkg.enabled && pluginMissingBuiltins(pkg.manifest, plugins.disabledBuiltins).length === 0 ? 'panel' : 'settings')}>
+                      调节
+                    </button>
+                    <button type="button" className="quiet-button" disabled={busy}
+                      aria-label={`${item.enabled ? '停用' : '启用'} ${pkg.manifest.name}`}
+                      onClick={() => setBannerState((prev) => prev.map((entry) =>
+                        entry.id === item.id ? { ...entry, enabled: !entry.enabled } : entry))}>
+                      {item.enabled ? '停用' : '启用'}
+                    </button>
+                  </div>
+                </li>;
+              })}
+            </ul>
+          </> : <p className="muted welcome-banner-empty">暂无已安装的横幅胶囊插件，可在「插件中心」按需安装。</p>}
+        </fieldset>
         <WelcomeWallpaperFields value={wallpaper} change={(next) => setWallpaper({
           wallpaper: next.wallpaper, wallpaperOpacity: next.wallpaperOpacity, wallpaperTint: next.wallpaperTint,
         })} roots={roots} />
-        {weatherPluginEnabled && <label className="check"><input type="checkbox" checked={weather.enabled} onChange={(event) => {
+        {draftWeatherPluginEnabled && <label className="check"><input type="checkbox" checked={weather.enabled} onChange={(event) => {
           setWeather({ ...weather, enabled: event.target.checked });
           setError('');
         }} />显示天气</label>}
-        {weatherPluginEnabled && <div className="welcome-weather-collapse" data-open={weather.enabled ? 'true' : 'false'}
+        {draftWeatherPluginEnabled && <div className="welcome-weather-collapse" data-open={weather.enabled ? 'true' : 'false'}
           inert={!weather.enabled} aria-hidden={!weather.enabled}>
           <div>
             <fieldset className="resource-form welcome-weather-fieldset">
@@ -383,7 +536,7 @@ function HomeForm({ home, target, weatherPluginEnabled, skyPluginEnabled, close,
                     onChange={(event) => setWeather({ ...weather, note: event.target.value })} />
                 </label>
               </>}
-              {skyPluginEnabled && <label className="check"><input type="checkbox" checked={weather.linkSky} onChange={(event) =>
+              {draftSkyEnabled && <label className="check"><input type="checkbox" checked={weather.linkSky} onChange={(event) =>
                 setWeather({ ...weather, linkSky: event.target.checked })} />柔和联动横幅天光氛围（含微雨 / 微雪 / 雾霭细节）</label>}
             </fieldset>
           </div>
@@ -414,9 +567,10 @@ function HomeForm({ home, target, weatherPluginEnabled, skyPluginEnabled, close,
   </Dialog>;
 }
 
-export function HomePage({ workspace, home, courses, current, disabled, select, save, updateHome, changePages, plugins, savePlugin, onPluginIntent, onToast, managePlugins, draft, layoutChanged, setDraft, saveLayout, roots, updateRoots, openFile, saveCourse }: {
+export function HomePage({ workspace, home, courses, current, disabled, select, save, saveSettings, updateHome, changePages, plugins, savePlugin, onPluginIntent, onToast, managePlugins, draft, layoutChanged, setDraft, saveLayout, roots, updateRoots, openFile, saveCourse }: {
   workspace: Workspace; home: Home; courses: Course[]; current?: Course; disabled: boolean;
   select: (id: string) => void; save: (data: Home) => Promise<boolean>;
+  saveSettings?: (data: Home, pluginChanges?: BannerPluginChanges) => Promise<boolean>;
   plugins: PluginLibrary; savePlugin: (plugin: InstalledPlugin) => Promise<boolean>;
   onPluginIntent: (intent: PluginIntent) => void; onToast: (text: string) => void;
   managePlugins: () => void;
@@ -431,19 +585,21 @@ export function HomePage({ workspace, home, courses, current, disabled, select, 
   const [now, setNow] = useState(() => new Date());
   const [settings, setSettings] = useState<SettingsTarget>();
   const [weatherOpen, setWeatherOpen] = useState(false);
+  const [activeBannerPlugin, setActiveBannerPlugin] = useState<{ id: string; tab: 'panel' | 'settings' }>();
   const [layoutError, setLayoutError] = useState('');
   const history = useHomeHistory<HomeCardInstance[]>(draft?.cards ?? []);
   const [bannerChips, setBannerChips] = useState<Record<string, PluginBannerChip | null>>({});
   const [bannerBusy, setBannerBusy] = useState<Record<string, boolean>>({});
   const mountedRef = useRef(true);
   const prevBannerKeysRef = useRef<Map<string, string>>(new Map());
-  const bannerRunSeqRef = useRef<Map<string, number>>(new Map());
+  const bannerRunsRef = useRef<Map<string, symbol>>(new Map());
   const bannerQueuesRef = useRef<Map<string, Promise<void>>>(new Map());
   const latestHomeRef = useRef({ workspace, currentId: current?.id, weatherSummary: undefined as string | undefined, skyOptions: undefined as SkyTimeOptions | undefined, disabled, savePlugin, onToast, onPluginIntent });
   latestHomeRef.current = { workspace, currentId: current?.id, weatherSummary: undefined as string | undefined, skyOptions: undefined as SkyTimeOptions | undefined, disabled, savePlugin, onToast, onPluginIntent };
   const welcomePluginEnabled = !plugins.disabledBuiltins.includes('welcome');
   const skyPluginEnabled = !plugins.disabledBuiltins.includes('sky');
   const weatherPluginEnabled = !plugins.disabledBuiltins.includes('weather');
+  const ambientPluginEnabled = !plugins.disabledBuiltins.includes('ambient');
   useEffect(() => {
     mountedRef.current = true;
     const keys = prevBannerKeysRef.current;
@@ -505,6 +661,12 @@ export function HomePage({ workspace, home, courses, current, disabled, select, 
     ? (weatherConfig.mode === 'manual' ? weatherConfig.condition : liveWeather.data?.condition)
     : undefined;
   const linkedCondition = skyPluginEnabled && weatherConfig?.enabled && weatherConfig.linkSky ? activeCondition : undefined;
+  const ambientState = useSyncExternalStore(ambientAudio.subscribe, ambientAudio.getState);
+  const [ambientOpen, setAmbientOpen] = useState(false);
+  useEffect(() => {
+    if (!ambientPluginEnabled && ambientOpen) setAmbientOpen(false);
+  }, [ambientPluginEnabled, ambientOpen]);
+  const suggestedAmbient = ambientAudio.suggestedSoundForWeather(activeCondition);
   const liveSolar: SolarSchedule | undefined = liveWeather.data?.sunriseMinute !== undefined && liveWeather.data?.sunsetMinute !== undefined
     ? { sunriseMinute: liveWeather.data.sunriseMinute, sunsetMinute: liveWeather.data.sunsetMinute }
     : undefined;
@@ -574,7 +736,7 @@ export function HomePage({ workspace, home, courses, current, disabled, select, 
     for (const staleId of [...prevKeys.keys()]) {
       if (!activeIds.has(staleId)) {
         prevKeys.delete(staleId);
-        bannerRunSeqRef.current.set(staleId, (bannerRunSeqRef.current.get(staleId) ?? 0) + 1);
+        bannerRunsRef.current.delete(staleId);
         cancelPluginJobs(`banner:${staleId}`);
       }
     }
@@ -587,22 +749,24 @@ export function HomePage({ workspace, home, courses, current, disabled, select, 
       const id = pkg.manifest.id;
       if (prevKeys.get(id) === key) continue;
       prevKeys.set(id, key);
-      const seq = (bannerRunSeqRef.current.get(id) ?? 0) + 1;
-      bannerRunSeqRef.current.set(id, seq);
+      const run = Symbol();
+      bannerRunsRef.current.set(id, run);
       void runPlugin(pkg.manifest.code, pkg.home, null, {
         context: ctx,
         priority: 'background',
         coalesceKey: `banner:${id}`,
       }).then(
         (res) => {
-          if (!mountedRef.current || bannerRunSeqRef.current.get(id) !== seq) return;
+          if (!mountedRef.current || bannerRunsRef.current.get(id) !== run) return;
           setBannerChips((prev) => ({ ...prev, [id]: res.bannerChip ?? null }));
         },
         (failure) => {
-          if (!mountedRef.current || bannerRunSeqRef.current.get(id) !== seq || isPluginCancelled(failure)) return;
+          if (!mountedRef.current || bannerRunsRef.current.get(id) !== run || isPluginCancelled(failure)) return;
           setBannerChips((prev) => ({ ...prev, [id]: null }));
         },
-      );
+      ).finally(() => {
+        if (bannerRunsRef.current.get(id) === run) bannerRunsRef.current.delete(id);
+      });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bannerSignature]);
@@ -655,7 +819,7 @@ export function HomePage({ workspace, home, courses, current, disabled, select, 
         if (!postPkg || !postPkg.enabled || postPkg.manifest.code !== beforeCode) return;
         setBannerChips((prev) => ({ ...prev, [pluginId]: res.bannerChip ?? null }));
         if (res.toast) post.onToast(res.toast);
-        if (res.intent && postPkg.manifest.permissions?.includes('action:navigate')) {
+        if (res.intent && pluginIntentAllowed(res.intent, postPkg.manifest.permissions)) {
           post.onPluginIntent(res.intent);
         }
       } catch (failure) {
@@ -769,9 +933,13 @@ export function HomePage({ workspace, home, courses, current, disabled, select, 
             if (!chip) return null;
             const ChipIcon = resolvePluginIcon(pkg.manifest.icon);
             return <button key={pkg.manifest.id} type="button" className="quiet-button welcome-sky-pill welcome-plugin-chip"
+              aria-haspopup="dialog"
               disabled={disabled || !!bannerBusy[pkg.manifest.id]} data-busy={bannerBusy[pkg.manifest.id] ? 'true' : undefined}
-              title={chip.title ?? pkg.manifest.name}
-              onClick={() => triggerBannerClick(pkg.manifest.id)}>
+              title={`${chip.title ?? pkg.manifest.name}（点击打开面板与参数设置；Shift+点击快捷触发）`}
+              onClick={(event) => {
+                if (event.shiftKey) triggerBannerClick(pkg.manifest.id);
+                else setActiveBannerPlugin({ id: pkg.manifest.id, tab: 'panel' });
+              }}>
               <ChipIcon className="welcome-weather-icon" aria-hidden="true" />
               <span>{chip.text}</span>
             </button>;
@@ -780,6 +948,17 @@ export function HomePage({ workspace, home, courses, current, disabled, select, 
             aria-haspopup="dialog" data-status={weatherBadge.status} disabled={disabled} title={weatherBadge.title} onClick={weatherBadge.onClick}>
             {weatherBadge.icon}
             <span>{weatherBadge.text}</span>
+          </button>}
+          {ambientPluginEnabled && ambientState.supported && <button type="button" className="quiet-button welcome-sky-pill welcome-ambient-pill"
+            aria-haspopup="dialog"
+            data-active={ambientState.active ? 'true' : undefined}
+            title={ambientState.active ? `正在播放：${ambientSoundLabels[ambientState.active]}（点击调节或关闭）`
+              : suggestedAmbient ? `当前天气适合搭配「${ambientSoundLabels[suggestedAmbient]}」白噪音` : '开启专注环境音'}
+            onClick={() => setAmbientOpen(true)}>
+            {ambientState.active
+              ? <Volume2 className="welcome-weather-icon" aria-hidden="true" />
+              : <VolumeX className="welcome-weather-icon" aria-hidden="true" />}
+            <span>{ambientState.active ? `${ambientSoundLabels[ambientState.active]}` : suggestedAmbient ? `听${ambientSoundLabels[suggestedAmbient]}` : '环境音'}</span>
           </button>}
           {skyPluginEnabled && <span className="welcome-sky-pill welcome-sky-status" title={skyTooltip}>
             <span className="welcome-sky-dot" aria-hidden="true" />
@@ -907,7 +1086,7 @@ export function HomePage({ workspace, home, courses, current, disabled, select, 
     setDraft({ ...draft, cards: next });
   }
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (draft && history.present !== draft.cards) setDraft({ ...draft, cards: history.present });
   // The history cursor only changes for committed edits, undo and redo.
   }, [history.present]);
@@ -992,9 +1171,63 @@ export function HomePage({ workspace, home, courses, current, disabled, select, 
     {layoutError && <p className="error" role="alert">{layoutError}</p>}
     <HomeLayoutGrid key={page.id} cards={cards} definitions={instanceDefinitions} change={draft ? changeLayout : undefined} busy={disabled}
       duplicate={draft && cards.length < MAX_HOME_PAGE_CARDS ? duplicateCard : undefined} />
-    {settings && <HomeForm home={home} target={settings} weatherPluginEnabled={weatherPluginEnabled} roots={roots}
-      skyPluginEnabled={skyPluginEnabled} submit={save} close={() => setSettings(undefined)} />}
+    {settings && <HomeForm home={home} target={settings} plugins={plugins} bannerChips={bannerChips}
+      managePlugins={managePlugins} inspectPlugin={(id, tab) => setActiveBannerPlugin({ id, tab })}
+      roots={roots} submit={saveSettings ?? ((next) => save(next))}
+      close={() => setSettings(undefined)} />}
+    {activeBannerPlugin && (() => {
+      const targetPkg = plugins.packages.find((entry) => entry.manifest.id === activeBannerPlugin.id);
+      if (!targetPkg) return null;
+      const missing = pluginMissingBuiltins(targetPkg.manifest, plugins.disabledBuiltins);
+      const canRun = targetPkg.enabled && missing.length === 0;
+      const ctx = canRun
+        ? buildPluginContext(workspace, targetPkg.manifest.permissions, { now, currentCourseId: current?.id, weatherSummary, skyOptions })
+        : undefined;
+      return <BannerPluginDialog
+        key={`${targetPkg.manifest.id}:${activeBannerPlugin.tab}`}
+        plugin={targetPkg}
+        disabled={disabled}
+        context={ctx}
+        initialTab={activeBannerPlugin.tab}
+        showBannerToggle={!settings}
+        save={savePlugin}
+        onIntent={onPluginIntent}
+        onToast={onToast}
+        onBannerChip={canRun && welcomePluginEnabled && (targetPkg.showOnBanner ?? true)
+          ? (chip) => setBannerChips((prev) => ({ ...prev, [targetPkg.manifest.id]: chip }))
+          : undefined}
+        onOpenBannerSettings={!settings ? () => setSettings('welcome') : undefined}
+        close={() => setActiveBannerPlugin(undefined)} />;
+    })()}
     {weatherOpen && weatherConfig?.mode === 'auto' && <WeatherPopover {...liveWeather} now={now} saving={disabled}
       close={() => setWeatherOpen(false)} settings={() => { setWeatherOpen(false); setSettings('welcome'); }} />}
+    {ambientPluginEnabled && ambientOpen && <Dialog title="专注环境音" onClose={() => setAmbientOpen(false)}>
+      <div className="stack">
+        <p className="muted">纯本地 Web Audio 实时合成白噪音，零网络请求，切换页面不断流。</p>
+        {suggestedAmbient && ambientState.active !== suggestedAmbient && <div className="row">
+          <button type="button" className="primary" onClick={() => ambientAudio.play(suggestedAmbient)}>
+            按当前天气开启「{ambientSoundLabels[suggestedAmbient]}」
+          </button>
+        </div>}
+        <div className="row">
+          {ambientSoundIds.map((soundId) => {
+            const active = ambientState.active === soundId;
+            return <button key={soundId} type="button" aria-pressed={active}
+              className={active ? 'primary' : undefined}
+              onClick={() => active ? ambientAudio.stop() : ambientAudio.play(soundId)}>
+              {ambientSoundLabels[soundId]}
+            </button>;
+          })}
+        </div>
+        <label>
+          <span className="row">音量<span className="muted">{Math.round(ambientState.volume * 100)}%</span></span>
+          <input type="range" min={0} max={100} value={Math.round(ambientState.volume * 100)}
+            onChange={(event) => ambientAudio.setVolume(Number(event.target.value) / 100)} />
+        </label>
+        <div className="row">
+          <button type="button" disabled={!ambientState.active} onClick={() => ambientAudio.stop()}>停止播放</button>
+        </div>
+      </div>
+    </Dialog>}
   </div>;
 }

@@ -1,11 +1,14 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowUpRight, Check, Circle } from 'lucide-react';
+import { pluginIntentAllowed } from '../../../shared/plugins.ts';
 import type {
   PluginBannerChip, PluginContextSlice, PluginIntent, PluginLeafNode,
   PluginPackage, PluginResult, PluginSlot, PluginValues,
 } from '../../../shared/plugins.ts';
 import { message } from '../../services/api.ts';
 import { cancelPluginJobs, isPluginCancelled, runPlugin } from './runPlugin.ts';
+
+const MarkdownPreview = lazy(() => import('../notes/MarkdownPreview.tsx'));
 
 function valuesFor(manifest: PluginPackage, current: PluginValues): PluginValues {
   return Object.fromEntries(manifest.fields.map((field) => {
@@ -64,6 +67,118 @@ export function PluginFields({ manifest, settings, change }: {
 
 const MINI_RING_RADIUS = 28;
 const MINI_RING_CIRCUMFERENCE = 2 * Math.PI * MINI_RING_RADIUS;
+
+function PluginTableNode({ node }: { node: Extract<PluginLeafNode, { kind: 'table' }> }) {
+  const [query, setQuery] = useState('');
+  const [sortKey, setSortKey] = useState<string>();
+  const [asc, setAsc] = useState(true);
+  const filtered = query.trim()
+    ? node.rows.filter((row) => node.columns.some(({ key }) => String(row[key] ?? '').toLowerCase().includes(query.trim().toLowerCase())))
+    : node.rows;
+  const rows = sortKey ? [...filtered].sort((a, b) => {
+    const va = a[sortKey] ?? '';
+    const vb = b[sortKey] ?? '';
+    const cmp = typeof va === 'number' && typeof vb === 'number' ? va - vb : String(va).localeCompare(String(vb), 'zh-CN');
+    return asc ? cmp : -cmp;
+  }) : filtered;
+  return <div className="plugin-table-wrap">
+    {node.searchable && <input type="search" className="plugin-table-search" placeholder="筛选表格…" value={query}
+      onChange={(event) => setQuery(event.target.value)} />}
+    <table className="plugin-table">
+      <thead><tr>{node.columns.map((col) => <th key={col.key}>
+        {node.sortable ? <button type="button" className="quiet-button" onClick={() => {
+          if (sortKey === col.key) setAsc(!asc);
+          else { setSortKey(col.key); setAsc(true); }
+        }}>{col.label}{sortKey === col.key ? (asc ? ' ↑' : ' ↓') : ''}</button> : col.label}
+      </th>)}</tr></thead>
+      <tbody>{rows.map((row, idx) => <tr key={idx}>
+        {node.columns.map((col) => <td key={col.key}>{row[col.key] ?? ''}</td>)}
+      </tr>)}</tbody>
+    </table>
+  </div>;
+}
+
+function PluginTabsNode({ node }: { node: Extract<PluginLeafNode, { kind: 'tabs' }> }) {
+  const [activeId, setActiveId] = useState(node.defaultTab ?? node.tabs[0]?.id ?? '');
+  const current = node.tabs.find((tab) => tab.id === activeId) ?? node.tabs[0];
+  return <div className="plugin-tabs">
+    <div className="row plugin-tabs-bar" role="tablist">
+      {node.tabs.map((tab) => <button key={tab.id} type="button" role="tab" className="quiet-button"
+        aria-selected={tab.id === current?.id} onClick={() => setActiveId(tab.id)}>{tab.label}</button>)}
+    </div>
+    {current && <p className="preserve-lines plugin-text">{current.content}</p>}
+  </div>;
+}
+
+function PluginTimerNode({ node }: { node: Extract<PluginLeafNode, { kind: 'timer' }> }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+  const diffSec = node.mode === 'countup'
+    ? Math.max(0, Math.floor((now - node.deadline) / 1000))
+    : Math.max(0, Math.ceil((node.deadline - now) / 1000));
+  const h = Math.floor(diffSec / 3600);
+  const m = Math.floor((diffSec % 3600) / 60);
+  const s = diffSec % 60;
+  const formatted = h > 0
+    ? `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+    : `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  return <div className="plugin-metric plugin-timer">
+    <strong>{formatted}</strong>
+    {node.label && <small className="muted">{node.label}</small>}
+  </div>;
+}
+
+function PluginCalendarNode({ node }: { node: Extract<PluginLeafNode, { kind: 'calendar' }> }) {
+  const [yearStr, monthStr] = node.month.split('-');
+  const year = Number(yearStr);
+  const month = Number(monthStr);
+  const days = new Date(year, month, 0).getDate();
+  const offset = (new Date(year, month - 1, 1).getDay() + 6) % 7;
+  return <div className="plugin-calendar">
+    {node.label && <div className="plugin-progress-head"><span>{node.label}</span><small className="muted">{node.month}</small></div>}
+    <div className="plugin-calendar-grid">
+      {Array.from({ length: offset }, (_, i) => <span key={`e${i}`} aria-hidden="true" />)}
+      {Array.from({ length: days }, (_, i) => {
+        const day = i + 1;
+        const iso = `${node.month}-${String(day).padStart(2, '0')}`;
+        const level = node.marks[iso] ?? 0;
+        return <span key={iso} className="plugin-calendar-cell" data-level={level} title={`${iso}: ${level}`}>{day}</span>;
+      })}
+    </div>
+  </div>;
+}
+
+function PluginChartNode({ node }: { node: Extract<PluginLeafNode, { kind: 'chart' }> }) {
+  const max = Math.max(1, ...node.values);
+  const count = Math.min(node.values.length, node.labels.length);
+  const values = node.values.slice(0, count);
+  const points = values.map((v, i) => {
+    const x = count <= 1 ? 50 : (i / (count - 1)) * 96 + 2;
+    const y = 34 - (v / max) * 30;
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  }).join(' ');
+  return <div className="plugin-chart">
+    {(node.label || node.caption) && <div className="plugin-progress-head">
+      <span>{node.label}</span>
+      {node.caption && <small className="muted">{node.caption}</small>}
+    </div>}
+    {node.chartType === 'heatmap' ? <div className="plugin-heatmap-row">
+      {values.map((v, i) => <span key={i} className="plugin-calendar-cell"
+        data-level={v <= 0 ? 0 : Math.min(4, Math.ceil((v / max) * 4))} title={`${node.labels[i]}: ${v}`} />)}
+    </div> : <svg className="plugin-chart-svg" viewBox="0 0 100 36" preserveAspectRatio="none" aria-hidden="true">
+      {node.chartType === 'line'
+        ? <polyline fill="none" stroke="var(--accent)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" points={points} />
+        : values.map((v, i) => {
+            const w = 100 / count;
+            const h = Math.max(2, (v / max) * 32);
+            return <rect key={i} x={i * w + 1} y={35 - h} width={Math.max(1, w - 2)} height={h} rx="1.5" />;
+          })}
+    </svg>}
+  </div>;
+}
 
 function PluginInputNode({ node, disabled, onSubmit }: {
   node: Extract<PluginLeafNode, { kind: 'input' }>;
@@ -194,6 +309,20 @@ function renderLeafNode(
       </a>;
     case 'divider':
       return <hr className="plugin-divider" key={key} />;
+    case 'table':
+      return <PluginTableNode key={key} node={node} />;
+    case 'chart':
+      return <PluginChartNode key={key} node={node} />;
+    case 'markdown':
+      return <div className="plugin-markdown" key={key}>
+        <Suspense fallback={<p className="muted">渲染中…</p>}><MarkdownPreview text={node.text} /></Suspense>
+      </div>;
+    case 'tabs':
+      return <PluginTabsNode key={key} node={node} />;
+    case 'calendar':
+      return <PluginCalendarNode key={key} node={node} />;
+    case 'timer':
+      return <PluginTimerNode key={key} node={node} />;
   }
 }
 
@@ -311,7 +440,7 @@ export function PluginWidget({ manifest, slot, disabled, context, saveState, onI
         if (after.onToast) after.onToast(next.toast);
         else setToast(next.toast);
       }
-      if (next.intent && after.permissions?.includes('action:navigate')) {
+      if (next.intent && pluginIntentAllowed(next.intent, after.permissions)) {
         after.onIntent?.(next.intent);
       }
     } catch (failure) {

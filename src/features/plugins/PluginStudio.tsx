@@ -248,7 +248,11 @@ export function PluginStudio({ workspace, initialManifest, installedIds, disable
       setPreviewMeta({
         ms: durationMs,
         toast: result.toast,
-        intent: result.intent ? (result.intent.target === 'home' ? '请求跳转首页' : `请求跳转课程：${result.intent.courseId}`) : undefined,
+        intent: result.intent ? (
+          result.intent.kind === 'navigate'
+            ? (result.intent.target === 'home' ? '请求跳转首页' : `请求跳转课程：${result.intent.courseId}`)
+            : `请求受控写入：${result.intent.kind}`
+        ) : undefined,
       });
     } catch (failure) {
       if (!mountedRef.current || draftRevRef.current !== rev || runSeqRef.current !== seq || isPluginCancelled(failure)) return;

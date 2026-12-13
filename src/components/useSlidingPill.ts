@@ -7,6 +7,8 @@ export function useSlidingPill<T extends HTMLElement>(activeSelector: string, de
   const containerRef = useRef<T>(null);
   const [rect, setRect] = useState<PillRect | null>(null);
   const [animated, setAnimated] = useState(false);
+  const [moving, setMoving] = useState(false);
+  const prevRectRef = useRef<PillRect | null>(null);
 
   const measure = useCallback(() => {
     const container = containerRef.current;
@@ -46,11 +48,21 @@ export function useSlidingPill<T extends HTMLElement>(activeSelector: string, de
     return () => cancelAnimationFrame(frame);
   }, [rect, animated]);
 
+  useEffect(() => {
+    const prev = prevRectRef.current;
+    prevRectRef.current = rect;
+    if (!animated || !prev || !rect) return;
+    if (prev.left === rect.left && prev.top === rect.top && prev.width === rect.width) return;
+    setMoving(true);
+    const timer = window.setTimeout(() => setMoving(false), 380);
+    return () => window.clearTimeout(timer);
+  }, [rect, animated]);
+
   const pillStyle: CSSProperties | undefined = rect ? {
     width: rect.width + 'px',
     height: rect.height + 'px',
     transform: `translate3d(${rect.left}px, ${rect.top}px, 0)`,
   } : undefined;
 
-  return { containerRef, pillStyle, ready: !!rect, animated };
+  return { containerRef, pillStyle, ready: !!rect, animated, moving };
 }

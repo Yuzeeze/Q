@@ -4,10 +4,12 @@ import {
   builtinPlugins, installPlugin, MAX_PLUGIN_PACKAGES,
   pluginPackageSchema, pluginPermissions, pluginSupportsSlot,
 } from '../../../shared/plugins.ts';
-import type { BuiltinPlugin, InstalledPlugin, PluginLibrary, PluginPackage } from '../../../shared/plugins.ts';
+import type { BuiltinPlugin, InstalledPlugin, PluginLibrary, PluginPackage, PluginValues } from '../../../shared/plugins.ts';
 import { applyWorkspacePreset, builtinPresets, exportWorkspacePreset, workspacePresetSchema } from '../../../shared/presets.ts';
 import type { WorkspacePreset } from '../../../shared/presets.ts';
 import type { Workspace } from '../../../shared/workspace.ts';
+import type { RootGrant } from '../../../shared/files.ts';
+import { Dialog } from '../../components/Dialog.tsx';
 import { useSlidingPill } from '../../components/useSlidingPill.ts';
 import { message } from '../../services/api.ts';
 import { downloadJson } from '../../services/downloadJson.ts';
@@ -16,14 +18,16 @@ import type { BundledPluginCategory } from './bundled.ts';
 import { workspaceKernel } from './kernel.ts';
 import { resolvePluginIcon } from './pluginIcons.tsx';
 import { PluginStudio } from './PluginStudio.tsx';
+import { PluginFields } from './PluginWidget.tsx';
 
 type PluginTab = 'manage' | 'presets' | 'studio' | 'kernel';
 
 const timeFormat = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
 
-export function PluginPanel({ workspace, library, disabled, save, applyWorkspace, initialTab = 'manage' }: {
+export function PluginPanel({ workspace, library, roots = [], disabled, save, applyWorkspace, initialTab = 'manage' }: {
   workspace: Workspace;
   library: PluginLibrary;
+  roots?: RootGrant[];
   disabled: boolean;
   save: (next: PluginLibrary) => Promise<boolean>;
   applyWorkspace: (next: Workspace) => Promise<boolean>;
@@ -33,10 +37,14 @@ export function PluginPanel({ workspace, library, disabled, save, applyWorkspace
   const subPill = useSlidingPill<HTMLDivElement>("[aria-pressed='true']", subTab);
   const [category, setCategory] = useState<'all' | BundledPluginCategory>('all');
   const [editingManifest, setEditingManifest] = useState<PluginPackage>();
+  const [configuring, setConfiguring] = useState<{ id: string; values: PluginValues }>();
   const [candidate, setCandidate] = useState<PluginPackage>();
   const [presetCandidate, setPresetCandidate] = useState<WorkspacePreset>();
   const [presetName, setPresetName] = useState('我的学习工作台');
   const [includeAppearance, setIncludeAppearance] = useState(true);
+  const [localRootId, setLocalRootId] = useState(library.localPluginSource?.rootId ?? roots[0]?.id ?? '');
+  const [localFolder, setLocalFolder] = useState(library.localPluginSource?.folder ?? '');
+  const [autoMountOnHome, setAutoMountOnHome] = useState(library.localPluginSource?.autoMountOnHome ?? true);
   const [feedback, setFeedback] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -130,8 +138,10 @@ export function PluginPanel({ workspace, library, disabled, save, applyWorkspace
       </small>
     </div>
 
-    {error && <p className="error" role="alert">{error}</p>}
-    {feedback && <p className="muted" role="status">{feedback}</p>}
+    <div className="viewer-status-strip">
+      {error && <span className="error" role="alert">{error}</span>}
+      {feedback && <span className="muted" role="status">{feedback}</span>}
+    </div>
 
     {subTab === 'manage' && <>
       <section className="panel">
@@ -213,6 +223,9 @@ export function PluginPanel({ workspace, library, disabled, save, applyWorkspace
               {hasBanner && <button type="button" className="quiet-button" disabled={blocked || !plugin.enabled} onClick={() => {
                 void updatePackage({ ...plugin, showOnBanner: !(plugin.showOnBanner ?? true) }, '横幅胶囊已更新');
               }}>{(plugin.showOnBanner ?? true) ? '隐藏横幅' : '挂到横幅'}</button>}
+              {plugin.manifest.fields.length > 0 && <button type="button" className="quiet-button" disabled={blocked} onClick={() => {
+                setConfiguring({ id: plugin.manifest.id, values: { ...plugin.home.settings } });
+              }}>参数配置</button>}
               <button type="button" className="quiet-button" disabled={blocked} onClick={() => {
                 setEditingManifest(plugin.manifest);
                 setSubTab('studio');
@@ -242,10 +255,50 @@ export function PluginPanel({ workspace, library, disabled, save, applyWorkspace
         </div>
       </section>
 
+      <section className="panel form">
+        <h3>本地插件目录（热重载）</h3>
+        <p className="muted">绑定授权资料文件夹内的插件目录后，在 VS Code 中修改 <code>.mlw-plugin.json</code> 或插件包目录保存即自动热重载，仍运行在隔离沙箱内。</p>
+        {roots.length ? <>
+          <div className="appearance-fields">
+            <label>授权目录<select value={localRootId || roots[0].id} disabled={blocked}
+              onChange={(event) => setLocalRootId(event.target.value)}>
+              {roots.map((root) => <option key={root.id} value={root.id}>{root.label}</option>)}
+            </select></label>
+            <label>子目录（可选，留空为根目录）<input type="text" value={localFolder} disabled={blocked}
+              placeholder="例如 plugins" onChange={(event) => setLocalFolder(event.target.value)} /></label>
+          </div>
+          <label className="check">
+            <input type="checkbox" checked={autoMountOnHome} disabled={blocked}
+              onChange={(event) => setAutoMountOnHome(event.target.checked)} />
+            新插件首次保存时自动挂载到首页（保存即上桌）
+          </label>
+          <div className="row">
+            <button type="button" className="primary" disabled={blocked} onClick={() => {
+              const targetRoot = localRootId || roots[0]?.id;
+              if (!targetRoot) return;
+              const cleanedFolder = localFolder.trim().replace(/\\/gu, '/').replace(/^\/+|\/+$/gu, '');
+              void apply({
+                ...library,
+                localPluginSource: {
+                  rootId: targetRoot,
+                  folder: cleanedFolder,
+                  autoMountOnHome,
+                  seenIds: library.localPluginSource?.seenIds,
+                },
+              }, '已绑定本地插件热重载目录');
+            }}>保存热重载目录</button>
+            {library.localPluginSource && <button type="button" className="quiet-button" disabled={blocked} onClick={() => {
+              const { localPluginSource: _removed, ...rest } = library;
+              void apply(rest, '已解绑本地插件目录');
+            }}>解除绑定</button>}
+          </div>
+        </> : <p className="muted">请先在「资料文件夹」中授权至少一个目录。</p>}
+      </section>
+
       <details className="panel settings-details">
         <summary>从本机安装插件</summary>
         <div className="form">
-          <p className="muted">手上已有工作台插件文件（支持 v1 / v2）时，在这里选择文件，再点「安装插件」。</p>
+          <p className="muted">手上已有工作台插件文件（支持 v1 / v2 / v3）时，在这里选择文件，再点「安装插件」。</p>
           <label>选择插件文件<input type="file" accept=".json,application/json" disabled={blocked} onChange={async (event) => {
             const file = event.target.files?.[0];
             setCandidate(undefined);
@@ -382,5 +435,23 @@ export function PluginPanel({ workspace, library, disabled, save, applyWorkspace
         </li>)}</ul>
       </section>
     </>}
+    {configuring && (() => {
+      const target = library.packages.find((item) => item.manifest.id === configuring.id);
+      if (!target) return null;
+      return <Dialog title={'配置' + target.manifest.name} saving={busy} onClose={() => { if (!busy) setConfiguring(undefined); }}>
+        <form className="form" onSubmit={async (event) => {
+          event.preventDefault();
+          if (await updatePackage({ ...target, home: { ...target.home, settings: configuring.values } }, `已保存「${target.manifest.name}」参数`)) {
+            setConfiguring(undefined);
+          }
+        }}>
+          <PluginFields manifest={target.manifest} settings={configuring.values}
+            change={(values) => setConfiguring({ id: target.manifest.id, values })} />
+          <div className="row">
+            <button type="submit" className="primary" disabled={blocked}>保存配置</button>
+          </div>
+        </form>
+      </Dialog>;
+    })()}
   </div>;
 }

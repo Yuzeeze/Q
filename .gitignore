@@ -6,6 +6,7 @@ note-backups/
 workspace.json
 roots.json
 learning-workspace.json
+workspace-share.mlwpack
 *.bak
 *.backup
 .env

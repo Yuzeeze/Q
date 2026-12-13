@@ -12,6 +12,7 @@ export async function readResponseBody(body: ReadableStream<Uint8Array>, limit: 
     }
   } finally {
     await reader.cancel().catch(() => {});
+    reader.releaseLock();
   }
   return Buffer.concat(chunks, size);
 }

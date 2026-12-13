@@ -61,18 +61,20 @@ export function WeatherPopover({ data, loading, error, now, close, refresh, sett
         {days.length > 0 && <section aria-label="未来天气">
           <h3>未来 {days.length} 天</h3>
           <ul className="plain-list weather-days">{days.map(({ date, low, high, label, precipitationProbability }) =>
-            <li key={date}><time dateTime={date}>{date.slice(5)}</time><span>{label}</span><span>{low}°</span>
+            <li key={date}><time dateTime={date}>{date.slice(5)}</time><span>{label}</span><span className="weather-temp-num">{low}°</span>
               <span className="weather-range" aria-hidden="true"><i style={{ marginInlineStart: `${(low - dayLow) / daySpan * 100}%`,
                 width: `${Math.max(3, (high - low) / daySpan * 100)}%` }} /></span>
-              <span>{high}°</span><small>{precipitationProbability === undefined ? '' : `降水 ${precipitationProbability}%`}</small></li>)}</ul>
+              <span className="weather-temp-num">{high}°</span><small>{precipitationProbability === undefined ? '' : `降水 ${precipitationProbability}%`}</small></li>)}</ul>
         </section>}
         {!hours.length && !days.length && <p className="muted">当前天气服务未返回逐小时或多日预报。</p>}
       </>}
-      {loading && <p className="muted" role="status">正在更新天气…</p>}
-      {error && <p className="error" role="alert">{error}</p>}
-      <div className="row">
+      <div className="row weather-popover-footer">
         <button type="button" disabled={loading || saving} onClick={refresh}>刷新预报</button>
         <button type="button" disabled={saving} onClick={settings}>天气设置</button>
+        <span className="weather-popover-status">
+          {loading ? <span className="muted" role="status">正在更新天气…</span>
+            : error ? <span className="error" role="alert" title={error}>{error}</span> : null}
+        </span>
       </div>
     </div>
   </Dialog>;

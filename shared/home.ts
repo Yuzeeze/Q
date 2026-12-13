@@ -275,6 +275,14 @@ export const homeSchema = z.strictObject({
     title: z.string().trim().min(1).max(240),
     date: z.iso.date(),
     courseId: idSchema.optional(),
+    anchor: z.strictObject({
+      kind: z.enum(['markdown', 'pdf']),
+      location: fileLocationSchema,
+      title: z.string().trim().min(1).max(160),
+      page: z.number().int().min(1).max(10000).optional(),
+      heading: z.string().trim().min(1).max(160).optional(),
+      excerpt: z.string().trim().min(1).max(240).optional(),
+    }).optional(),
   })).max(300).optional(),
 }).superRefine((home, context) => {
   const { timer } = home;

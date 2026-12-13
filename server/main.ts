@@ -53,7 +53,13 @@ if (dev) {
           '/plugin-runtime': { target: apiAddress, changeOrigin: true },
           '/pdf-assets': { target: apiAddress, changeOrigin: true },
         },
-        fs: { deny: ['.env', '.env.*', '*.{crt,pem}', '**/.git/**', '**/data/**', '**/server/**', '**/tests/**', dataDirectory.replaceAll('\\', '/') + '/**'] },
+        fs: { deny: [
+          // Custom rules replace Vite's defaults, so keep its sensitive-file patterns here.
+          '.env', '.env.*', '*.{crt,pem,key,p12,pfx,cer,der}', '.npmrc', '.yarnrc.yml', '**/.git/**',
+          '**/data/**', '**/note-backups/**', '**/server/**', '**/tests/**', dataDirectory.replaceAll('\\', '/') + '/**',
+          'workspace.json', 'roots.json', 'learning-workspace.json', 'workspace-share.mlwpack', '*.{bak,backup,log}',
+          'PROJECT_STATE.md', 'Learning_Workspace_PRD_Codex.md',
+        ] },
       },
     });
     await vite.listen();

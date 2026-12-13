@@ -9,11 +9,24 @@ import { HabitBackfillDialog } from './HabitBackfillDialog.tsx';
 
 type Update = (next: Home) => Promise<boolean>;
 
+const WEEKDAY_NAMES = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'] as const;
+
 function Heatmap({ home, now, days, highlightLevel, open }: {
   home: Home; now: Date; days: number; highlightLevel: number | null; open: (date: string) => void;
 }) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const [tooltip, setTooltip] = useState<{ label: string; left: number; top: number; align: 'start' | 'center' | 'end' } | null>(null);
+  const showTip = (target: HTMLElement, label: string) => {
+    if (!wrapRef.current) return;
+    const host = wrapRef.current.getBoundingClientRect();
+    const box = target.getBoundingClientRect();
+    const center = box.left - host.left + box.width / 2;
+    const align = center < 108 ? 'start' : center > host.width - 108 ? 'end' : 'center';
+    const left = align === 'start' ? Math.max(0, box.left - host.left)
+      : align === 'end' ? Math.min(host.width, box.right - host.left)
+      : center;
+    setTooltip({ label, left, top: box.top - host.top, align });
+  };
   const today = localDay(now);
   const firstDay = shiftDay(now, -(days - 1));
   const offset = (firstDay.getDay() + 6) % 7;
@@ -38,12 +51,19 @@ function Heatmap({ home, now, days, highlightLevel, open }: {
           <span key={index}>{name}</span>)}</div>
         <div className="habit-grid" data-filtering={highlightLevel !== null ? 'true' : undefined}>
           {cells.map((cell, index) => {
-            const level = cell?.count ? Math.ceil((cell.count / home.habits.length) * 4) : 0;
-            const label = cell ? cell.key + ' · ' + cell.count + ' 项打卡' : undefined;
+            const level = cell?.count && home.habits.length ? Math.ceil((cell.count / home.habits.length) * 4) : 0;
+            const note = cell ? home.checkInNotes?.[cell.key]?.trim() : undefined;
+            const ariaLabel = cell ? cell.key + ' · ' + cell.count + ' 项打卡' : undefined;
+            const tipLabel = cell
+              ? `${cell.key} ${WEEKDAY_NAMES[cell.date.getDay()]} · ${cell.count}/${home.habits.length} 项${note ? ' · ' + note.slice(0, 18) + (note.length > 18 ? '…' : '') : ' · 点击补签'}`
+              : undefined;
             if (!cell) return <span key={index} aria-hidden="true" className="habit-day habit-day-empty" />;
             return <button type="button" key={index} data-level={level} data-current={cell.key === today}
-              data-date={cell.key} aria-label={label} tabIndex={cell.key === today ? 0 : -1}
+              data-has-note={note ? 'true' : undefined}
+              data-date={cell.key} aria-label={ariaLabel} tabIndex={cell.key === today ? 0 : -1}
               onClick={() => open(cell.key)}
+              onFocus={tipLabel ? (event) => showTip(event.currentTarget, tipLabel) : undefined}
+              onBlur={() => setTooltip(null)}
               onKeyDown={(event) => {
                 const offsets: Record<string, number> = { ArrowLeft: -7, ArrowRight: 7, ArrowUp: -1, ArrowDown: 1 };
                 const step = offsets[event.key];
@@ -53,16 +73,9 @@ function Heatmap({ home, now, days, highlightLevel, open }: {
               }}
               data-match={highlightLevel !== null && cell && level === highlightLevel ? 'true' : undefined}
               className="habit-day"
-              onPointerEnter={label ? (event) => {
-                if (event.pointerType !== 'mouse' || !wrapRef.current) return;
-                const host = wrapRef.current.getBoundingClientRect();
-                const box = event.currentTarget.getBoundingClientRect();
-                const center = box.left - host.left + box.width / 2;
-                const align = center < 92 ? 'start' : center > host.width - 92 ? 'end' : 'center';
-                const left = align === 'start' ? Math.max(0, box.left - host.left)
-                  : align === 'end' ? Math.min(host.width, box.right - host.left)
-                  : center;
-                setTooltip({ label, left, top: box.top - host.top, align });
+              onPointerEnter={tipLabel ? (event) => {
+                if (event.pointerType !== 'mouse') return;
+                showTip(event.currentTarget, tipLabel);
               } : undefined} />;
           })}
         </div>

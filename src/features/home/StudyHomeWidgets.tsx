@@ -311,7 +311,7 @@ export function KanbanCard({ context }: { context: HomeWidgetContext }) {
           task: { id: crypto.randomUUID(), title: '', notes: '', dueAt: '', status: 'todo', resourceId: null } });
       }}>新建看板任务</button>}
       {showMarkdown && <>
-        <button type="button" disabled={blocked || !directory || scanning} onClick={() => { setNoteItems([]); setScanKey((value) => value + 1); }}>刷新 Markdown</button>
+        <button type="button" disabled={blocked || !directory || scanning} onClick={() => { setScanKey((value) => value + 1); }}>刷新 Markdown</button>
         <button type="button" disabled={blocked || !config.inboxFile || !context.roots.some(({ id, writable }) => writable && id === config.inboxFile?.rootId)}
           onClick={() => { setError(''); setNoteDraft({ title: '', dueAt: '' }); }}>新建 Markdown 任务</button>
       </>}
@@ -319,9 +319,9 @@ export function KanbanCard({ context }: { context: HomeWidgetContext }) {
         onChange={(event) => void context.save('kanban', { ...config, sortBy: event.target.value as keyof typeof sortLabels })}>
         {Object.entries(sortLabels).map(([id, text]) => <option key={id} value={id}>{text}</option>)}
       </select></label>
+      {scanning && <small className="muted" role="status">正在读取 Markdown 任务…</small>}
     </div>
     {showMarkdown && !directory && <p className="muted">选择授权目录后可读取 Markdown 任务。</p>}
-    {scanning && <p className="muted" role="status">正在读取 Markdown 任务…</p>}
     {limited && showMarkdown && <p className="muted">已达到扫描上限。可缩小扫描子目录。</p>}
     {scanError && showMarkdown && <p className="error" role="alert">{scanError}</p>}
     <div className="home-kanban">

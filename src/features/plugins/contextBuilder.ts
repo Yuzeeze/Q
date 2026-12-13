@@ -109,5 +109,11 @@ export function buildPluginContext(
     };
   }
 
+  if (granted.has('read:review')) {
+    slice.review = (workspace.home.reviewItems ?? []).slice(-80).map(({ id, kind, title, date, courseId }) => ({
+      id, kind, title, date, ...(courseId ? { courseId } : {}),
+    }));
+  }
+
   return slice;
 }

@@ -38,9 +38,10 @@ export function FolderHomeCard({ kind, context }: { kind: keyof typeof icons; co
   const listing = useFileList(localScan ? '' : draftConfig.rootId, draftConfig.folder, kind === 'stats' ? 'all' : 'markdown', '', true);
   const [revision, setRevision] = useState(0);
   useRootWatch(localScan ? draftConfig.rootId : undefined, draftConfig.folder, () => setRevision((value) => value + 1));
-  const [result, setResult] = useState<{ key: string; stats?: VaultStats; anniversary?: OnThisDayResult; error?: string }>();
-  const requestKey = JSON.stringify([draftConfig.rootId, draftConfig.folder, draftConfig.excludeFolders, draftConfig.useFrontmatterDate,
-    kind, kind === 'onthisday' || kind === 'stats' ? today : '', revision]);
+  const [result, setResult] = useState<{ scopeKey: string; key: string; stats?: VaultStats; anniversary?: OnThisDayResult; error?: string }>();
+  const scopeKey = JSON.stringify([draftConfig.rootId, draftConfig.folder, draftConfig.excludeFolders, draftConfig.useFrontmatterDate,
+    kind, kind === 'onthisday' || kind === 'stats' ? today : '']);
+  const requestKey = `${scopeKey}:${revision}`;
   useEffect(() => {
     if (!localScan || !draftConfig.rootId) return;
     const controller = new AbortController();
@@ -48,13 +49,14 @@ export function FolderHomeCard({ kind, context }: { kind: keyof typeof icons; co
     const request = kind === 'stats' ? loadVaultStats(query, controller.signal).then((stats) => ({ stats }))
       : loadOnThisDay(query, today, draftConfig.useFrontmatterDate !== false, controller.signal).then((anniversary) => ({ anniversary }));
     void request.then((data) => {
-      if (!controller.signal.aborted) setResult({ key: requestKey, ...data });
+      if (!controller.signal.aborted) setResult({ scopeKey, key: requestKey, ...data });
     }).catch((failure) => {
-      if (!controller.signal.aborted) setResult({ key: requestKey, error: message(failure) });
+      if (!controller.signal.aborted) setResult({ scopeKey, key: requestKey, error: message(failure) });
     });
     return () => controller.abort();
   }, [requestKey]);
-  const current = result?.key === requestKey ? result : undefined;
+  // Keep previous results visible during refresh/SSE re-scans to prevent vertical card bounce.
+  const current = result?.scopeKey === scopeKey ? result : undefined;
   const error = localScan ? current?.error : listing.error;
   const files = (listing.data?.files ?? []).filter(({ path }) => !draftConfig.excludeFolders?.some((excluded) =>
     path === excluded || path.startsWith(excluded + '/')));

@@ -84,8 +84,9 @@ export function WeatherSourceFields({ weather, change, disabled, active }: {
       </div>
       {secretFeedback && <p role={secretFeedback.error ? 'alert' : 'status'}>{secretFeedback.text}</p>}
     </fieldset>}
-    {search.loading && <small role="status">正在搜索城市…</small>}
-    {search.error && <small className="error" role="alert">{search.error}</small>}
+    <small className={search.error ? 'error' : 'muted'} role={search.error ? 'alert' : 'status'} style={{ minHeight: '1.35em' }}>
+      {search.loading ? '正在搜索城市…' : search.error ? search.error : ''}
+    </small>
     {search.candidates.length > 0 && <label>候选城市<select value="" disabled={disabled}
       onChange={(event) => {
         const candidate = search.candidates.find(({ id }) => id === event.target.value);

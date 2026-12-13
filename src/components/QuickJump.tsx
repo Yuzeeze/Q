@@ -151,6 +151,23 @@ export function QuickJump({ courses, commands = [], currentId, reviews, close, s
           list.current?.children[next]?.scrollIntoView({ block: 'nearest' });
         }
       }} />
+    {!trimmed && <div className="jump-chips" aria-label="快速录入快捷入口">
+      {[
+        { prefix: 't ', key: 't', label: '新建任务' },
+        { prefix: 'n ', key: 'n', label: '课程复盘' },
+        { prefix: 'r ', key: 'r', label: '添加复习' },
+        { prefix: 'm ', key: 'm', label: '记错题' },
+        { prefix: 'f 25 ', key: 'f', label: '启动专注' },
+        { prefix: '> ', key: '>', label: '全部命令' },
+      ].map(({ prefix, key, label }) => <button key={prefix} type="button" tabIndex={-1} className="quiet-button jump-chip"
+        onClick={() => {
+          setQuery(prefix);
+          setPickedCourse('');
+          setCaptureError('');
+          setActive(0);
+          input.current?.focus();
+        }}><kbd aria-hidden="true">{key}</kbd><span>{label}</span></button>)}
+    </div>}
     <ul className="jump-results plain-list" id={listId} role="listbox" aria-label="课程结果" ref={list}>
       {results.map((entry, position) => entry.kind === 'course'
         ? <li key={entry.id} id={listId + '-' + position} role="option"

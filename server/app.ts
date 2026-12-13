@@ -23,6 +23,7 @@ import { createWatchStreams } from './watchStreams.ts';
 import { readDashboardFolder } from './dashboardFolder.ts';
 import { registerRssRoutes } from './rssRoutes.ts';
 import { createSearchIndexService } from './searchIndex.ts';
+import { createLocalPluginScanner } from './localPlugins.ts';
 import type { FetchSafePublicOptions } from './ssrfGuard.ts';
 import { directoryWatchSchema, insightSources } from '../shared/homeWidgets.ts';
 import type { ChooseLocalPath } from './localPicker.ts';
@@ -83,6 +84,7 @@ export function createApp(options: AppOptions): FastifyInstance {
   const weather = createWeatherProxy(weatherSecrets);
   const vaultStats = createVaultStatsService(roots);
   const searchIndex = createSearchIndexService(roots);
+  const localPlugins = createLocalPluginScanner(roots);
   const watchStreams = createWatchStreams((rootId) => {
     vaultStats.invalidateRoot(rootId);
     searchIndex.invalidateRoot(rootId);
@@ -100,6 +102,7 @@ export function createApp(options: AppOptions): FastifyInstance {
   }
   app.addHook('onListen', async () => { picker.warmup(); await syncAuthorizedRoots(); });
   app.addHook('preClose', async () => { picker.close(); watchStreams.close(); });
+  app.addHook('onClose', async () => { searchIndex.clearCache(); });
 
   app.addHook('onRequest', async (request, reply) => {
     const address = app.server.address();
@@ -261,6 +264,13 @@ export function createApp(options: AppOptions): FastifyInstance {
     reply.raw.once('close', abort);
     try { return await searchIndex.search({ query: q, rootId, limit, signal: controller.signal }); }
     finally { reply.raw.off('close', abort); }
+  });
+  app.get('/api/local-plugins', async (request) => {
+    const query = validate(z.strictObject({
+      rootId: idSchema,
+      folder: z.union([z.literal(''), relativePathSchema]).optional(),
+    }), request.query);
+    return localPlugins.scan(query);
   });
 
   if (options.pdfAssetDirectory) {

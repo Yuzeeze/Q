@@ -6,6 +6,14 @@ import { EditorView } from '@codemirror/view';
 import Preview from './MarkdownPreview.tsx';
 import type { FileLocation } from '../../../shared/actions.ts';
 import type { NoteDocument } from '../../../shared/files.ts';
+import type { Home } from '../../../shared/home.ts';
+
+type ReviewAnchor = NonNullable<NonNullable<Home['reviewItems']>[number]['anchor']>;
+
+function extractActiveHeading(text: string): string | undefined {
+  const match = text.match(/^#{1,6}\s+(.+)$/mu);
+  return match?.[1]?.trim().slice(0, 160) || undefined;
+}
 import { Dialog } from '../../components/Dialog.tsx';
 import { ErrorBoundary } from '../../components/ErrorBoundary.tsx';
 import { ApiError, message } from '../../services/api.ts';
@@ -61,8 +69,10 @@ function ConflictView({ draft, disk }: { draft: string; disk: string }) {
   </div>;
 }
 
-export default function NoteViewer({ location, title, close }: {
-  location: FileLocation; title: string; close: () => void;
+export default function NoteViewer({ location, title, initialHeading, onAddAnchor, close }: {
+  location: FileLocation; title: string; initialHeading?: string;
+  onAddAnchor?: (kind: 'review' | 'mistake', itemTitle: string, anchor: ReviewAnchor) => Promise<boolean>;
+  close: () => void;
 }) {
   const [loaded, setLoaded] = useState<NoteDocument>();
   const [initial, setInitial] = useState('');
@@ -71,12 +81,22 @@ export default function NoteViewer({ location, title, close }: {
   const [error, setError] = useState('');
   const [feedback, setFeedback] = useState('');
   const [busy, setBusy] = useState(false);
-  const [showPreview, setShowPreview] = useState(false);
+  const [showPreview, setShowPreview] = useState(!!initialHeading);
   const [conflicted, setConflicted] = useState(false);
   const [disk, setDisk] = useState<NoteDocument>();
+  const previewContainer = useRef<HTMLDivElement>(null);
   const requestId = useRef(0);
   const mounted = useRef(true);
   const dirty = !!loaded && draft !== loaded.text;
+
+  useEffect(() => {
+    if (!initialHeading || !loaded || !showPreview) return;
+    const container = previewContainer.current;
+    if (!container) return;
+    const target = Array.from(container.querySelectorAll('h1, h2, h3, h4, h5, h6'))
+      .find((node) => node.textContent?.trim() === initialHeading);
+    target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, [initialHeading, loaded, showPreview]);
 
   useEffect(() => {
     mounted.current = true;
@@ -109,6 +129,18 @@ export default function NoteViewer({ location, title, close }: {
   }, [location]);
 
   useBeforeUnloadWarning(dirty);
+
+  const saveRef = useRef<() => Promise<void>>(async () => {});
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 's') {
+        event.preventDefault();
+        void saveRef.current();
+      }
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   async function reload() {
     if (dirty && !window.confirm('放弃编辑器里未保存的修改，并重新读取当前磁盘版本？')) return;
@@ -148,6 +180,8 @@ export default function NoteViewer({ location, title, close }: {
     }
   }
 
+  saveRef.current = save;
+
   return <Dialog title={title} className="reader-dialog" onClose={() => {
     if (!busy && (!dirty || window.confirm('笔记有未保存的修改。放弃修改并返回课程？'))) close();
   }}>
@@ -157,7 +191,7 @@ export default function NoteViewer({ location, title, close }: {
         <button type="button" disabled={busy} onClick={() => void reload()}>重新加载笔记</button>
         {loaded && <>
           <button type="button" aria-pressed={showPreview} onClick={() => setShowPreview(!showPreview)}>Markdown 预览</button>
-          <button type="button" disabled={busy || !dirty || !loaded.writable || conflicted} onClick={() => void save()}>
+          <button type="button" title="保存 Markdown (Ctrl+S)" disabled={busy || !dirty || !loaded.writable || conflicted} onClick={() => void save()}>
             保存 Markdown
           </button>
           <a href={loaded.obsidianUri}>在 Obsidian 定位</a>
@@ -169,18 +203,51 @@ export default function NoteViewer({ location, title, close }: {
               setFeedback(loaded.obsidianUri);
             }
           }}>复制 Obsidian 地址</button>
+          {onAddAnchor && <>
+            <button type="button" className="quiet-button" disabled={busy} onClick={async () => {
+              const selected = window.getSelection()?.toString().trim().replace(/\s+/gu, ' ').slice(0, 220);
+              const heading = extractActiveHeading(draft);
+              const label = selected || (heading ? `${title} · ${heading}` : title);
+              const saved = await onAddAnchor('review', label.slice(0, 240), {
+                kind: 'markdown',
+                location: { rootId: location.rootId, path: location.path },
+                title: title.slice(0, 160),
+                ...(heading ? { heading } : {}),
+                ...(selected ? { excerpt: selected } : {}),
+              });
+              if (saved) setFeedback('已锚定并加入复习清单');
+            }}>加入复习</button>
+            <button type="button" className="quiet-button" disabled={busy} onClick={async () => {
+              const selected = window.getSelection()?.toString().trim().replace(/\s+/gu, ' ').slice(0, 220);
+              const heading = extractActiveHeading(draft);
+              const label = selected || (heading ? `${title} · ${heading}` : title);
+              const saved = await onAddAnchor('mistake', label.slice(0, 240), {
+                kind: 'markdown',
+                location: { rootId: location.rootId, path: location.path },
+                title: title.slice(0, 160),
+                ...(heading ? { heading } : {}),
+                ...(selected ? { excerpt: selected } : {}),
+              });
+              if (saved) setFeedback('已锚定并记入错题本');
+            }}>记入错题</button>
+          </>}
         </>}
       </div>
-      {error && <p role="alert" className="error">{error}</p>}
-      {feedback && <p role="status" className="preserve-lines">{feedback}</p>}
-      {dirty && <span className="muted">有未保存的笔记修改</span>}
+      {initialHeading && <p className="muted">锚点章节：{initialHeading}</p>}
+      <div className="viewer-status-strip">
+        {dirty && <span className="muted">有未保存的笔记修改</span>}
+        {error && <span role="alert" className="error">{error}</span>}
+        {feedback && <span role="status" className="muted preserve-lines">{feedback}</span>}
+      </div>
       {loaded && <>
         {!loaded.writable && <p className="muted">当前目录仅授权读取。</p>}
         <small className="muted">打开 Obsidian 需要已注册该 URI 协议，且目标文件在已打开或已注册的 Vault 内。</small>
         <NoteEditor key={generation} initial={initial} writable={loaded.writable} update={setDraft} />
-        {showPreview && <ErrorBoundary fallback={<p className="error" role="alert">无法显示预览。可以继续编辑或保存原文。</p>}>
-          <Preview text={draft} />
-        </ErrorBoundary>}
+        {showPreview && <div ref={previewContainer}>
+          <ErrorBoundary fallback={<p className="error" role="alert">无法显示预览。可以继续编辑或保存原文。</p>}>
+            <Preview text={draft} />
+          </ErrorBoundary>
+        </div>}
         {conflicted && (disk ? <ConflictView draft={draft} disk={disk.text} />
           : <p className="muted">无法读取磁盘版本。编辑器仍保留你的修改，可复制后重新加载。</p>)}
       </>}

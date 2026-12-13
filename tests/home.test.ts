@@ -209,9 +209,10 @@ test('appearance text and buttons retain contrast on custom light and dark color
 
 test('older appearance settings receive glass defaults with their existing color and font', () => {
   const previous = { background: '#211e2a', accent: '#b59cf6', fontFamily: 'serif', fontSize: 17 };
-  assert.deepEqual(appearanceSchema.parse(previous), { ...previous, dialogTransparency: null, dialogTint: null });
+  assert.deepEqual(appearanceSchema.parse(previous), { ...previous, dialogTransparency: null, dialogTint: null, liquidGlass: false });
   assert.equal(appearanceSchema.safeParse({ ...previous, dialogTransparency: 41 }).success, false);
   assert.equal(appearanceSchema.safeParse({ ...previous, dialogTint: 'transparent' }).success, false);
+  assert.equal(appearanceSchema.safeParse({ ...previous, liquidGlass: 'yes' }).success, false);
 });
 
 test('glass dialog foreground colors retain contrast at maximum transparency', () => {

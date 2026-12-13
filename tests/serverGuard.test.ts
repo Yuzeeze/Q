@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { AppError } from '../server/filesystem.ts';
+import { readResponseBody } from '../server/responseBody.ts';
 import {
   RssFeedCache,
   clipArticleMarkdown,
@@ -25,6 +26,22 @@ import { RootWatcher } from '../server/watcher.ts';
 import type { RootWatchEvent } from '../server/watcher.ts';
 
 const publicLookup: DnsLookupFn = async () => [{ address: '93.184.216.34', family: 4 }];
+
+test('bounded response reader releases the stream lock on completion and cancellation', async () => {
+  const successful = new Response('abc').body!;
+  const tooLarge = () => new Error('size limit');
+  assert.equal((await readResponseBody(successful, 3, tooLarge)).toString(), 'abc');
+  assert.equal(successful.locked, false);
+
+  let cancelled = false;
+  const oversized = new ReadableStream<Uint8Array>({
+    start(controller) { controller.enqueue(new Uint8Array(4)); },
+    cancel() { cancelled = true; },
+  });
+  await assert.rejects(readResponseBody(oversized, 3, tooLarge), /size limit/u);
+  assert.equal(cancelled, true);
+  assert.equal(oversized.locked, false);
+});
 
 function makeStreamResponse(
   chunks: readonly Uint8Array[],

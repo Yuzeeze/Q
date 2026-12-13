@@ -102,8 +102,8 @@ export function RssSubscriptions({ config, context }: { config: Config; context:
         </select></label>
         <button type="button" disabled={pending} onClick={() => setRevision((value) => value + 1)}>刷新订阅</button>
       </>}
+      {pending && <small className="muted" role="status">正在读取订阅…</small>}
     </div>
-    {pending && <p role="status">正在读取订阅…</p>}
     {loaded?.error && <p role="alert" className="error">{loaded.error}</p>}
     {stateError && <p role="alert" className="error">{stateError}</p>}
     {!!items?.length && <ul className="plain-list rss-articles" data-view={config.viewMode ?? 'list'}>

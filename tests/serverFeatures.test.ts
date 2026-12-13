@@ -641,6 +641,58 @@ test('searchIndex performs bounded multi-term Markdown & PDF search with snippet
   });
 });
 
+test('search index evicts old roots by weight and reports when dense notes exceed its indexing budget', async () => {
+  await withTempWorkspace(async ({ base, dataDir }) => {
+    const roots = createRootStore(dataDir);
+    const index = createSearchIndexService(roots);
+    const denseNote = '# marker\n'.repeat(100_000);
+    try {
+      for (const id of ['a', 'b', 'c']) {
+        const directory = join(base, id);
+        await mkdir(directory);
+        await writeFile(join(directory, 'dense.md'), denseNote);
+        await roots.grant({ id, label: id, directory, writable: false });
+        assert.equal((await index.search({ query: 'marker', rootId: id })).items.length, 1);
+      }
+
+      await writeFile(join(base, 'c', 'fresh.md'), '# current\n');
+      assert.equal((await index.search({ query: 'current', rootId: 'c' })).items.length, 0);
+      await writeFile(join(base, 'a', 'fresh.md'), '# current\n');
+      assert.equal((await index.search({ query: 'current', rootId: 'a' })).items.length, 1);
+
+      index.clearCache();
+      for (const name of ['dense-2.md', 'dense-3.md']) {
+        await writeFile(join(base, 'a', name), denseNote);
+      }
+      const limited = await index.search({ query: 'marker', rootId: 'a' });
+      assert.equal(limited.limited, true);
+      assert.equal(limited.items.length, 2);
+      assert.equal((await index.search({ query: 'dense', rootId: 'a' })).items.length, 3);
+    } finally {
+      index.clearCache();
+    }
+  });
+});
+
+test('search index releases concurrency slots after cancellation', async () => {
+  await withTempWorkspace(async ({ dataDir, rootDir }) => {
+    const roots = createRootStore(dataDir);
+    await roots.grant({ id: 'docs', label: 'Notes', directory: rootDir, writable: false });
+    await writeFile(join(rootDir, 'note.md'), '# Searchable\n');
+    const index = createSearchIndexService(roots, { cacheTtlMs: 0 });
+    const controller = new AbortController();
+    const request = { query: 'searchable', rootId: 'docs' };
+    const first = index.search({ ...request, signal: controller.signal });
+    const second = index.search(request);
+    const cancelled = assert.rejects(first, { code: 'search_aborted' });
+    await assert.rejects(index.search(request), { code: 'search_busy', status: 429 });
+    controller.abort();
+    await cancelled;
+    assert.equal((await second).items.length, 1);
+    assert.equal((await index.search(request)).items.length, 1);
+  });
+});
+
 test('localPlugins scans v1/v2/v3 manifests and bundle folders without executing code, rejecting invalid/hardlink/proto payloads', async () => {
   await withTempWorkspace(async ({ dataDir, rootDir }) => {
     const roots = createRootStore(dataDir);

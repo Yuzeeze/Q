@@ -11,6 +11,8 @@ import { inside } from './roots.ts';
 const MAX_INDEX_FILES = 2_000;
 const MAX_INSPECTED_ENTRIES = 20_000;
 const MAX_TOTAL_TEXT_BYTES = 24 * 1024 * 1024;
+const MAX_CACHE_WEIGHT = 48 * 1024 * 1024;
+const MAX_CONCURRENT_SEARCHES = 2;
 const MAX_SCAN_DEPTH = 30;
 const MAX_QUERY_LENGTH = 120;
 const MAX_SNIPPET_LENGTH = 160;
@@ -78,6 +80,15 @@ interface RootIndexCache {
   docs: IndexedDocument[];
   limited: boolean;
   expiresAt: number;
+  weight: number;
+}
+
+function estimateDocumentWeight(doc: IndexedDocument): number {
+  return 256
+    + 2 * (doc.path.length + doc.lowerPath.length + doc.title.length + doc.lowerTitle.length)
+    // Include the original text, its lowercase copy, and the arrays built from it.
+    + 4 * doc.lowerText.length + 32 * doc.lines.length
+    + doc.headings.reduce((sum, heading) => sum + 96 + 2 * (heading.text.length + heading.lower.length), 0);
 }
 
 async function checkAuthorizedPath(root: string, relPath: string, directory = false): Promise<string> {
@@ -248,32 +259,82 @@ export function createSearchIndexService(
   const nowFn = options.now ?? Date.now;
   const cache = new Map<string, RootIndexCache>();
   let cacheGeneration = 0;
+  let cacheWeight = 0;
+  let expireTimer: ReturnType<typeof setTimeout> | undefined;
+  let activeSearches = 0;
+
+  function removeCached(rootId: string): void {
+    const entry = cache.get(rootId);
+    if (!entry) return;
+    cacheWeight -= entry.weight;
+    cache.delete(rootId);
+    if (cache.size === 0) {
+      clearTimeout(expireTimer);
+      expireTimer = undefined;
+    }
+  }
+
+  function expireCache(): void {
+    clearTimeout(expireTimer);
+    expireTimer = undefined;
+    const now = nowFn();
+    let nextExpiry = Infinity;
+    for (const [id, entry] of cache) {
+      if (entry.expiresAt <= now) removeCached(id);
+      else nextExpiry = Math.min(nextExpiry, entry.expiresAt);
+    }
+    if (Number.isFinite(nextExpiry)) {
+      expireTimer = setTimeout(expireCache, Math.min(2_147_483_647, nextExpiry - now));
+      expireTimer.unref();
+    }
+  }
 
   function invalidateRoot(rootId: string): void {
     cacheGeneration++;
-    cache.delete(rootId);
+    removeCached(rootId);
   }
 
   function clearCache(): void {
     cacheGeneration++;
     cache.clear();
+    cacheWeight = 0;
+    clearTimeout(expireTimer);
+    expireTimer = undefined;
   }
 
   async function indexRoot(
     root: RootGrant,
-    budget: { files: number; inspected: number; textBytes: number; limited: boolean },
+    budget: { files: number; inspected: number; textBytes: number; indexWeight: number; limited: boolean },
     signal?: AbortSignal,
   ): Promise<RootIndexCache> {
     const generation = cacheGeneration;
     const nowMs = nowFn();
     if (cacheTtlMs > 0) {
       const hit = cache.get(root.id);
-      if (hit && hit.directory === root.directory && hit.expiresAt > nowMs) return hit;
-      if (hit) cache.delete(root.id);
+      if (hit && hit.directory === root.directory && hit.expiresAt > nowMs) {
+        cache.delete(root.id);
+        cache.set(root.id, hit);
+        return hit;
+      }
+      removeCached(root.id);
     }
 
     const docs: IndexedDocument[] = [];
     let rootLimited = false;
+    let rootWeight = 0;
+
+    function addDocument(doc: IndexedDocument) {
+      const weight = estimateDocumentWeight(doc);
+      if (budget.indexWeight + weight > MAX_CACHE_WEIGHT) {
+        rootLimited = true;
+        budget.limited = true;
+        return false;
+      }
+      budget.indexWeight += weight;
+      rootWeight += weight;
+      docs.push(doc);
+      return true;
+    }
 
     async function walk(currentDir: string, prefix: string, depth: number): Promise<void> {
       checkAborted(signal);
@@ -324,7 +385,7 @@ export function createSearchIndexService(
           budget.files += 1;
           if (kind === 'pdf') {
             const title = stripFileExtension(relPath);
-            docs.push({
+            addDocument({
               path: relPath,
               lowerPath: relPath.toLowerCase(),
               kind: 'pdf',
@@ -338,16 +399,15 @@ export function createSearchIndexService(
             continue;
           }
 
-          if (info.size <= MAX_NOTE_BYTES && budget.textBytes + info.size <= MAX_TOTAL_TEXT_BYTES) {
-            const bytes = await readBoundedMarkdown(canonical, MAX_NOTE_BYTES);
+          const remaining = MAX_TOTAL_TEXT_BYTES - budget.textBytes;
+          if (info.size <= MAX_NOTE_BYTES && info.size <= remaining) {
+            const bytes = await readBoundedMarkdown(canonical, Math.min(MAX_NOTE_BYTES, remaining));
             if (bytes) {
               budget.textBytes += bytes.length;
               try {
                 const decoded = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-                if (!decoded.includes('\u0000')) {
-                  docs.push(parseMarkdownForIndex(relPath, decoded, info.mtimeMs));
-                  continue;
-                }
+                if (!decoded.includes('\u0000')
+                  && addDocument(parseMarkdownForIndex(relPath, decoded, info.mtimeMs))) continue;
               } catch {
                 // Fall back to filename-only entry for unreadable markdown files.
               }
@@ -358,7 +418,7 @@ export function createSearchIndexService(
           }
 
           const fallbackTitle = stripFileExtension(relPath);
-          docs.push({
+          addDocument({
             path: relPath,
             lowerPath: relPath.toLowerCase(),
             kind: 'markdown',
@@ -384,10 +444,15 @@ export function createSearchIndexService(
       directory: root.directory,
       docs,
       limited: rootLimited,
-      expiresAt: nowMs + cacheTtlMs,
+      expiresAt: nowFn() + cacheTtlMs,
+      weight: rootWeight,
     };
     if (cacheTtlMs > 0 && !rootLimited && generation === cacheGeneration) {
+      removeCached(root.id);
+      while (cacheWeight + cached.weight > MAX_CACHE_WEIGHT) removeCached(cache.keys().next().value!);
       cache.set(root.id, cached);
+      cacheWeight += cached.weight;
+      expireCache();
     }
     return cached;
   }
@@ -408,12 +473,21 @@ export function createSearchIndexService(
     const tokens = [...new Set(lowerQuery.split(/\s+/u).filter(Boolean))].slice(0, 8);
     if (tokens.length === 0) return { items: [], limited: false };
 
+    if (activeSearches >= MAX_CONCURRENT_SEARCHES) {
+      throw new AppError(429, 'search_busy', '全文搜索正在处理其他查询，请稍后重试。');
+    }
+    activeSearches++;
+    try { return await searchRoots(query, lowerQuery, tokens, limit); }
+    finally { activeSearches--; }
+  }
+
+  async function searchRoots(query: SearchQuery, lowerQuery: string, tokens: string[], limit: number): Promise<SearchResult> {
     const targetRoots: RootGrant[] = query.rootId
       ? [await roots.get(query.rootId)]
       : await roots.watchable();
 
     const nowMs = nowFn();
-    const budget = { files: 0, inspected: 0, textBytes: 0, limited: false };
+    const budget = { files: 0, inspected: 0, textBytes: 0, indexWeight: 0, limited: false };
     const hits: SearchHit[] = [];
 
     for (const root of targetRoots) {

@@ -81,3 +81,15 @@ export async function loadPdf(location: FileLocation, signal: AbortSignal) {
   }
   return new Uint8Array(await response.arrayBuffer());
 }
+
+export type LocalPluginScanResponse = {
+  plugins: Array<{ path: string; manifest: import('../../shared/plugins.ts').PluginPackage; hash: string; modifiedAt: number }>;
+  errors: Array<{ path: string; message: string }>;
+  limited: boolean;
+};
+
+export function scanLocalPlugins(rootId: string, folder: string, signal?: AbortSignal) {
+  const params = new URLSearchParams({ rootId });
+  if (folder) params.set('folder', folder);
+  return api<LocalPluginScanResponse>('/api/local-plugins?' + params, 'GET', undefined, signal);
+}

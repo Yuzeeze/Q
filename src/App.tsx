@@ -1,9 +1,13 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { PanelLeftClose, PanelLeftOpen, Search } from 'lucide-react';
-import { defaultAppearance } from '../shared/appearance.ts';
+import { PanelLeftClose, PanelLeftOpen, Search, Volume2 } from 'lucide-react';
+import { ambientAudio } from './services/ambientAudio.ts';
+import type { AmbientSoundId } from './services/ambientAudio.ts';
+import { defaultAppearance, resolveEffectiveAppearance } from '../shared/appearance.ts';
 import type { Appearance } from '../shared/appearance.ts';
-import { builtinPlugins, pluginMissingBuiltins } from '../shared/plugins.ts';
+import { builtinPlugins, installPlugin, MAX_PLUGIN_PACKAGES, pluginIntentAllowed, pluginMissingBuiltins } from '../shared/plugins.ts';
 import type { InstalledPlugin, PluginIntent } from '../shared/plugins.ts';
+import { scanLocalPlugins } from './services/fileApi.ts';
+import { useRootWatch } from './services/watchClient.ts';
 import { applyWorkspacePreset } from '../shared/presets.ts';
 import { applyQuickCapture } from '../shared/applyQuickCapture.ts';
 import type { QuickCaptureIntent } from '../shared/quickCapture.ts';
@@ -15,6 +19,7 @@ import type { HomeLayoutDraft } from './features/home/HomeLayoutEditor.tsx';
 import type { RootGrant } from '../shared/files.ts';
 import { Dialog } from './components/Dialog.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
+import { LiquidGlassEngine } from './components/LiquidGlassEngine.tsx';
 import { QuickJump } from './components/QuickJump.tsx';
 import type { LocalResource } from './services/actionRouter.tsx';
 import type { Course, Workspace } from '../shared/workspace.ts';
@@ -43,6 +48,9 @@ import { useBeforeUnloadWarning } from './services/useBeforeUnloadWarning.ts';
 const NoteViewer = lazy(() => import('./features/notes/NoteViewer.tsx'));
 const PdfViewer = lazy(() => import('./features/pdf/PdfViewer.tsx'));
 const narrowScreen = '(max-width: 760px)';
+const ambientLabels: Record<AmbientSoundId, string> = {
+  rain: '细雨', wind: '微风', fireplace: '炉火', pink: '粉红噪音', brown: '深沉棕噪', cafe: '咖啡馆',
+};
 
 export function App() {
   const state = useWorkspace();
@@ -75,7 +83,7 @@ export function App() {
   useBeforeUnloadWarning(homeChanged || layouts.changed);
   const [form, setForm] = useState<Course | 'new'>();
   const [newCourseFolder, setNewCourseFolder] = useState<string[]>();
-  const [viewer, setViewer] = useState<LocalResource>();
+  const [viewer, setViewer] = useState<LocalResource & { initialPage?: number; initialHeading?: string }>();
   const [roots, setRoots] = useState<RootGrant[]>([]);
   const [rootsError, setRootsError] = useState('');
   const refreshRoots = useCallback(() => {
@@ -102,7 +110,21 @@ export function App() {
   const main = useRef<HTMLElement>(null);
   const sidebarToggle = useRef<HTMLButtonElement>(null);
 
-  const appearance = appearancePreview ?? workspace?.appearance ?? defaultAppearance;
+  const [solarTick, setSolarTick] = useState(0);
+  const rawAppearance = appearancePreview ?? workspace?.appearance ?? defaultAppearance;
+  useEffect(() => {
+    if (!rawAppearance.autoSolarTheme) return;
+    const id = window.setInterval(() => setSolarTick((tick) => tick + 1), 60_000);
+    return () => window.clearInterval(id);
+  }, [rawAppearance.autoSolarTheme]);
+  const weatherCoords = workspace?.home.welcome?.weather?.resolved;
+  const appearance = resolveEffectiveAppearance(
+    rawAppearance,
+    solarTick >= 0 ? new Date() : new Date(),
+    weatherCoords?.latitude !== undefined && weatherCoords?.longitude !== undefined
+      ? { latitude: weatherCoords.latitude, longitude: weatherCoords.longitude }
+      : undefined,
+  ).appearance;
   const home = route.page !== 'course';
   const disabled = (state.savingReason === 'changes' || (!state.savingReason && !!state.draft));
   const saveStatus = state.savingReason === 'changes' ? '正在保存…'
@@ -147,10 +169,17 @@ export function App() {
     setScrolled(false);
   }, [home, selectedId]);
   useLayoutEffect(() => {
-    const style = document.documentElement.style;
-    const variables = Object.entries(appearanceVariables(appearance));
-    for (const [name, value] of variables) style.setProperty(name, value);
-    return () => { for (const [name] of variables) style.removeProperty(name); };
+    const root = document.documentElement;
+    const varMap = appearanceVariables(appearance);
+    const variables = Object.entries(varMap);
+    for (const [name, value] of variables) root.style.setProperty(name, value);
+    root.dataset.liquid = appearance.liquidGlass ? 'true' : 'false';
+    root.dataset.scheme = varMap['--scheme'];
+    return () => {
+      for (const [name] of variables) root.style.removeProperty(name);
+      delete root.dataset.liquid;
+      delete root.dataset.scheme;
+    };
   }, [appearance]);
 
   useEffect(() => {
@@ -170,6 +199,11 @@ export function App() {
     (listener) => workspaceKernel.subscribe(listener),
     () => workspaceKernel.inspect(),
   );
+  const ambientState = useSyncExternalStore(ambientAudio.subscribe, ambientAudio.getState);
+  const ambientPluginEnabled = !workspace?.plugins.disabledBuiltins.includes('ambient');
+  useEffect(() => {
+    if (!ambientPluginEnabled && ambientState.active) ambientAudio.stop();
+  }, [ambientPluginEnabled, ambientState.active]);
   const latestAppRef = useRef<{ workspace?: Workspace; courseId?: string; disabled: boolean }>({ disabled: false });
   latestAppRef.current = { workspace, courseId: course?.id, disabled };
   const commandQueuesRef = useRef<Map<string, Promise<void>>>(new Map());
@@ -191,6 +225,78 @@ export function App() {
     const timer = window.setTimeout(() => setCaptureUndo(undefined), 6000);
     return () => window.clearTimeout(timer);
   }, [captureUndo]);
+  const localPluginSource = workspace?.plugins.localPluginSource;
+  const syncLocalPlugins = useCallback(async (silent = false) => {
+    const snap = latestAppRef.current;
+    const currentWorkspace = snap.workspace;
+    const source = currentWorkspace?.plugins.localPluginSource;
+    if (!currentWorkspace || !source || snap.disabled || isPagesDemo) return;
+    try {
+      const scanned = await scanLocalPlugins(source.rootId, source.folder);
+      let updatedCount = 0;
+      let addedCount = 0;
+      const saved = await state.commitTransform((latest) => {
+        const currentSource = latest.plugins.localPluginSource;
+        if (!currentSource || currentSource.rootId !== source.rootId || currentSource.folder !== source.folder) return latest;
+        const existingMap = new Map(latest.plugins.packages.map((pkg) => [pkg.manifest.id, pkg]));
+        const seen = new Set(currentSource.seenIds ?? []);
+        let nextPackages = [...latest.plugins.packages];
+        let changed = false;
+        for (const item of scanned.plugins) {
+          const prev = existingMap.get(item.manifest.id);
+          if (prev) {
+            if (prev.localOrigin?.codeHash === item.hash && prev.localOrigin?.path === item.path) continue;
+            nextPackages = nextPackages.map((entry) => entry.manifest.id === item.manifest.id ? {
+              ...entry,
+              manifest: item.manifest,
+              localOrigin: { rootId: currentSource.rootId, path: item.path, codeHash: item.hash },
+            } : entry);
+            updatedCount++;
+            changed = true;
+          } else if (nextPackages.length < MAX_PLUGIN_PACKAGES) {
+            const firstSeen = !seen.has(item.manifest.id);
+            seen.add(item.manifest.id);
+            const installed: InstalledPlugin = {
+              ...installPlugin(item.manifest),
+              showOnHome: firstSeen && !!currentSource.autoMountOnHome,
+              localOrigin: { rootId: currentSource.rootId, path: item.path, codeHash: item.hash },
+            };
+            nextPackages.push(installed);
+            addedCount++;
+            changed = true;
+          }
+        }
+        if (!changed) return latest;
+        return {
+          ...latest,
+          plugins: {
+            ...latest.plugins,
+            localPluginSource: { ...currentSource, seenIds: Array.from(seen).slice(-128) },
+            packages: nextPackages,
+          },
+        };
+      });
+      if (saved && (updatedCount > 0 || addedCount > 0)) {
+        workspaceKernel.emit('plugin:hot-reload', { updatedCount, addedCount }, 'local-plugins',
+          `热重载 ${updatedCount} 更新 / ${addedCount} 新增`);
+        if (!silent) setToast(`本地插件热重载完成：${addedCount ? `新增 ${addedCount} 个` : ''}${addedCount && updatedCount ? '，' : ''}${updatedCount ? `更新 ${updatedCount} 个` : ''}`);
+      }
+    } catch {
+      // Ignore transient watch scan errors while user is editing.
+    }
+  }, [state]);
+
+  const localSyncTimerRef = useRef<number | undefined>(undefined);
+  useRootWatch(localPluginSource?.rootId, localPluginSource?.folder ?? '', () => {
+    window.clearTimeout(localSyncTimerRef.current);
+    localSyncTimerRef.current = window.setTimeout(() => { void syncLocalPlugins(false); }, 350);
+  });
+  useEffect(() => () => { window.clearTimeout(localSyncTimerRef.current); }, []);
+  useEffect(() => {
+    if (!localPluginSource) return;
+    void syncLocalPlugins(true);
+  }, [localPluginSource?.rootId, localPluginSource?.folder, syncLocalPlugins]);
+
   useEffect(() => {
     if (!workspace) return;
     syncWorkspaceKernel(workspace, hostActionsRef);
@@ -308,13 +414,132 @@ export function App() {
   const closeViewer = () => setViewer(undefined);
 
   const handlePluginIntent = (intent: PluginIntent) => {
-    if (intent.kind !== 'navigate') return;
-    if (intent.target === 'home') {
-      showHome();
+    if (intent.kind === 'navigate') {
+      if (intent.target === 'home') {
+        showHome();
+        return;
+      }
+      if (intent.courseId && available.some((entry) => entry.id === intent.courseId)) {
+        selectCourse(intent.courseId);
+      }
       return;
     }
-    if (intent.courseId && available.some((entry) => entry.id === intent.courseId)) {
-      selectCourse(intent.courseId);
+    if (disabled) return;
+    if (intent.kind === 'write:task') {
+      const taskId = `tsk_${crypto.randomUUID()}`;
+      const dueAt = intent.dueAt ?? localDay(new Date());
+      void state.commitTransform((latest) => {
+        const target = latest.courses.find((entry) => !entry.archived && entry.id === intent.courseId);
+        if (!target) return latest;
+        return replaceCourse(latest, {
+          ...target,
+          tasks: [...target.tasks, { id: taskId, title: intent.title, notes: '', dueAt, status: 'todo', resourceId: null }],
+        });
+      }).then((saved) => {
+        if (!saved) return;
+        workspaceKernel.emit('plugin:write', { kind: intent.kind, courseId: intent.courseId }, 'plugin-intent', intent.title);
+        setCaptureUndo({
+          label: `插件已创建任务：${intent.title}`,
+          undo: (latest) => {
+            const target = latest.courses.find((entry) => entry.id === intent.courseId);
+            if (!target || !target.tasks.some((t) => t.id === taskId)) return latest;
+            return replaceCourse(latest, { ...target, tasks: target.tasks.filter((t) => t.id !== taskId) });
+          },
+        });
+      });
+      return;
+    }
+    if (intent.kind === 'write:habit') {
+      const day = intent.day ?? localDay(new Date());
+      let wasDone = false;
+      void updateHome((latest) => {
+        if (!latest.habits.some((h) => h.id === intent.habitId)) return latest;
+        const list = latest.checkIns[day] ?? [];
+        wasDone = list.includes(intent.habitId);
+        const nextList = wasDone ? list.filter((id) => id !== intent.habitId) : [...list, intent.habitId];
+        const nextCheckIns = { ...latest.checkIns };
+        if (nextList.length) nextCheckIns[day] = nextList;
+        else delete nextCheckIns[day];
+        return { ...latest, checkIns: nextCheckIns };
+      }).then((saved) => {
+        if (!saved) return;
+        workspaceKernel.emit('plugin:write', { kind: intent.kind, habitId: intent.habitId, day }, 'plugin-intent', day);
+        setCaptureUndo({
+          label: wasDone ? '插件已取消习惯打卡' : '插件已记录习惯打卡',
+          undo: (latest) => {
+            const list = latest.home.checkIns[day] ?? [];
+            const has = list.includes(intent.habitId);
+            if (has === wasDone) return latest;
+            const restored = wasDone ? [...list, intent.habitId] : list.filter((id) => id !== intent.habitId);
+            const nextCheckIns = { ...latest.home.checkIns };
+            if (restored.length) nextCheckIns[day] = restored;
+            else delete nextCheckIns[day];
+            return { ...latest, home: { ...latest.home, checkIns: nextCheckIns } };
+          },
+        });
+      });
+      return;
+    }
+    if (intent.kind === 'write:focus') {
+      const seconds = intent.minutes * 60;
+      const sessionId = `fs_${crypto.randomUUID()}`;
+      const prevTimer = workspace.home.timer;
+      void updateHome((latest) => {
+        if (latest.timer.deadline !== null) return latest;
+        return {
+          ...latest,
+          timer: {
+            mode: 'focus',
+            seconds,
+            durationSeconds: seconds,
+            deadline: Date.now() + seconds * 1000,
+            label: intent.label ?? '',
+            sessionId,
+            ...(intent.courseId ? { courseId: intent.courseId } : {}),
+          },
+        };
+      }).then((saved) => {
+        if (!saved) return;
+        workspaceKernel.emit('plugin:write', { kind: intent.kind, minutes: intent.minutes }, 'plugin-intent', `${intent.minutes} 分钟`);
+        setCaptureUndo({
+          label: `插件已启动 ${intent.minutes} 分钟专注`,
+          undo: (latest) => latest.home.timer.sessionId === sessionId ? { ...latest, home: { ...latest.home, timer: prevTimer } } : latest,
+        });
+      });
+      return;
+    }
+    if (intent.kind === 'write:note-append') {
+      const stamp = `[${localDay(new Date())}] ${intent.text}`;
+      void state.commitTransform((latest) => {
+        const target = latest.courses.find((entry) => !entry.archived && entry.id === intent.courseId);
+        if (!target) return latest;
+        const textWidget = target.widgets.find((w) => w.type === 'text');
+        if (!textWidget) return latest;
+        const prevContent = textWidget.config.text;
+        const nextContent = prevContent ? `${prevContent}\n${stamp}` : stamp;
+        return replaceCourse(latest, {
+          ...target,
+          widgets: target.widgets.map((w) => w.type === 'text' && w.id === textWidget.id
+            ? { ...w, config: { text: nextContent } } : w),
+        });
+      }).then((saved) => {
+        if (!saved) return;
+        workspaceKernel.emit('plugin:write', { kind: intent.kind, courseId: intent.courseId }, 'plugin-intent', intent.text.slice(0, 40));
+        setCaptureUndo({
+          label: '插件已向课程备注追加内容',
+          undo: (latest) => {
+            const target = latest.courses.find((entry) => entry.id === intent.courseId);
+            const textWidget = target?.widgets.find((w) => w.type === 'text');
+            if (!target || !textWidget || !textWidget.config.text.endsWith(stamp)) return latest;
+            const trimmed = textWidget.config.text.slice(0, textWidget.config.text.length - stamp.length).replace(/\n$/u, '');
+            return replaceCourse(latest, {
+              ...target,
+              widgets: target.widgets.map((w) => w.type === 'text' && w.id === textWidget.id
+                ? { ...w, config: { text: trimmed } } : w),
+            });
+          },
+        });
+      });
     }
   };
   hostActionsRef.current = {
@@ -391,14 +616,8 @@ export function App() {
           }
           workspaceKernel.emit('plugin:command', { pluginId, commandId }, `sandbox:${pluginId}`, `${fresh.manifest.name} · ${commandId}`);
           setToast(res.toast || `已执行：${fresh.manifest.name}`);
-          if (res.intent && fresh.manifest.permissions?.includes('action:navigate')) {
-            const intent = res.intent;
-            const latestWorkspace = latestAppRef.current.workspace ?? afterWorkspace;
-            if (intent.target === 'home') showHome();
-            else if (latestWorkspace.courses.some((entry) => !entry.archived && entry.id === intent.courseId)) {
-              navigate({ page: 'course', id: intent.courseId });
-              closeDrawer(false);
-            }
+          if (res.intent && pluginIntentAllowed(res.intent, fresh.manifest.permissions)) {
+            handlePluginIntent(res.intent);
           }
         } catch (failure) {
           setToast(message(failure));
@@ -414,6 +633,7 @@ export function App() {
 
   const transientSaving = state.saving && state.savingReason === 'changes' && !state.error && !state.conflict;
   return <div className="workbench" data-saving={transientSaving ? 'true' : undefined}>
+    <LiquidGlassEngine enabled={!!appearance.liquidGlass} />
     <a className="skip-link" href="#workspace-main" tabIndex={drawerOpen ? -1 : undefined} onClick={(event) => {
       event.preventDefault();
       main.current?.focus();
@@ -440,6 +660,12 @@ export function App() {
         <span className="jump-label">快速跳转</span><kbd>Ctrl K</kbd>
       </button>
       <div className="masthead-end">
+        {ambientPluginEnabled && ambientState.active && <button type="button" className="quiet-button topbar-ambient-pill"
+          title={`正在播放环境音「${ambientLabels[ambientState.active]}」，点击停止`}
+          onClick={() => ambientAudio.stop()}>
+          <Volume2 className="tool-icon" aria-hidden="true" />
+          <span>{ambientLabels[ambientState.active]}</span>
+        </button>}
         <FocusDaemon timer={workspace.home.timer} disabled={disabled} compact={!home || scrolled} settle={updateHome}
           onComplete={(timer) => {
             if (timer.mode === 'focus') workspaceKernel.emit('focus:completed', undefined, 'core:focus', '完成 1 次专注');
@@ -499,6 +725,57 @@ export function App() {
             const changes = Object.fromEntries(Object.entries(next).filter(([key, value]) => value !== workspace.home[key as keyof Home]));
             return updateHome((latest) => ({ ...latest, ...changes }));
           }}
+          saveSettings={(nextHome, pluginChanges) => {
+            const homeChanges = Object.fromEntries(
+              Object.entries(nextHome).filter(([key, value]) => value !== workspace.home[key as keyof Home]),
+            );
+            return state.commitTransform((latest) => {
+              const updatedHome = Object.keys(homeChanges).length > 0 ? { ...latest.home, ...homeChanges } : latest.home;
+              if (!pluginChanges) {
+                return updatedHome === latest.home ? latest : { ...latest, home: updatedHome };
+              }
+              const disabledSet = new Set(latest.plugins.disabledBuiltins);
+              for (const [key, enabled] of Object.entries(pluginChanges.builtinToggles) as [('sky' | 'weather' | 'ambient'), boolean | undefined][]) {
+                if (enabled === undefined) continue;
+                if (enabled) disabledSet.delete(key);
+                else disabledSet.add(key);
+              }
+              const nextDisabledBuiltins = Array.from(disabledSet);
+              const updateMap = new Map(pluginChanges.packageUpdates.map((item) => [item.id, item]));
+              const updatedPackages = latest.plugins.packages.map((pkg) => {
+                const patch = updateMap.get(pkg.manifest.id);
+                if (!patch) return pkg;
+                const prevShow = pkg.showOnBanner ?? true;
+                const nextShow = patch.showOnBanner === prevShow ? pkg.showOnBanner : patch.showOnBanner;
+                if (patch.enabled === pkg.enabled && nextShow === pkg.showOnBanner) return pkg;
+                return { ...pkg, enabled: patch.enabled, ...(nextShow === undefined ? {} : { showOnBanner: nextShow }) };
+              });
+              const bannerOrder = new Map(pluginChanges.bannerOrder.map((id, index) => [id, index]));
+              const orderedBanner = updatedPackages
+                .filter((pkg) => bannerOrder.has(pkg.manifest.id))
+                .sort((a, b) => (bannerOrder.get(a.manifest.id) ?? 0) - (bannerOrder.get(b.manifest.id) ?? 0));
+              let cursor = 0;
+              const nextPackages = updatedPackages.map((pkg) =>
+                bannerOrder.has(pkg.manifest.id) ? orderedBanner[cursor++] : pkg);
+              const nextPlugins = {
+                ...latest.plugins,
+                disabledBuiltins: nextDisabledBuiltins,
+                packages: nextPackages,
+              };
+              const homeUnchanged = updatedHome === latest.home;
+              const pluginsUnchanged = nextDisabledBuiltins.length === latest.plugins.disabledBuiltins.length
+                && nextDisabledBuiltins.every((id, index) => id === latest.plugins.disabledBuiltins[index])
+                && nextPackages.length === latest.plugins.packages.length
+                && nextPackages.every((pkg, index) => {
+                  const prev = latest.plugins.packages[index];
+                  return prev && pkg.manifest.id === prev.manifest.id
+                    && pkg.enabled === prev.enabled
+                    && pkg.showOnBanner === prev.showOnBanner;
+                });
+              if (homeUnchanged && pluginsUnchanged) return latest;
+              return { ...latest, home: updatedHome, plugins: nextPlugins };
+            });
+          }}
           plugins={workspace.plugins} savePlugin={saveHomePlugin} onPluginIntent={handlePluginIntent} onToast={setToast}
           draft={homeDraft} setDraft={setHomeDraft}
           roots={roots} updateRoots={setRoots} openFile={setViewer} saveCourse={saveCourse}
@@ -542,7 +819,34 @@ export function App() {
       requestAnimationFrame(() => main.current?.focus({ preventScroll: true }));
     }} />}
     {quickReview && <Dialog title={quickReview.kind === 'review' ? '复习记录' : '错题记录'} onClose={() => setQuickReview(undefined)}>
-      <p>{quickReview.title}</p><time className="muted" dateTime={quickReview.date}>{quickReview.date}</time>
+      <div className="stack">
+        <p>{quickReview.title}</p>
+        <time className="muted" dateTime={quickReview.date}>{quickReview.date}</time>
+        {quickReview.anchor && <div className="panel stack">
+          <small className="muted">
+            学习锚点：{quickReview.anchor.title}
+            {quickReview.anchor.kind === 'pdf' && quickReview.anchor.page ? ` · 第 ${quickReview.anchor.page} 页` : ''}
+            {quickReview.anchor.kind === 'markdown' && quickReview.anchor.heading ? ` · ${quickReview.anchor.heading}` : ''}
+          </small>
+          {quickReview.anchor.excerpt && <p className="muted preserve-lines">{quickReview.anchor.excerpt}</p>}
+          <div className="row">
+            <button type="button" className="primary" onClick={() => {
+              const anchor = quickReview.anchor!;
+              setQuickReview(undefined);
+              setViewer({
+                id: crypto.randomUUID(),
+                rootId: anchor.location.rootId,
+                path: anchor.location.path,
+                title: anchor.title,
+                kind: anchor.kind,
+                icon: '',
+                initialPage: anchor.page,
+                initialHeading: anchor.heading,
+              });
+            }}>跳回原处</button>
+          </div>
+        </div>}
+      </div>
     </Dialog>}
     {form && <CourseForm initial={form === 'new' ? undefined : form} courses={courses}
       folders={workspace.courseExplorer?.folders}
@@ -568,8 +872,45 @@ export function App() {
         <p role="status">正在加载阅读器…</p>
       </Dialog>}>
         {viewer.kind === 'markdown'
-          ? <NoteViewer location={viewer} title={viewer.title} close={closeViewer} />
-          : <PdfViewer location={viewer} title={viewer.title} lastPage={viewingPosition?.page ?? 1}
+          ? <NoteViewer location={viewer} title={viewer.title} initialHeading={viewer.initialHeading}
+            onAddAnchor={async (kind, itemTitle, anchor) => {
+              const saved = await updateHome((latest) => ({
+                ...latest,
+                reviewItems: [
+                  ...(latest.reviewItems ?? []).slice(-299),
+                  {
+                    id: `rev_${crypto.randomUUID()}`,
+                    kind,
+                    title: itemTitle,
+                    date: localDay(new Date()),
+                    ...(course?.id ? { courseId: course.id } : {}),
+                    anchor,
+                  },
+                ],
+              }));
+              if (saved) setToast(kind === 'review' ? '已锚定并加入复习清单' : '已锚定并记入错题本');
+              return saved;
+            }}
+            close={closeViewer} />
+          : <PdfViewer location={viewer} title={viewer.title} lastPage={viewer.initialPage ?? viewingPosition?.page ?? 1}
+            onAddAnchor={async (kind, itemTitle, anchor) => {
+              const saved = await updateHome((latest) => ({
+                ...latest,
+                reviewItems: [
+                  ...(latest.reviewItems ?? []).slice(-299),
+                  {
+                    id: `rev_${crypto.randomUUID()}`,
+                    kind,
+                    title: itemTitle,
+                    date: localDay(new Date()),
+                    ...(course?.id ? { courseId: course.id } : {}),
+                    anchor,
+                  },
+                ],
+              }));
+              if (saved) setToast(kind === 'review' ? '已锚定并加入复习清单' : '已锚定并记入错题本');
+              return saved;
+            }}
             close={closeViewer} remember={async (page) => {
               if (disabled) return false;
               const previous = workspace.pdfPositions.filter(({ rootId, path }) => rootId !== viewer.rootId || path !== viewer.path);

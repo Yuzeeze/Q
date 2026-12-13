@@ -68,7 +68,7 @@ export function useWorkspace() {
             attemptedSave = true;
             current.current = await saveWorkspace(checked.data, base);
             setSnapshot(current.current);
-            if (current.current.dialogAppearanceTemporary) setError('浏览器无法保存弹窗外观。本次外观调整仅在当前页面有效。');
+            if (current.current.appearanceExtrasTemporary) setError('浏览器无法保存外观设置。本次外观调整仅在当前页面有效。');
           }
           setDraft(undefined);
           job.resolve(true);
