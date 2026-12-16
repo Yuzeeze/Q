@@ -15,7 +15,14 @@ async function generate(chat:Chat,signal:AbortSignal,update:(s:string)=>void) {
   const response = await fetch('/api/ai/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(chat),signal});
   if (!response.ok || !response.body) throw Error((await response.json()).message);
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-  let buffer = '', text = '';
+  let buffer = '', text = '', pendingTimer: number | undefined;
+  const flush = () => {
+    if (pendingTimer !== undefined) { window.clearTimeout(pendingTimer); pendingTimer = undefined; }
+    update(text);
+  };
+  const scheduleUpdate = () => {
+    if (pendingTimer === undefined) pendingTimer = window.setTimeout(flush, 50);
+  };
   try {
     while (true) {
       const chunk = await reader.read();
@@ -24,13 +31,20 @@ async function generate(chat:Chat,signal:AbortSignal,update:(s:string)=>void) {
       const lines = buffer.split('\n');
       buffer = lines.pop()!;
       for (const line of lines) {
+        if (!line.trim()) continue;
         const data = JSON.parse(line);
         if (data.error) throw Error(data.error+' ('+data.code+')');
         if (data.done && data.text) return String(data.text);
-        if (data.delta) update(text+=data.delta);
+        if (data.delta) {
+          text += data.delta;
+          scheduleUpdate();
+        }
       }
     }
-  } finally { await reader.cancel().catch(()=>{}); }
+  } finally {
+    if (pendingTimer !== undefined) window.clearTimeout(pendingTimer);
+    await reader.cancel().catch(()=>{});
+  }
 }
 
 export default function Assistant(props:Props) {
@@ -220,7 +234,7 @@ function Conversation({provider,visible,quote,insert,pageImage}:Props & {provide
         {Object.entries({'换个例子':'换成一个更简单的例子，解释刚才最关键的一步。','考考我':'请只问我一个能检验理解的问题，等我作答再点评。','练一道':'出一道同类变式题，先不要给出解答。'}).map(([label,prompt])=>
           <button key={label} onClick={()=>{setDraft(d=>d+(d?'\n':'')+prompt);composer.current?.focus();}}>{label}</button>)}
       </div>}
-      {busy && <><p className="q-question">{sent}</p><p className="q-partial">{answer||'正在思考…'}</p></>}
+      {busy && <><p className="q-question">{sent}</p><div className="q-answer"><Suspense fallback="正在排版…"><Preview text={answer||'正在思考…'}/></Suspense></div></>}
     </div>
     {notice && <small role="status">{notice}</small>}
     {error && <div className="q-failure" role="alert">{error} <button disabled={loading} onClick={()=>reload(v=>v+1)}>刷新连接</button></div>}

@@ -1166,3 +1166,6 @@ dialog .panel { margin-bottom: 0; box-shadow: none; background: color-mix(in srg
   .sliding-pill, .save-status::before, input::file-selector-button,
   .app-header, .brand-mark i, .sidebar-toggle-icon > svg, .workspace-toast { transition: none; animation: none; }
 }
+.markdown-preview .katex-display { overflow-x: auto; overflow-y: hidden; padding: .45em .1em; max-width: 100%; }
+.markdown-preview .katex { overflow-wrap: normal; word-break: normal; }
+.markdown-preview .katex-display > .katex { white-space: nowrap; }

@@ -31,7 +31,8 @@
 .q-compose:focus-within{border-color:var(--accent)}
 .q-question,.q-partial{white-space:pre-wrap}
 .q-question{background:var(--accent-soft);margin:16px 0 12px auto;border-radius:16px 16px 4px 16px;max-width:90%;width:fit-content;padding:10px 14px}
-.q-answer .markdown-preview{padding:0;border:0;background:none;max-height:none;font-size:14px}
+.q-answer{min-width:0;max-width:100%}
+.q-answer .markdown-preview{padding:0;border:0;background:none;max-height:none;font-size:14px;min-width:0;max-width:100%}
 .q-failure{color:var(--danger);overflow-wrap:anywhere}
 .reader-dialog:has(.ai-slot:not([hidden])){width:min(100rem,calc(100vw - 24px))}
 .reader-dialog:has(.ai-slot:not([hidden]))[open]{display:grid;grid-template-columns:minmax(0,1fr) clamp(330px,31vw,460px);gap:10px 16px;grid-template-rows:auto minmax(0,1fr);height:92dvh}
