@@ -15,7 +15,9 @@
     "test:e2e": "npm run build && node tests/workspace.e2e.ts",
     "prestart": "npm run build",
     "start": "node server/main.ts",
-    "serve": "node server/main.ts"
+    "serve": "node server/main.ts",
+    "desktop": "npm run build && electron electron/main.cjs",
+    "desktop:run": "electron electron/main.cjs"
   },
   "dependencies": {
     "@codemirror/lang-markdown": "6.5.2",
@@ -48,6 +50,7 @@
     "@types/node": "24.19.2",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
+    "electron": "^45.7.0",
     "playwright-core": "1.65.1",
     "typescript": "7.0.2",
     "vite": "8.3.8"

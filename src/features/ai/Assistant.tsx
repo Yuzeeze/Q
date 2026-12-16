@@ -27,6 +27,7 @@ import {
   type Provider,
 } from '../../../shared/ai.ts';
 import type { FileLocation } from '../../../shared/actions.ts';
+import { platform } from '../../platform/adapter.ts';
 import { api, message } from '../../services/api.ts';
 import './assistant.css';
 
@@ -560,7 +561,7 @@ function Conversation({
     if (path === 'disconnect' && !confirm('断开 ' + names[provider] + ' 并清除此面板中的对话？')) return;
     setError('');
     setLoading(true);
-    const tab = path === 'login' ? window.open('about:blank', '_blank') : null;
+    const tab = path === 'login' && !platform.isDesktop ? window.open('about:blank', '_blank') : null;
     if (tab) {
       tab.opener = null;
       tab.document.body.textContent = 'Q 正在打开 ChatGPT 官方授权页…';
@@ -569,7 +570,8 @@ function Conversation({
       if (path === 'login') {
         const { url } = await post<{ url: string }>('login', { reconsent: connected });
         setLogin(url);
-        if (tab) tab.location.replace(url);
+        if (platform.isDesktop) void platform.openExternal(url);
+        else if (tab) tab.location.replace(url);
       } else {
         await post(path, path === 'key' ? { provider, key } : { provider });
         setKey('');

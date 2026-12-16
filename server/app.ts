@@ -1,10 +1,11 @@
+import { timingSafeEqual } from 'node:crypto';
 import Fastify from 'fastify';
 import { registerAi } from './ai.ts';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import fastifyStatic from '@fastify/static';
 import { z } from 'zod';
-import { MAX_CONFIG_BYTES } from '../shared/workspace.ts';
+import { MAX_CONFIG_BYTES, SCHEMA_VERSION } from '../shared/workspace.ts';
 import type { Workspace } from '../shared/workspace.ts';
 import { AppError } from './filesystem.ts';
 import { createStore } from './store.ts';
@@ -65,15 +66,34 @@ function validate<T>(schema: z.ZodType<T>, input: unknown): T {
   return result.data;
 }
 
+export type SecurityAuditEvent = {
+  kind: 'auth_rejected' | 'host_rejected' | 'origin_rejected';
+  method: string;
+  url: string;
+  origin: string | null;
+};
+
 type AppOptions = {
   dataDirectory: string;
   staticDirectory?: string;
   pdfAssetDirectory?: string;
   devOrigin?: string;
   hostForTests?: string;
+  desktopToken?: string;
+  runtimeMode?: 'web' | 'dev' | 'desktop';
+  appVersion?: string;
+  onSecurityEvent?: (event: SecurityAuditEvent) => void;
   chooseLocalPath?: ChooseLocalPath;
   rssNetwork?: Pick<FetchSafePublicOptions, 'fetchFn' | 'lookupFn'>;
 };
+
+function matchesToken(expected: string, provided: unknown): boolean {
+  if (typeof provided !== 'string' || provided.length === 0) return false;
+  const expectedBuf = Buffer.from(expected, 'utf8');
+  const providedBuf = Buffer.from(provided, 'utf8');
+  if (expectedBuf.length !== providedBuf.length) return false;
+  return timingSafeEqual(expectedBuf, providedBuf);
+}
 
 export function createApp(options: AppOptions): FastifyInstance {
   const app = Fastify({ bodyLimit: MAX_CONFIG_BYTES });
@@ -108,10 +128,14 @@ export function createApp(options: AppOptions): FastifyInstance {
   app.addHook('onRequest', async (request, reply) => {
     const address = app.server.address();
     const host = options.hostForTests ?? (address && typeof address === 'object' ? '127.0.0.1:' + address.port : '');
-    if (!host || request.headers.host !== host) throw new AppError(403, 'untrusted_host', '只接受本机回环地址。');
     const origin = request.headers.origin;
+    if (!host || request.headers.host !== host) {
+      options.onSecurityEvent?.({ kind: 'host_rejected', method: request.method, url: request.url, origin: origin ?? null });
+      throw new AppError(403, 'untrusted_host', '只接受本机回环地址。');
+    }
     const trustedOrigin = options.devOrigin ?? 'http://' + host;
     if ((origin && origin !== trustedOrigin) || request.headers['sec-fetch-site'] === 'cross-site') {
+      options.onSecurityEvent?.({ kind: 'origin_rejected', method: request.method, url: request.url, origin: origin ?? null });
       throw new AppError(403, 'untrusted_origin', '请求来源不受信任。');
     }
 
@@ -121,8 +145,18 @@ export function createApp(options: AppOptions): FastifyInstance {
     reply.header('Referrer-Policy', 'no-referrer');
     reply.header('Cross-Origin-Resource-Policy', 'same-origin');
 
+    if (apiRequest && options.desktopToken) {
+      if (!matchesToken(options.desktopToken, request.headers['x-mlw-token'])) {
+        options.onSecurityEvent?.({ kind: 'auth_rejected', method: request.method, url: request.url, origin: origin ?? null });
+        throw new AppError(401, 'unauthorized', '缺少有效的桌面会话认证令牌。');
+      }
+    }
+
     if (apiRequest && !['GET', 'HEAD'].includes(request.method)) {
-      if (origin !== trustedOrigin) throw new AppError(403, 'untrusted_origin', '写入需要本应用的同源请求。');
+      if (origin !== trustedOrigin) {
+        options.onSecurityEvent?.({ kind: 'origin_rejected', method: request.method, url: request.url, origin: origin ?? null });
+        throw new AppError(403, 'untrusted_origin', '写入需要本应用的同源请求。');
+      }
       if (request.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
         throw new AppError(415, 'json_required', '写入需要 JSON 请求。');
       }
@@ -144,6 +178,13 @@ export function createApp(options: AppOptions): FastifyInstance {
     .header('Cache-Control', 'no-store')
     .type('text/html; charset=utf-8').send(runnerHtml));
   registerAi(app, options.dataDirectory);
+  app.get('/api/runtime/health', async () => ({
+    ok: true,
+    mode: options.runtimeMode ?? 'web',
+    appVersion: options.appVersion ?? '0.1.0',
+    schemaVersion: SCHEMA_VERSION,
+    pid: process.pid,
+  }));
   app.get('/api/workspace', async () => store.load());
   app.put('/api/workspace', async (request) => {
     const result = saveEnvelope.safeParse(request.body);

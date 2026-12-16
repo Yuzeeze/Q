@@ -2,3 +2,4 @@ node_modules/
 results/
 user-data/
 user-data-verify/
+user-data-mem-bench/

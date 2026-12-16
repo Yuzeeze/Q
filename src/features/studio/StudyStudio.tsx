@@ -38,6 +38,7 @@ import {
   type StudioTemplate,
 } from '../../../shared/studio.ts';
 import { courseResources, type Course, type Workspace } from '../../../shared/workspace.ts';
+import { platform } from '../../platform/adapter.ts';
 import { api, isPagesDemo, message } from '../../services/api.ts';
 import { prepareImage } from '../ai/images.ts';
 import { AskTemplateMenu } from './AskTemplateMenu.tsx';
@@ -665,7 +666,7 @@ export default function StudyStudio({
     if (action === 'disconnect' && !window.confirm(`断开 ${providerNames[provider]} 连接？`)) return;
     setAiLoading(true);
     setAiStatusMsg('');
-    const tab = action === 'login' ? window.open('about:blank', '_blank') : null;
+    const tab = action === 'login' && !platform.isDesktop ? window.open('about:blank', '_blank') : null;
     if (tab) {
       tab.opener = null;
       tab.document.body.textContent = 'Q 正在打开 ChatGPT 官方授权页…';
@@ -673,7 +674,8 @@ export default function StudyStudio({
     try {
       if (action === 'login') {
         const { url } = await postAi<{ url: string }>('login', { reconsent: connected });
-        if (tab) tab.location.replace(url);
+        if (platform.isDesktop) void platform.openExternal(url);
+        else if (tab) tab.location.replace(url);
       } else if (action === 'key') {
         await postAi('key', { provider, key: apiKeyDraft });
         setApiKeyDraft('');

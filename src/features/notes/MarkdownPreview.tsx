@@ -1,5 +1,6 @@
 import { memo, useMemo } from 'react';
 import Markdown from 'react-markdown';
+import { platform, sanitizeExternalUrl } from '../../platform/adapter.ts';
 import { mathMarkdown } from './math.ts';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
@@ -10,7 +11,7 @@ const mathRemarkPlugins = [remarkGfm, remarkMath];
 const plainRemarkPlugins = [remarkGfm];
 const mathRehypePlugins = [[rehypeKatex, { trust: false, strict: 'ignore' }]] as [typeof rehypeKatex, { trust: boolean; strict: string }][];
 const plainRehypePlugins: never[] = [];
-const allowHttpUrl = (url: string) => /^https?:\/\//iu.test(url) ? url : '';
+const allowHttpUrl = (url: string) => sanitizeExternalUrl(url) ?? '';
 
 const MarkdownPreview = memo(function MarkdownPreview({ text, enableMath = true, resolveImageSrc }: {
   text: string; enableMath?: boolean; resolveImageSrc?: (url: string) => string | undefined;
@@ -21,8 +22,25 @@ const MarkdownPreview = memo(function MarkdownPreview({ text, enableMath = true,
       const resolved = src && resolveImageSrc?.(src);
       return resolved ? <img src={resolved} alt={alt ?? ''} loading="lazy" /> : <span>{alt || '图片'}</span>;
     },
-    a: ({ href, children }: { href?: string; children?: React.ReactNode }) =>
-      href ? <a href={href} target="_blank" rel="noopener noreferrer">{children}</a> : <span>{children}</span>,
+    a: ({ href, children }: { href?: string; children?: React.ReactNode }) => {
+      const safeHref = href ? sanitizeExternalUrl(href) : null;
+      if (!safeHref) return <span>{children}</span>;
+      return (
+        <a
+          href={safeHref}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={(event) => {
+            if (platform.isDesktop) {
+              event.preventDefault();
+              void platform.openExternal(safeHref);
+            }
+          }}
+        >
+          {children}
+        </a>
+      );
+    },
   }), [resolveImageSrc]);
 
   return <article className="markdown-preview">

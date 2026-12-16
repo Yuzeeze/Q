@@ -9,6 +9,7 @@ import { matchesCourse } from '../services/navigation.ts';
 import { message } from '../services/api.ts';
 import { searchQuickFiles } from '../services/quickSearch.ts';
 import { searchCachedRss } from '../features/home/rssApi.ts';
+import { platform } from '../platform/adapter.ts';
 import { Dialog } from './Dialog.tsx';
 
 type ReviewItem = NonNullable<Home['reviewItems']>[number];
@@ -110,7 +111,7 @@ export function QuickJump({ courses, commands = [], currentId, reviews, close, s
   }));
   const rss: PaletteEntry[] = fileQuery ? searchCachedRss(fileQuery).map((item) => ({
     kind: 'other', id: 'rss:' + item.id, title: item.title, description: item.source,
-    group: 'RSS', run: () => { window.open(item.url, '_blank', 'noopener,noreferrer'); },
+    group: 'RSS', run: () => { void platform.openExternal(item.url); },
   })) : [];
   const results: PaletteEntry[] = library ? records : intent ? [] : [...matchedCourses, ...tasks, ...matchedCommands, ...records, ...documents, ...rss];
   const index = Math.min(active, Math.max(0, results.length - 1));

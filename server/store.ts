@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { MAX_CONFIG_BYTES, snapshotSchema, workspaceSchema } from '../shared/workspace.ts';
+import { MAX_CONFIG_BYTES, SCHEMA_VERSION, snapshotSchema, workspaceSchema } from '../shared/workspace.ts';
 import type { Snapshot, Workspace } from '../shared/workspace.ts';
 import { AppError, atomicWrite, hasCode, withWriteLock } from './filesystem.ts';
 import { createDemo } from './demo.ts';
@@ -26,6 +26,14 @@ export function createStore(directory: string) {
       parsed = JSON.parse(bytes.toString('utf8'));
     } catch {
       throw new AppError(500, 'corrupt_workspace', 'workspace.json 不是有效的 JSON。原文件已保留，请检查文件或备份。');
+    }
+    const rawSchemaVersion = (parsed as { workspace?: { schemaVersion?: unknown } } | null)?.workspace?.schemaVersion;
+    if (typeof rawSchemaVersion === 'number' && rawSchemaVersion > SCHEMA_VERSION) {
+      throw new AppError(
+        409,
+        'newer_schema_version',
+        `检测到更高版本的数据结构（schemaVersion=${rawSchemaVersion}，当前仅支持 ${SCHEMA_VERSION}）。为保护数据已拒绝读写，请升级 Q 后再打开。`,
+      );
     }
     const result = snapshotSchema.safeParse(parsed);
     if (!result.success) {
