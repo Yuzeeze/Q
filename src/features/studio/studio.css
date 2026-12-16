@@ -473,6 +473,66 @@
   background: var(--canvas);
 }
 
+/* Stage 2.1: Embedded Web & Video Surface inside Studio Reader Pane */
+.studio-web-pane {
+  background: var(--surface);
+}
+
+.studio-web-toolbar {
+  gap: 8px;
+}
+
+.studio-web-url {
+  flex: 1;
+  min-width: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  padding: 3px 8px;
+  border-radius: 8px;
+  background: var(--canvas);
+  border: 1px solid var(--border);
+}
+
+.studio-web-time-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 99px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.studio-web-stage {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+  background: var(--canvas);
+}
+
+.studio-web-freeze {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  user-select: none;
+  pointer-events: none;
+}
+
+@keyframes studio-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.studio-shell .is-spinning {
+  animation: studio-spin 0.9s linear infinite;
+}
+
 .studio-empty-reader {
   flex: 1;
   display: grid;

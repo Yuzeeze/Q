@@ -121,7 +121,7 @@
   }
   .course-view .widget-content { padding: 12px 14px; }
   .course-view .widget-controls { gap: var(--desktop-space-1); }
-  .course-view .widget-controls button, .course-view .widget-content .resource-copy {
+  .course-view .widget-controls button, .course-view .widget-content .resource-copy, .course-view .widget-content .resource-external {
     min-height: 1.6rem;
     font-size: var(--desktop-caption);
   }

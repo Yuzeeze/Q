@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   BookOpen,
@@ -6,6 +6,7 @@ import {
   ChevronRight,
   FileText,
   FolderOpen,
+  Globe,
   ImagePlus,
   LayoutGrid,
   Maximize2,
@@ -40,22 +41,42 @@ import {
 import { courseResources, type Course, type Workspace } from '../../../shared/workspace.ts';
 import { platform } from '../../platform/adapter.ts';
 import { api, isPagesDemo, message } from '../../services/api.ts';
+import { useBeforeUnloadWarning } from '../../services/useBeforeUnloadWarning.ts';
 import { prepareImage } from '../ai/images.ts';
 import { AskTemplateMenu } from './AskTemplateMenu.tsx';
 import { NoteCardWindow } from './NoteCardWindow.tsx';
 import { QaCardWindow } from './QaCardWindow.tsx';
-import { StudioNotePane, type StudioNoteHandle } from './StudioNotePane.tsx';
-import { StudioPdfPane, type StudioPdfHandle } from './StudioPdfPane.tsx';
+import { rectsOverlap } from './rectOverlap.ts';
+import { StudioNotePane, type NoteSessionSnapshot, type StudioNoteHandle } from './StudioNotePane.tsx';
+import { StudioPdfPane, type PdfSessionSnapshot, type StudioPdfHandle } from './StudioPdfPane.tsx';
+import { StudioWebPane, type WebSessionSnapshot } from './StudioWebPane.tsx';
 import './studio.css';
 
 type ReviewAnchor = NonNullable<NonNullable<Home['reviewItems']>[number]['anchor']>;
 
-export interface StudioDocumentRef {
-  kind: 'markdown' | 'pdf';
-  rootId: string;
-  path: string;
-  title: string;
-  page?: number;
+export type StudioDocumentRef =
+  | {
+      kind: 'markdown';
+      rootId: string;
+      path: string;
+      title: string;
+    }
+  | {
+      kind: 'pdf';
+      rootId: string;
+      path: string;
+      title: string;
+      page?: number;
+    }
+  | {
+      kind: 'web';
+      resourceId: string;
+      url: string;
+      title: string;
+    };
+
+export function studioDocKey(doc: StudioDocumentRef): string {
+  return doc.kind === 'web' ? `web:${doc.resourceId}` : `${doc.kind}:${doc.rootId}/${doc.path}`;
 }
 
 const providerNames: Record<Provider, string> = {
@@ -118,21 +139,28 @@ export default function StudyStudio({
   roots,
   pdfPositions,
   initialDoc,
+  appOccluded = false,
   onRememberPdf,
   onAddAnchor,
+  onOpenQuickJump,
+  onDirtyNotesChange,
   onExit,
 }: {
   course?: Course;
   roots: RootGrant[];
   pdfPositions: Workspace['pdfPositions'];
   initialDoc?: StudioDocumentRef;
+  appOccluded?: boolean;
   onRememberPdf?: (rootId: string, path: string, page: number) => void;
   onAddAnchor?: (kind: 'review' | 'mistake', itemTitle: string, anchor: ReviewAnchor) => Promise<boolean>;
+  onOpenQuickJump?: () => void;
+  onDirtyNotesChange?: (dirtyTitles: string[]) => void;
   onExit: () => void;
 }) {
   const courseKey = sanitizeCourseKey(course?.id ?? 'global');
   const [studio, setStudio] = useState<StudioState>(() => defaultStudioState(courseKey));
-  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'local-only'>('idle');
+  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'local-only' | 'blocked'>('idle');
+  const [studioLoadBlocked, setStudioLoadBlocked] = useState('');
 
   // Layout panels
   const [dirOpen, setDirOpen] = useState(true);
@@ -143,7 +171,7 @@ export default function StudyStudio({
   const [readerWidth, setReaderWidth] = useState(520);
   const [readerFontPx, setReaderFontPx] = useState(15);
 
-  // Active document & file browsing
+  // Active document & file browsing (web resources are first-class alongside Markdown & PDF in Desktop mode)
   const courseDocs = useMemo<StudioDocumentRef[]>(() => {
     if (!course) return [];
     const docs: StudioDocumentRef[] = [];
@@ -154,6 +182,11 @@ export default function StudyStudio({
         if (seen.has(key)) continue;
         seen.add(key);
         docs.push({ kind: res.kind, rootId: res.rootId, path: res.path, title: res.title });
+      } else if (platform.isDesktop && res.kind === 'web') {
+        const key = `web:${res.id}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        docs.push({ kind: 'web', resourceId: res.id, url: res.url, title: res.title });
       }
     }
     return docs;
@@ -167,6 +200,18 @@ export default function StudyStudio({
   const [rootLoading, setRootLoading] = useState(false);
   const [rootError, setRootError] = useState('');
   const [collapsedDirs, setCollapsedDirs] = useState<Record<string, boolean>>({});
+
+  // Per-course in-session reading state caches (Markdown draft/scroll, PDF page/zoom/scroll, Web url/time)
+  const noteSessionsRef = useRef(new Map<string, NoteSessionSnapshot>());
+  const pdfSessionsRef = useRef(new Map<string, PdfSessionSnapshot>());
+  const webSessionsRef = useRef(new Map<string, WebSessionSnapshot>());
+  const [dirtyNoteTitles, setDirtyNoteTitles] = useState<Record<string, string>>({});
+
+  // Strategy C primary / Strategy A fallback overlap geometry tracking
+  const [webViewportRect, setWebViewportRect] = useState<DOMRect | null>(null);
+  const tplPopoverRef = useRef<HTMLDivElement>(null);
+  const aiPopoverRef = useRef<HTMLDivElement>(null);
+  const [popoverOverlapsWeb, setPopoverOverlapsWeb] = useState(false);
 
   // AI provider connection
   const [provider, setProvider] = useState<Provider>('chatgpt');
@@ -192,6 +237,10 @@ export default function StudyStudio({
 
   const activeRuns = useRef(new Map<string, AbortController>());
   const saveTimer = useRef<number | undefined>(undefined);
+  const pendingSaveStateRef = useRef<StudioState | null>(null);
+  const activeCourseKeyRef = useRef(courseKey);
+  const prevCourseKeyRef = useRef(courseKey);
+  const studioLoadBlockedRef = useRef(false);
   const noteHandle = useRef<StudioNoteHandle>(null);
   const pdfHandle = useRef<StudioPdfHandle>(null);
   const imagePicker = useRef<HTMLInputElement>(null);
@@ -199,28 +248,69 @@ export default function StudyStudio({
   const panDrag = useRef<{ sx: number; sy: number; vx: number; vy: number; id: number } | null>(null);
   const studioRef = useRef(studio);
   studioRef.current = studio;
+  studioLoadBlockedRef.current = Boolean(studioLoadBlocked);
+
+  const dirtyList = useMemo(() => Object.values(dirtyNoteTitles), [dirtyNoteTitles]);
+  useBeforeUnloadWarning(dirtyList.length > 0);
+  useEffect(() => {
+    onDirtyNotesChange?.(dirtyList);
+  }, [dirtyList, onDirtyNotesChange]);
+  useEffect(() => () => { onDirtyNotesChange?.([]); }, [onDirtyNotesChange]);
 
   const gpt = provider === 'chatgpt';
   const connected = account?.status === 'connected';
   const aiReady = Boolean(connected && (!gpt || account?.sharing) && model);
 
-  // Sync activeDoc when initialDoc changes
+  // Sync activeDoc when initialDoc explicitly changes (e.g. opened from CoursePage / modal reader)
+  const initialDocKey = initialDoc ? studioDocKey(initialDoc) : '';
   useEffect(() => {
     if (initialDoc) {
       setActiveDoc(initialDoc);
       setReaderOpen(true);
-    } else if (!activeDoc && courseDocs.length > 0) {
-      setActiveDoc(courseDocs[0]);
+      setPendingMenu(null);
     }
-  }, [initialDoc, courseDocs]);
+  }, [initialDocKey]);
 
-  // Load DPAPI-encrypted studio state for this course
+  const flushPendingSave = useCallback(() => {
+    if (saveTimer.current) {
+      window.clearTimeout(saveTimer.current);
+      saveTimer.current = undefined;
+    }
+    const pending = pendingSaveStateRef.current;
+    pendingSaveStateRef.current = null;
+    if (pending && !isPagesDemo && !studioLoadBlockedRef.current) {
+      void api('/api/studio/save', 'POST', { state: pending }).catch(() => undefined);
+    }
+  }, []);
+
+  // Load DPAPI-encrypted studio state for this course & rigorously isolate state across courseKey changes
   useEffect(() => {
     let active = true;
+    const switchedCourse = prevCourseKeyRef.current !== courseKey;
+    prevCourseKeyRef.current = courseKey;
+
+    if (switchedCourse) {
+      // Flush any pending save belonging to the PREVIOUS course before switching context
+      flushPendingSave();
+      noteSessionsRef.current.clear();
+      pdfSessionsRef.current.clear();
+      webSessionsRef.current.clear();
+      setDirtyNoteTitles({});
+      setImageByCard({});
+      setPendingMenu(null);
+      setHoverPreview(null);
+      void platform.studyWeb?.releaseAll().catch(() => undefined);
+      setStudio(defaultStudioState(courseKey));
+      setActiveDoc(initialDoc ?? courseDocs[0]);
+    }
+
+    activeCourseKeyRef.current = courseKey;
     activeRuns.current.forEach((ctrl) => ctrl.abort());
     activeRuns.current.clear();
     setStreamingByCard({});
     setErrorByCard({});
+    setStudioLoadBlocked('');
+
     if (isPagesDemo) {
       setStudio(defaultStudioState(courseKey));
       setSaveState('local-only');
@@ -228,29 +318,100 @@ export default function StudyStudio({
     }
     void api<StudioState>('/api/studio/load', 'POST', { courseId: courseKey }).then(
       (loaded) => {
-        if (!active) return;
-        setStudio(loaded);
+        if (!active || activeCourseKeyRef.current !== courseKey) return;
+        setStudio((prev) => {
+          if (prev.courseId !== courseKey || prev.cards.length === 0) return loaded;
+          const loadedIds = new Set(loaded.cards.map((c) => c.id));
+          const extra = prev.cards.filter((c) => !loadedIds.has(c.id));
+          return extra.length > 0 ? { ...loaded, cards: [...loaded.cards, ...extra] } : loaded;
+        });
         setSaveState('saved');
       },
-      () => {
-        if (!active) return;
+      (err) => {
+        if (!active || activeCourseKeyRef.current !== courseKey) return;
+        // Non-destructive guard: NEVER silently reset to empty and overwrite an incompatible/unreadable file!
         setStudio(defaultStudioState(courseKey));
-        setSaveState('local-only');
+        setStudioLoadBlocked(message(err));
+        setSaveState('blocked');
       },
     );
     return () => { active = false; };
-  }, [courseKey]);
+  }, [courseKey, flushPendingSave]);
+
+  // Ensure initial fallback doc is selected on first mount if activeDoc is unset
+  useEffect(() => {
+    if (!activeDoc && courseDocs.length > 0) {
+      setActiveDoc(courseDocs[0]);
+    }
+  }, [activeDoc, courseDocs]);
+
+  // Clean up live WebContentsViews, pending saves, and active streams on StudyStudio unmount
+  useEffect(() => () => {
+    flushPendingSave();
+    activeRuns.current.forEach((ctrl) => ctrl.abort());
+    activeRuns.current.clear();
+    void platform.studyWeb?.releaseAll().catch(() => undefined);
+  }, [flushPendingSave]);
+
+  // Listen for shortcuts forwarded from embedded WebContentsView (Ctrl+K, non-fullscreen Escape)
+  useEffect(() => {
+    const studyWeb = platform.studyWeb;
+    if (!studyWeb) return;
+    return studyWeb.onEvent((evt) => {
+      if (evt.type !== 'shortcut') return;
+      if (evt.key === 'Ctrl+K') {
+        onOpenQuickJump?.();
+      } else if (evt.key === 'Escape') {
+        setPendingMenu(null);
+        setTplMenuOpen(false);
+        setAiMenuOpen(false);
+      }
+    });
+  }, [onOpenQuickJump]);
+
+  // Strategy C primary / Strategy A fallback: measure ONLY actual DOM popover intersection with web viewport
+  useLayoutEffect(() => {
+    if (!webViewportRect || (!tplMenuOpen && !aiMenuOpen)) {
+      setPopoverOverlapsWeb(false);
+      return;
+    }
+    const check = () => {
+      const tplHit = tplMenuOpen && rectsOverlap(tplPopoverRef.current?.getBoundingClientRect(), webViewportRect);
+      const aiHit = aiMenuOpen && rectsOverlap(aiPopoverRef.current?.getBoundingClientRect(), webViewportRect);
+      setPopoverOverlapsWeb(Boolean(tplHit || aiHit));
+    };
+    const raf = window.requestAnimationFrame(check);
+    return () => window.cancelAnimationFrame(raf);
+  }, [tplMenuOpen, aiMenuOpen, webViewportRect, readerWidth, readerMax, dirWidth]);
 
   const saveSeqRef = useRef(0);
   const persistStudio = useCallback((next: StudioState, immediate = false) => {
-    if (isPagesDemo) return;
+    if (isPagesDemo || studioLoadBlockedRef.current) return;
+    if (next.courseId !== activeCourseKeyRef.current) return;
     if (saveTimer.current) window.clearTimeout(saveTimer.current);
+    pendingSaveStateRef.current = next;
     const seq = ++saveSeqRef.current;
+    const targetCourseKey = next.courseId;
     const run = () => {
+      pendingSaveStateRef.current = null;
+      if (studioLoadBlockedRef.current) return;
       setSaveState('saving');
       void api('/api/studio/save', 'POST', { state: next }).then(
-        () => { if (seq === saveSeqRef.current) setSaveState('saved'); },
-        () => { if (seq === saveSeqRef.current) setSaveState('local-only'); },
+        () => {
+          if (seq === saveSeqRef.current && activeCourseKeyRef.current === targetCourseKey) {
+            setSaveState('saved');
+          }
+        },
+        (err) => {
+          if (seq === saveSeqRef.current && activeCourseKeyRef.current === targetCourseKey) {
+            if (message(err).includes('不兼容') || message(err).includes('更高版本')) {
+              setStudioLoadBlocked(message(err));
+              setSaveState('blocked');
+            } else {
+              setSaveState('local-only');
+            }
+          }
+        },
       );
     };
     if (immediate) run();
@@ -399,7 +560,9 @@ export default function StudyStudio({
           );
         })}
         {node.files.map((f) => {
-          const active = activeDoc?.rootId === selectedRootId && activeDoc?.path === f.path;
+          const active = activeDoc?.kind !== 'web' && activeDoc?.rootId === selectedRootId && activeDoc?.path === f.path;
+          const itemKey = `${f.kind}:${selectedRootId}/${f.path}`;
+          const isDirty = Boolean(dirtyNoteTitles[itemKey]);
           return (
             <button
               key={f.path}
@@ -407,12 +570,13 @@ export default function StudyStudio({
               className={`studio-dir-item ${active ? 'is-active' : ''}`}
               title={f.path}
               onClick={() => {
+                setPendingMenu(null);
                 setActiveDoc({ kind: f.kind, rootId: selectedRootId, path: f.path, title: f.name });
                 setReaderOpen(true);
               }}
             >
               {f.kind === 'pdf' ? <BookOpen size={14} /> : <FileText size={14} />}
-              <span>{f.name}</span>
+              <span>{f.name}{isDirty ? ' · 未保存' : ''}</span>
             </button>
           );
         })}
@@ -445,6 +609,7 @@ export default function StudyStudio({
         setAiMenuOpen(true);
         return;
       }
+      const runCourseKey = activeCourseKeyRef.current;
       activeRuns.current.get(cardId)?.abort();
       const ctrl = new AbortController();
       activeRuns.current.set(cardId, ctrl);
@@ -463,10 +628,14 @@ export default function StudyStudio({
             ...(image ? { images: [image] } : {}),
           },
           ctrl.signal,
-          (partial) => setStreamingByCard((prev) => ({ ...prev, [cardId]: partial })),
+          (partial) => {
+            if (activeCourseKeyRef.current !== runCourseKey) return;
+            setStreamingByCard((prev) => ({ ...prev, [cardId]: partial }));
+          },
         );
+        if (activeCourseKeyRef.current !== runCourseKey || ctrl.signal.aborted) return;
         updateStudio(
-          (prev) => ({
+          (prev) => (prev.courseId !== runCourseKey ? prev : {
             ...prev,
             cards: prev.cards.map((c) =>
               c.id === cardId
@@ -490,16 +659,18 @@ export default function StudyStudio({
           });
         }
       } catch (err) {
-        if (!ctrl.signal.aborted) {
+        if (!ctrl.signal.aborted && activeCourseKeyRef.current === runCourseKey) {
           setErrorByCard((prev) => ({ ...prev, [cardId]: message(err) }));
         }
       } finally {
-        activeRuns.current.delete(cardId);
-        setStreamingByCard((prev) => {
-          const next = { ...prev };
-          delete next[cardId];
-          return next;
-        });
+        if (activeRuns.current.get(cardId) === ctrl) activeRuns.current.delete(cardId);
+        if (activeCourseKeyRef.current === runCourseKey) {
+          setStreamingByCard((prev) => {
+            const next = { ...prev };
+            delete next[cardId];
+            return next;
+          });
+        }
       }
     },
     [aiReady, provider, model, updateStudio],
@@ -623,6 +794,7 @@ export default function StudyStudio({
         setReaderOpen(true);
         const sameDoc = activeDoc && activeDoc.kind === source.surface && activeDoc.rootId === source.rootId && activeDoc.path === source.path;
         if (!sameDoc) {
+          setPendingMenu(null);
           setActiveDoc({
             kind: source.surface,
             rootId: source.rootId,
@@ -705,12 +877,24 @@ export default function StudyStudio({
     ? (activeDoc.page ?? pdfPositions.find((p) => p.rootId === activeDoc.rootId && p.path === activeDoc.path)?.page ?? 1)
     : 1;
 
+  const activeDocKeyStr = activeDoc ? studioDocKey(activeDoc) : '';
+  const askMenuOverlapsWeb = Boolean(pendingMenu && rectsOverlap(pendingMenu.rect, webViewportRect));
+  const webOccluded = Boolean(appOccluded || popoverOverlapsWeb || askMenuOverlapsWeb);
+
+  function handleRequestExit() {
+    if (dirtyList.length > 0) {
+      const ok = window.confirm(`以下笔记有未保存的草稿：${dirtyList.join('、')}。\n确认放弃未保存修改并返回课程？`);
+      if (!ok) return;
+    }
+    onExit();
+  }
+
   return (
     <div className="studio-shell" aria-label="AI 精读思考画布">
       {/* Top Studio Bar */}
       <header className="studio-topbar">
         <div className="studio-topbar-group">
-          <button type="button" className="quiet-button" onClick={onExit}>
+          <button type="button" className="quiet-button" onClick={handleRequestExit}>
             <ArrowLeft size={15} /> 返回课程
           </button>
           <strong className="studio-heading">
@@ -763,7 +947,7 @@ export default function StudyStudio({
               <SlidersHorizontal size={14} /> 模板
             </button>
             {tplMenuOpen && (
-              <div className="studio-popover studio-tpl-popover" role="region" aria-label="划词提问模板设置">
+              <div ref={tplPopoverRef} className="studio-popover studio-tpl-popover" role="region" aria-label="划词提问模板设置">
                 <div className="studio-pop-head">
                   <strong>划词提问模板</strong>
                   <button type="button" className="quiet-button" onClick={() => setTplMenuOpen(false)}>关闭</button>
@@ -842,7 +1026,7 @@ export default function StudyStudio({
               <span>{aiReady ? `${providerNames[provider]} · ${model}` : `连接 ${providerNames[provider]}`}</span>
             </button>
             {aiMenuOpen && (
-              <div className="studio-popover studio-ai-popover" role="region" aria-label="AI 模型与账号连接">
+              <div ref={aiPopoverRef} className="studio-popover studio-ai-popover" role="region" aria-label="AI 模型与账号连接">
                 <div className="studio-pop-head">
                   <strong>模型与授权</strong>
                   <button type="button" className="quiet-button" onClick={() => setAiMenuOpen(false)}>关闭</button>
@@ -893,10 +1077,23 @@ export default function StudyStudio({
           </div>
 
           <span className="studio-save-pill" role="status">
-            {saveState === 'saving' ? '保存中…' : saveState === 'saved' ? '画布已加密保存' : saveState === 'local-only' ? '本机临时会话' : ''}
+            {saveState === 'saving'
+              ? '保存中…'
+              : saveState === 'saved'
+                ? '画布已加密保存'
+                : saveState === 'blocked'
+                  ? '只读保护（兼容拦截）'
+                  : saveState === 'local-only'
+                    ? '本机临时会话'
+                    : ''}
           </span>
         </div>
       </header>
+      {studioLoadBlocked && (
+        <div className="studio-doc-banner is-error" role="alert">
+          {studioLoadBlocked}
+        </div>
+      )}
 
       {/* Main 3-Zone Workspace: Directory | Reader | Spatial Thinking Canvas */}
       <div className="studio-body">
@@ -917,19 +1114,26 @@ export default function StudyStudio({
                   <section className="studio-dir-section">
                     <div className="studio-dir-label">本课绑定资料</div>
                     {courseDocs.map((doc) => {
-                      const active = activeDoc?.rootId === doc.rootId && activeDoc?.path === doc.path && activeDoc?.kind === doc.kind;
+                      const key = studioDocKey(doc);
+                      const active = activeDocKeyStr === key;
+                      const isDirty = Boolean(dirtyNoteTitles[key]);
                       return (
                         <button
-                          key={`${doc.kind}:${doc.rootId}/${doc.path}`}
+                          key={key}
                           type="button"
                           className={`studio-dir-item ${active ? 'is-active' : ''}`}
                           onClick={() => {
+                            setPendingMenu(null);
                             setActiveDoc(doc);
                             setReaderOpen(true);
                           }}
                         >
-                          {doc.kind === 'pdf' ? <BookOpen size={14} /> : <FileText size={14} />}
-                          <span>{doc.title}</span>
+                          {doc.kind === 'web'
+                            ? <Globe size={14} />
+                            : doc.kind === 'pdf'
+                              ? <BookOpen size={14} />
+                              : <FileText size={14} />}
+                          <span>{doc.title}{isDirty ? ' · 未保存' : ''}</span>
                         </button>
                       );
                     })}
@@ -1065,26 +1269,59 @@ export default function StudyStudio({
             {activeDoc ? (
               activeDoc.kind === 'markdown' ? (
                 <StudioNotePane
+                  key={activeDocKeyStr}
                   location={{ rootId: activeDoc.rootId, path: activeDoc.path }}
                   title={activeDoc.title}
                   cards={studio.cards}
                   fontPx={readerFontPx}
                   handleRef={noteHandle}
+                  sessionState={noteSessionsRef.current.get(activeDocKeyStr)}
+                  onSessionChange={(snap) => {
+                    noteSessionsRef.current.set(activeDocKeyStr, snap);
+                    setDirtyNoteTitles((prev) => {
+                      const had = activeDocKeyStr in prev;
+                      if (snap.dirty && prev[activeDocKeyStr] === snap.title) return prev;
+                      if (!snap.dirty && !had) return prev;
+                      const next = { ...prev };
+                      if (snap.dirty) next[activeDocKeyStr] = snap.title;
+                      else delete next[activeDocKeyStr];
+                      return next;
+                    });
+                  }}
                   onSelectAsk={(payload) => setPendingMenu(payload)}
                   onOpenCard={focusAndOpenCard}
                   onHoverPreview={setHoverPreview}
                 />
-              ) : (
+              ) : activeDoc.kind === 'pdf' ? (
                 <StudioPdfPane
+                  key={activeDocKeyStr}
                   location={{ rootId: activeDoc.rootId, path: activeDoc.path }}
                   title={activeDoc.title}
                   initialPage={activePdfSavedPage}
                   cards={studio.cards}
                   handleRef={pdfHandle}
+                  sessionState={pdfSessionsRef.current.get(activeDocKeyStr)}
+                  onSessionChange={(snap) => {
+                    pdfSessionsRef.current.set(activeDocKeyStr, snap);
+                  }}
                   onRememberPage={(p) => onRememberPdf?.(activeDoc.rootId, activeDoc.path, p)}
                   onSelectAsk={(payload) => setPendingMenu(payload)}
                   onOpenCard={focusAndOpenCard}
                   onHoverPreview={setHoverPreview}
+                />
+              ) : (
+                <StudioWebPane
+                  key={activeDocKeyStr}
+                  viewKey={`${courseKey}:${activeDoc.resourceId}`}
+                  url={activeDoc.url}
+                  title={activeDoc.title}
+                  layoutKey={`${dirOpen}:${dirWidth}:${readerWidth}:${readerMax}`}
+                  sessionState={webSessionsRef.current.get(activeDocKeyStr)}
+                  occluded={webOccluded}
+                  onSessionChange={(snap) => {
+                    webSessionsRef.current.set(activeDocKeyStr, snap);
+                  }}
+                  onViewportRectChange={setWebViewportRect}
                 />
               )
             ) : (

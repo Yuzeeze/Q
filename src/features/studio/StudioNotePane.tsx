@@ -20,6 +20,16 @@ export interface StudioNoteHandle {
   canWrite: () => boolean;
 }
 
+export interface NoteSessionSnapshot {
+  draft: string;
+  loadedText: string;
+  loadedVersion: string;
+  editing: boolean;
+  scrollTop: number;
+  dirty: boolean;
+  title: string;
+}
+
 function cardPreviewText(card: StudioCard): string {
   if (card.kind === 'note') return card.noteText?.trim() || '（空便签）';
   const lastAssistant = [...card.messages].reverse().find((m) => m.role === 'assistant');
@@ -56,6 +66,8 @@ export function StudioNotePane({
   cards,
   fontPx,
   handleRef,
+  sessionState,
+  onSessionChange,
   onSelectAsk,
   onOpenCard,
   onHoverPreview,
@@ -65,13 +77,15 @@ export function StudioNotePane({
   cards: StudioCard[];
   fontPx: number;
   handleRef?: Ref<StudioNoteHandle>;
+  sessionState?: NoteSessionSnapshot;
+  onSessionChange?: (snapshot: NoteSessionSnapshot) => void;
   onSelectAsk: (payload: { rect: DOMRect; source: StudioSource }) => void;
   onOpenCard: (cardId: string) => void;
   onHoverPreview: (info: { text: string; x: number; y: number } | null) => void;
 }) {
   const [loaded, setLoaded] = useState<NoteDocument>();
-  const [draft, setDraft] = useState('');
-  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(sessionState?.draft ?? '');
+  const [editing, setEditing] = useState(sessionState?.editing ?? false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [feedback, setFeedback] = useState('');
@@ -80,6 +94,12 @@ export function StudioNotePane({
   const previewRef = useRef<HTMLDivElement>(null);
   const editorHostRef = useRef<HTMLDivElement>(null);
   const editorViewRef = useRef<EditorView | null>(null);
+  const scrollTopRef = useRef<number>(sessionState?.scrollTop ?? 0);
+  const restoredScrollRef = useRef(false);
+  const initialSessionRef = useRef(sessionState);
+  initialSessionRef.current = sessionState;
+  const onSessionRef = useRef(onSessionChange);
+  onSessionRef.current = onSessionChange;
   const dirty = !!loaded && draft !== loaded.text;
 
   const docHighlights = useMemo<InlineHighlightSpec[]>(
@@ -95,17 +115,29 @@ export function StudioNotePane({
     [cards, location.rootId, location.path],
   );
 
-  // Load Markdown note
+  // Load Markdown note while preserving any unsaved session draft & scroll position
   useEffect(() => {
     let active = true;
+    const saved = initialSessionRef.current;
     setError('');
     setFeedback('');
     setConflicted(false);
+    setEditing(saved?.editing ?? false);
+    scrollTopRef.current = saved?.scrollTop ?? 0;
+    restoredScrollRef.current = false;
     void loadNote(location).then(
       (doc) => {
         if (!active) return;
         setLoaded(doc);
-        setDraft(doc.text);
+        if (saved && saved.dirty) {
+          setDraft(saved.draft);
+          if (saved.loadedVersion && saved.loadedVersion !== doc.version) {
+            setConflicted(true);
+            setFeedback('已保留未保存草稿；磁盘上的原笔记已变化，请核对后重新加载或另存。');
+          }
+        } else {
+          setDraft(doc.text);
+        }
       },
       (err) => {
         if (active) setError(message(err));
@@ -113,6 +145,33 @@ export function StudioNotePane({
     );
     return () => { active = false; };
   }, [location.rootId, location.path]);
+
+  // Restore reading scroll position AFTER loaded Markdown DOM has actually committed
+  useEffect(() => {
+    if (!loaded || editing || restoredScrollRef.current || scrollTopRef.current <= 0) return;
+    const target = scrollTopRef.current;
+    restoredScrollRef.current = true;
+    const apply = () => {
+      if (previewRef.current) previewRef.current.scrollTop = target;
+    };
+    apply();
+    const raf = window.requestAnimationFrame(apply);
+    return () => window.cancelAnimationFrame(raf);
+  }, [loaded, editing]);
+
+  // Report live session snapshot to StudyStudio so switching docs preserves draft, mode & scrollTop
+  useEffect(() => {
+    if (!loaded) return;
+    onSessionRef.current?.({
+      draft,
+      loadedText: loaded.text,
+      loadedVersion: loaded.version,
+      editing,
+      scrollTop: scrollTopRef.current,
+      dirty: draft !== loaded.text,
+      title,
+    });
+  }, [loaded, draft, editing, title]);
 
   // Mount CodeMirror only when editing mode is toggled on
   useEffect(() => {
@@ -267,6 +326,20 @@ export function StudioNotePane({
           ref={previewRef}
           className="studio-reader-scroll"
           style={{ fontSize: `${fontPx}px` }}
+          onScroll={(event) => {
+            scrollTopRef.current = event.currentTarget.scrollTop;
+            if (loaded) {
+              onSessionRef.current?.({
+                draft,
+                loadedText: loaded.text,
+                loadedVersion: loaded.version,
+                editing,
+                scrollTop: scrollTopRef.current,
+                dirty: draft !== loaded.text,
+                title,
+              });
+            }
+          }}
           onClick={(event) => {
             const hit = findMarkedCard(event.target);
             if (!hit) return;

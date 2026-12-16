@@ -97,11 +97,126 @@ function isAllowedThirdPartyNavigationUrl(rawUrl) {
 }
 
 function isTrustedShellOrigin(rawUrl, trustedOrigin) {
+  if (!rawUrl || !trustedOrigin) return false;
   try {
     return new URL(rawUrl).origin === trustedOrigin;
   } catch {
     return false;
   }
+}
+
+function isTrustedShellSubframeUrl(rawUrl, trustedOrigin) {
+  if (!rawUrl) return false;
+  if (rawUrl === 'about:blank') return true;
+  if (!trustedOrigin) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.origin === trustedOrigin && parsed.pathname === '/plugin-runtime';
+  } catch {
+    return false;
+  }
+}
+
+function stripHeaderCaseInsensitive(headers, targetLowerName) {
+  const out = {};
+  if (!headers || typeof headers !== 'object') return out;
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === targetLowerName) continue;
+    out[key] = value;
+  }
+  return out;
+}
+
+function getHeaderCaseInsensitive(headers, targetLowerName) {
+  if (!headers || typeof headers !== 'object') return undefined;
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === targetLowerName) return value;
+  }
+  return undefined;
+}
+
+/**
+ * Strictly determines whether Electron main process may inject X-MLW-Token into a request.
+ * Enforces: trusted WebContents, mainFrame-only (rejects subframes/iframes), trusted shell URL,
+ * exact initiatorOrigin, exact Origin/Sec-Fetch-Site/Referer headers, exact target origin,
+ * /api/ path scope, and explicit denial on any redirected request.
+ */
+function evaluateDesktopTokenInjection(details, context) {
+  if (!context || !context.trustedOrigin || !context.desktopToken || !context.shellWebContentsId) {
+    return { inject: false, reason: 'missing_context' };
+  }
+  if (!details || typeof details !== 'object') {
+    return { inject: false, reason: 'missing_details' };
+  }
+  if (context.wasRedirected) {
+    return { inject: false, reason: 'redirected_request_denied' };
+  }
+  if (details.webContentsId !== context.shellWebContentsId) {
+    return { inject: false, reason: 'untrusted_webcontents' };
+  }
+  if (!isTrustedShellOrigin(context.shellCurrentUrl, context.trustedOrigin)) {
+    return { inject: false, reason: 'untrusted_shell_url' };
+  }
+
+  const frame = details.frame;
+  const mainFrame = context.shellMainFrame;
+  if (!frame || !mainFrame) {
+    return { inject: false, reason: 'missing_frame' };
+  }
+  const sameMainFrame = frame === mainFrame
+    || (
+      typeof frame.processId === 'number'
+      && typeof frame.routingId === 'number'
+      && frame.processId === mainFrame.processId
+      && frame.routingId === mainFrame.routingId
+    );
+  if (!sameMainFrame || (frame.parent !== undefined && frame.parent !== null)) {
+    return { inject: false, reason: 'subframe_rejected' };
+  }
+  if (!isTrustedShellOrigin(frame.url, context.trustedOrigin)) {
+    return { inject: false, reason: 'untrusted_frame_url' };
+  }
+  if (frame.origin && frame.origin !== context.trustedOrigin) {
+    return { inject: false, reason: 'untrusted_frame_origin' };
+  }
+
+  // Electron 45+ exposes initiatorOrigin; reject missing, opaque ('null'), or cross-origin initiators
+  if (typeof details.initiatorOrigin !== 'string' || details.initiatorOrigin !== context.trustedOrigin) {
+    return { inject: false, reason: 'untrusted_initiator_origin' };
+  }
+
+  const originHeader = getHeaderCaseInsensitive(details.requestHeaders, 'origin');
+  if (originHeader !== undefined && originHeader !== context.trustedOrigin) {
+    return { inject: false, reason: 'untrusted_origin_header' };
+  }
+
+  const secFetchSite = getHeaderCaseInsensitive(details.requestHeaders, 'sec-fetch-site');
+  if (secFetchSite !== undefined && secFetchSite !== 'same-origin') {
+    return { inject: false, reason: 'untrusted_sec_fetch_site' };
+  }
+
+  if (details.referrer && !isTrustedShellOrigin(details.referrer, context.trustedOrigin)) {
+    return { inject: false, reason: 'untrusted_referrer' };
+  }
+
+  if (details.resourceType === 'mainFrame' || details.resourceType === 'subFrame') {
+    return { inject: false, reason: 'navigation_resource_denied' };
+  }
+
+  let parsed;
+  try {
+    parsed = new URL(details.url);
+  } catch {
+    return { inject: false, reason: 'invalid_target_url' };
+  }
+  if (parsed.origin !== context.trustedOrigin) {
+    return { inject: false, reason: 'untrusted_target_origin' };
+  }
+  if (!parsed.pathname.startsWith('/api/')) {
+    return { inject: false, reason: 'non_api_path' };
+  }
+
+  return { inject: true, reason: 'ok' };
 }
 
 function assertTrustedIpcSender(event, shellWebContents, trustedOrigin) {
@@ -120,5 +235,9 @@ module.exports = {
   isAllowedExternalUrl,
   isAllowedThirdPartyNavigationUrl,
   isTrustedShellOrigin,
+  isTrustedShellSubframeUrl,
+  stripHeaderCaseInsensitive,
+  getHeaderCaseInsensitive,
+  evaluateDesktopTokenInjection,
   assertTrustedIpcSender,
 };

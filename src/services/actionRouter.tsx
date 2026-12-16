@@ -1,13 +1,15 @@
 import { useEffect, useState } from 'react';
-import { ArrowUpRight, BookOpen, Code, FileText, NotebookPen } from 'lucide-react';
+import { ArrowUpRight, BookOpen, Code, ExternalLink, FileText, NotebookPen } from 'lucide-react';
 import { externalAction } from '../../shared/actions.ts';
 import type { Resource } from '../../shared/actions.ts';
 import type { Course, Workspace } from '../../shared/workspace.ts';
 import type { RootGrant } from '../../shared/files.ts';
 import type { PluginIntent, PluginLibrary } from '../../shared/plugins.ts';
 import { resourceIcon } from '../features/resources/resourceIcons.ts';
+import { platform } from '../platform/adapter.ts';
 
 export type LocalResource = Extract<Resource, { kind: 'markdown' | 'pdf' }>;
+export type WebResource = Extract<Resource, { kind: 'web' }>;
 export type ActionContext = {
   workspace?: Workspace;
   course: Course;
@@ -21,9 +23,10 @@ export type ActionContext = {
   onPluginIntent?: (intent: PluginIntent) => void;
   onToast?: (text: string) => void;
   openFile: (file: LocalResource) => void;
+  openWeb?: (item: WebResource) => void;
 };
 
-export function ResourceAction({ item, context }: { item: Resource; context: Pick<ActionContext, 'courses' | 'roots' | 'selectCourse' | 'openFile'> }) {
+export function ResourceAction({ item, context }: { item: Resource; context: Pick<ActionContext, 'courses' | 'roots' | 'selectCourse' | 'openFile' | 'openWeb'> }) {
   const [copyState, setCopyState] = useState<'copied' | 'manual'>();
   useEffect(() => {
     if (copyState !== 'copied') return;
@@ -45,19 +48,61 @@ export function ResourceAction({ item, context }: { item: Resource; context: Pic
   }
   const action = externalAction(item, context.roots.map(({ directory }) => directory));
   if (!action) return <span>{text} · 地址不可打开</span>;
+  const desktopStudioWeb = item.kind === 'web' && platform.isDesktop && Boolean(context.openWeb);
+  const copyButton = <button type="button" className="resource-copy" data-copied={copyState === 'copied' ? 'true' : undefined}
+    aria-label={'复制 ' + item.title + ' 的地址'} onClick={async () => {
+    try {
+      await navigator.clipboard.writeText(action.copy);
+      setCopyState('copied');
+    } catch {
+      setCopyState('manual');
+    }
+  }}>{copyState === 'copied' ? '已复制' : '复制'}</button>;
   return <div className="resource-action">
     <div className="resource-row">
-      <a className="resource-open" href={action.href} target={action.newTab ? '_blank' : undefined}
-        rel={action.newTab ? 'noopener noreferrer' : undefined}>{text}</a>
-      <button type="button" className="resource-copy" data-copied={copyState === 'copied' ? 'true' : undefined}
-        aria-label={'复制 ' + item.title + ' 的地址'} onClick={async () => {
-        try {
-          await navigator.clipboard.writeText(action.copy);
-          setCopyState('copied');
-        } catch {
-          setCopyState('manual');
-        }
-      }}>{copyState === 'copied' ? '已复制' : '复制'}</button>
+      {desktopStudioWeb ? (
+        <button
+          type="button"
+          className="resource-open"
+          data-web-studio-trigger="true"
+          title="在精读画布中打开（Ctrl+左键 或 中键在外部浏览器打开）"
+          onClick={(event) => {
+            if (event.ctrlKey || event.metaKey) {
+              void platform.openExternal(action.href);
+              return;
+            }
+            context.openWeb?.(item);
+          }}
+          onMouseDown={(event) => {
+            if (event.button === 1) event.preventDefault();
+          }}
+          onAuxClick={(event) => {
+            if (event.button === 1) {
+              event.preventDefault();
+              void platform.openExternal(action.href);
+            }
+          }}
+        >
+          {text}
+        </button>
+      ) : (
+        <a className="resource-open" href={action.href} target={action.newTab ? '_blank' : undefined}
+          rel={action.newTab ? 'noopener noreferrer' : undefined}>{text}</a>
+      )}
+      {desktopStudioWeb ? (
+        <div className="resource-row-actions">
+          <button
+            type="button"
+            className="resource-external"
+            aria-label={'在外部浏览器打开 ' + item.title}
+            title="在外部浏览器打开（也可 Ctrl+左键 或 中键点击）"
+            onClick={() => void platform.openExternal(action.href)}
+          >
+            <ExternalLink className="tool-icon" aria-hidden="true" />
+          </button>
+          {copyButton}
+        </div>
+      ) : copyButton}
       <span role="status" className="resource-copy-feedback">
         {copyState === 'copied' ? '已复制地址' : copyState === 'manual' ? '请手动复制地址' : ''}
       </span>

@@ -539,6 +539,29 @@ summary { cursor: pointer; }
   gap: 4px;
 }
 .resource-row .resource-open { min-width: 0; }
+.resource-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+.resource-external {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  min-height: 24px;
+  padding: 2px 4px;
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  color: var(--muted);
+}
+.resource-external:hover:enabled {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
 .resource-copy {
   flex: none;
   inline-size: calc(3em + 10px);

@@ -46,6 +46,7 @@ import { followInCurrentPage, routeHref } from './services/navigation.ts';
 import { useWorkspaceRoute } from './services/useWorkspaceRoute.ts';
 import { useWorkspace } from './services/useWorkspace.ts';
 import { useBeforeUnloadWarning } from './services/useBeforeUnloadWarning.ts';
+import { platform } from './platform/adapter.ts';
 
 const NoteViewer = lazy(() => import('./features/notes/NoteViewer.tsx'));
 const PdfViewer = lazy(() => import('./features/pdf/PdfViewer.tsx'));
@@ -106,6 +107,7 @@ export function App() {
   const [jump, setJump] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
   const [studioDoc, setStudioDoc] = useState<StudioDocumentRef>();
+  const studioDirtyNotesRef = useRef<string[]>([]);
   const [appearancePreview, setAppearancePreview] = useState<Appearance>();
   const [rail, setRail] = useState(true);
   const [drawer, setDrawer] = useState(false);
@@ -363,13 +365,23 @@ export function App() {
     return commitHomePages(latest, next.pages, next.active);
   }, navigation ? 'page-navigation' : 'changes');
 
+  function confirmStudioLeave(actionLabel: string): boolean {
+    if (!aiOpen || studioDirtyNotesRef.current.length === 0) return true;
+    const names = studioDirtyNotesRef.current.join('、');
+    const ok = window.confirm(`当前有未保存的笔记草稿（${names}）。确定放弃未保存修改并${actionLabel}吗？`);
+    if (ok) studioDirtyNotesRef.current = [];
+    return ok;
+  }
+
   function showHome() {
+    if (!home && !confirmStudioLeave('返回首页')) return;
     navigate({ page: 'home' });
     closeDrawer(false);
   }
 
   function selectCourse(id: string) {
     if (!available.some((entry) => entry.id === id)) return;
+    if ((home || id !== course?.id) && !confirmStudioLeave('切换课程')) return;
     navigate({ page: 'course', id });
     closeDrawer(false);
   }
@@ -673,7 +685,11 @@ export function App() {
         <span className="jump-label">快速跳转</span><kbd>Ctrl K</kbd>
       </button>
       <div className="masthead-end">
-        {!isPagesDemo && <button type="button" aria-label="精读画布" aria-expanded={aiOpen} onClick={() => { setStudioDoc(undefined); setAiOpen(!aiOpen); }}>精读画布</button>}
+        {!isPagesDemo && <button type="button" aria-label="精读画布" aria-expanded={aiOpen} onClick={() => {
+          if (aiOpen && !confirmStudioLeave('退出精读画布')) return;
+          setStudioDoc(undefined);
+          setAiOpen(!aiOpen);
+        }}>精读画布</button>}
         {ambientPluginEnabled && ambientState.active && <button type="button" className="quiet-button topbar-ambient-pill"
           title={`正在播放环境音「${ambientLabels[ambientState.active]}」，点击停止`}
           onClick={() => ambientAudio.stop()}>
@@ -795,7 +811,15 @@ export function App() {
           roots={roots} updateRoots={setRoots} openFile={setViewer} saveCourse={saveCourse}
           saveLayout={saveHomeLayout} updateHome={updateHome} changePages={changeHomePages} />
           : course ? <CoursePage key={course.id} course={course} disabled={disabled} fontSize={appearance.fontSize}
-            context={{ workspace, course, courses, roots, updateRoots: setRoots, plugins: workspace.plugins, disabled, selectCourse, onPluginIntent: handlePluginIntent, onToast: setToast, saveCourse, openFile: setViewer }}
+            context={{
+              workspace, course, courses, roots, updateRoots: setRoots, plugins: workspace.plugins, disabled,
+              selectCourse, onPluginIntent: handlePluginIntent, onToast: setToast, saveCourse, openFile: setViewer,
+              openWeb: platform.isDesktop && !isPagesDemo ? (item) => {
+                setViewer(undefined);
+                setStudioDoc({ kind: 'web', resourceId: item.id, url: item.url, title: item.title });
+                setAiOpen(true);
+              } : undefined,
+            }}
             editCourse={() => setForm(course)} saveCourse={saveCourse} showHome={showHome}
             draft={layouts.drafts.get(course.id)} startLayout={() => layouts.begin(course)} editLayout={(widgets) => layouts.edit(course.id, widgets)}
             undoLayout={() => layouts.undo(course.id)} closeLayout={() => layouts.discard(course.id)}
@@ -833,13 +857,19 @@ export function App() {
           roots={roots}
           pdfPositions={workspace.pdfPositions}
           initialDoc={studioDoc}
+          appOccluded={jump || Boolean(settings) || Boolean(form) || Boolean(quickReview) || Boolean(viewer)}
+          onOpenQuickJump={() => setJump(true)}
+          onDirtyNotesChange={(titles) => { studioDirtyNotesRef.current = titles; }}
           onRememberPdf={(rootId, path, page) => {
             if (disabled) return;
             const previous = workspace.pdfPositions.filter((pos) => pos.rootId !== rootId || pos.path !== path);
             void state.commit({ ...workspace, pdfPositions: [...previous.slice(-499), { rootId, path, page }] });
           }}
           onAddAnchor={addAnchor}
-          onExit={() => setAiOpen(false)}
+          onExit={() => {
+            studioDirtyNotesRef.current = [];
+            setAiOpen(false);
+          }}
         />
       </Suspense>
     )}

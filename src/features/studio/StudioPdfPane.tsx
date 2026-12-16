@@ -17,6 +17,12 @@ export interface StudioPdfHandle {
   jumpToPage: (page: number) => void;
 }
 
+export interface PdfSessionSnapshot {
+  page: number;
+  zoom: number;
+  scrollTop: number;
+}
+
 function releaseCanvas(canvas: HTMLCanvasElement) {
   canvas.width = 0;
   canvas.height = 0;
@@ -34,6 +40,8 @@ export function StudioPdfPane({
   initialPage,
   cards,
   handleRef,
+  sessionState,
+  onSessionChange,
   onRememberPage,
   onSelectAsk,
   onOpenCard,
@@ -44,14 +52,16 @@ export function StudioPdfPane({
   initialPage: number;
   cards: StudioCard[];
   handleRef?: Ref<StudioPdfHandle>;
+  sessionState?: PdfSessionSnapshot;
+  onSessionChange?: (snapshot: PdfSessionSnapshot) => void;
   onRememberPage?: (page: number) => void;
   onSelectAsk: (payload: { rect: DOMRect; source: StudioSource; image?: string }) => void;
   onOpenCard: (cardId: string) => void;
   onHoverPreview: (info: { text: string; x: number; y: number } | null) => void;
 }) {
   const [pdf, setPdf] = useState<PDFDocumentProxy>();
-  const [page, setPage] = useState(initialPage || 1);
-  const [zoom, setZoom] = useState(1.1);
+  const [page, setPage] = useState(sessionState?.page ?? initialPage ?? 1);
+  const [zoom, setZoom] = useState(sessionState?.zoom ?? 1.1);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [cropping, setCropping] = useState(false);
@@ -59,17 +69,40 @@ export function StudioPdfPane({
   const [pageTextCache, setPageTextCache] = useState('');
   const [rendered, setRendered] = useState<{ number: number; zoom: number; width: number; height: number }>();
 
+  const scrollRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const canvasHost = useRef<HTMLDivElement>(null);
   const textHost = useRef<HTMLDivElement>(null);
   const displayedCanvas = useRef<HTMLCanvasElement | undefined>(undefined);
   const cropDrag = useRef<{ startX: number; startY: number; pointerId: number } | null>(null);
+  const scrollTopRef = useRef<number>(sessionState?.scrollTop ?? 0);
+  const restoredScrollRef = useRef(false);
+  const initialSessionRef = useRef(sessionState);
+  initialSessionRef.current = sessionState;
+  const onSessionRef = useRef(onSessionChange);
+  onSessionRef.current = onSessionChange;
 
   const number = pdf ? Math.max(1, Math.min(pdf.numPages, page)) : 1;
 
   useEffect(() => {
-    setPage(initialPage || 1);
-  }, [location.rootId, location.path, initialPage]);
+    const saved = initialSessionRef.current;
+    setPage(saved?.page ?? initialPage ?? 1);
+    setZoom(saved?.zoom ?? 1.1);
+    scrollTopRef.current = saved?.scrollTop ?? 0;
+    restoredScrollRef.current = false;
+  }, [location.rootId, location.path]);
+
+  useEffect(() => {
+    onSessionRef.current?.({ page, zoom, scrollTop: scrollTopRef.current });
+  }, [page, zoom]);
+
+  useEffect(() => {
+    if (!rendered || restoredScrollRef.current || scrollTopRef.current <= 0) return;
+    restoredScrollRef.current = true;
+    window.requestAnimationFrame(() => {
+      if (scrollRef.current) scrollRef.current.scrollTop = scrollTopRef.current;
+    });
+  }, [rendered]);
 
   useImperativeHandle(handleRef, () => ({
     jumpToPage: (target: number) => {
@@ -281,7 +314,14 @@ export function StudioPdfPane({
       {!pdf && !error && <p className="studio-doc-empty">正在加载 PDF…</p>}
 
       {pdf && (
-        <div className="studio-pdf-scroll">
+        <div
+          ref={scrollRef}
+          className="studio-pdf-scroll"
+          onScroll={(event) => {
+            scrollTopRef.current = event.currentTarget.scrollTop;
+            onSessionRef.current?.({ page, zoom, scrollTop: scrollTopRef.current });
+          }}
+        >
           <div
             ref={stageRef}
             className="pdf-page-stage"

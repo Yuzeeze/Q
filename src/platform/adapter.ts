@@ -1,5 +1,52 @@
 export type PlatformMode = 'desktop' | 'web' | 'pages';
 
+export type StudyWebBounds = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+};
+
+export type StudyWebStateSnapshot = {
+  key: string;
+  url: string;
+  title: string;
+  loading?: boolean;
+  canGoBack?: boolean;
+  canGoForward?: boolean;
+  timestampSec?: number | null;
+  reused?: boolean;
+  mounted?: boolean;
+  visible?: boolean;
+  frozen?: boolean;
+  instanceCount?: number;
+  keys?: string[];
+};
+
+export type StudyWebEvent =
+  | ({ type: 'state' } & StudyWebStateSnapshot)
+  | { type: 'load-error'; key: string; url: string; errorCode: number; errorDescription: string }
+  | { type: 'fullscreen'; key: string; active: boolean }
+  | { type: 'shortcut'; key: 'Ctrl+K' | 'Escape'; viewKey: string };
+
+export type StudyWebBridge = {
+  attach: (payload: {
+    key: string;
+    url: string;
+    bounds: StudyWebBounds;
+    restoreUrl?: string;
+    restoreTimeSec?: number | null;
+  }) => Promise<StudyWebStateSnapshot>;
+  updateBounds: (bounds: StudyWebBounds) => Promise<boolean>;
+  hide: (opts?: { key?: string; pauseVideo?: boolean }) => Promise<StudyWebStateSnapshot | null>;
+  freezeFrame: () => Promise<{ dataUrl: string | null; state: StudyWebStateSnapshot | null }>;
+  unfreeze: () => Promise<boolean>;
+  navigate: (action: 'back' | 'forward' | 'reload' | 'load', url?: string) => Promise<StudyWebStateSnapshot | null>;
+  getState: (key?: string) => Promise<StudyWebStateSnapshot>;
+  releaseAll: (opts?: { clearCheckpoints?: boolean }) => Promise<{ releasedCount: number; instanceCount: number }>;
+  onEvent: (listener: (event: StudyWebEvent) => void) => () => void;
+};
+
 export type DesktopBridge = {
   readonly mode: 'desktop';
   readonly versions: {
@@ -15,6 +62,7 @@ export type DesktopBridge = {
     nodeVersion: string;
     appVersion: string;
   }>;
+  readonly studyWeb?: StudyWebBridge;
 };
 
 declare global {
@@ -61,6 +109,7 @@ export function createPlatformAdapter(options?: {
     isPagesDemo: mode === 'pages',
     isWeb: mode === 'web',
     versions: bridge?.versions ?? null,
+    studyWeb: mode === 'desktop' ? (bridge?.studyWeb ?? null) : null,
     async openExternal(rawUrl: string): Promise<boolean> {
       const safe = sanitizeExternalUrl(rawUrl);
       if (!safe) return false;

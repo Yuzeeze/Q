@@ -35,12 +35,16 @@ if (!dev) {
 }
 
 let instanceLock: Awaited<ReturnType<typeof acquireInstanceLock>>;
+const defaultDataDir = resolve(projectDirectory, 'data');
+const configuredLegacyPort = process.env.MLW_LEGACY_PROBE_PORT ? Number(process.env.MLW_LEGACY_PROBE_PORT) : undefined;
+const legacyProbePort = configuredLegacyPort ?? (dataDirectory === defaultDataDir ? 5173 : undefined);
 try {
   instanceLock = await acquireInstanceLock(dataDirectory, {
     mode: runtimeMode,
     port,
     appVersion,
     schemaVersion: SCHEMA_VERSION,
+    legacyProbePort,
   });
 } catch (error) {
   if (error instanceof InstanceLockError) {

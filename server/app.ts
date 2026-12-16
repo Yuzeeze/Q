@@ -1,4 +1,5 @@
 import { timingSafeEqual } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
 import Fastify from 'fastify';
 import { registerAi } from './ai.ts';
 import { join } from 'node:path';
@@ -82,9 +83,15 @@ type AppOptions = {
   desktopToken?: string;
   runtimeMode?: 'web' | 'dev' | 'desktop';
   appVersion?: string;
+  deferBackgroundInit?: boolean;
+  onBackgroundServicesReady?: (info: { watchersMs: number }) => void;
   onSecurityEvent?: (event: SecurityAuditEvent) => void;
   chooseLocalPath?: ChooseLocalPath;
   rssNetwork?: Pick<FetchSafePublicOptions, 'fetchFn' | 'lookupFn'>;
+};
+
+export type AppInstance = FastifyInstance & {
+  startBackgroundServices: () => Promise<void>;
 };
 
 function matchesToken(expected: string, provided: unknown): boolean {
@@ -95,7 +102,7 @@ function matchesToken(expected: string, provided: unknown): boolean {
   return timingSafeEqual(expectedBuf, providedBuf);
 }
 
-export function createApp(options: AppOptions): FastifyInstance {
+export function createApp(options: AppOptions): AppInstance {
   const app = Fastify({ bodyLimit: MAX_CONFIG_BYTES });
   const store = createStore(options.dataDirectory);
   const roots = createRootStore(options.dataDirectory);
@@ -112,8 +119,13 @@ export function createApp(options: AppOptions): FastifyInstance {
   });
   const picker = createLocalPicker(roots, resources, options.chooseLocalPath);
   let watchSync: Promise<void> = Promise.resolve();
+  let backgroundStarted = false;
+  let backgroundWatchersReady = false;
+  let backgroundPromise: Promise<void> | null = null;
+  let closing = false;
   function syncAuthorizedRoots(force = false) {
     watchSync = watchSync.then(async () => {
+      if (closing) return;
       watchStreams.syncRoots(await roots.watchable(), force);
     }).catch(() => {
       watchStreams.syncRoots([]);
@@ -121,8 +133,30 @@ export function createApp(options: AppOptions): FastifyInstance {
     });
     return watchSync;
   }
-  app.addHook('onListen', async () => { picker.warmup(); await syncAuthorizedRoots(); });
-  app.addHook('preClose', async () => { picker.close(); watchStreams.close(); });
+  function startBackgroundServices(): Promise<void> {
+    if (backgroundPromise) return backgroundPromise;
+    backgroundStarted = true;
+    const t0 = performance.now();
+    // Directory watchers initialize asynchronously in background; file authorization
+    // (roots.get / validateGrant) and token/origin/host checks remain active upfront.
+    // Windows file picker spawns lazily on first /api/local-picker call so startup never
+    // blocks on PowerShell/Add-Type cold start.
+    backgroundPromise = syncAuthorizedRoots().finally(() => {
+      if (!closing) {
+        backgroundWatchersReady = true;
+        options.onBackgroundServicesReady?.({ watchersMs: Math.round(performance.now() - t0) });
+      }
+    });
+    return backgroundPromise;
+  }
+  app.addHook('onListen', async () => {
+    if (!options.deferBackgroundInit) {
+      setImmediate(() => {
+        if (!closing) void startBackgroundServices();
+      });
+    }
+  });
+  app.addHook('preClose', async () => { closing = true; picker.close(); watchStreams.close(); });
   app.addHook('onClose', async () => { searchIndex.clearCache(); });
 
   app.addHook('onRequest', async (request, reply) => {
@@ -184,6 +218,8 @@ export function createApp(options: AppOptions): FastifyInstance {
     appVersion: options.appVersion ?? '0.1.0',
     schemaVersion: SCHEMA_VERSION,
     pid: process.pid,
+    securityReady: true,
+    backgroundWatchersReady,
   }));
   app.get('/api/workspace', async () => store.load());
   app.put('/api/workspace', async (request) => {
@@ -194,7 +230,9 @@ export function createApp(options: AppOptions): FastifyInstance {
 
   app.get('/api/roots', async () => {
     const result = await roots.list();
-    await syncAuthorizedRoots();
+    if (backgroundStarted || !options.deferBackgroundInit) {
+      void syncAuthorizedRoots();
+    }
     return result;
   });
   app.post('/api/roots', async (request) => {
@@ -212,7 +250,10 @@ export function createApp(options: AppOptions): FastifyInstance {
     await syncAuthorizedRoots(true);
     return result;
   });
-  app.get('/api/watch/events', { exposeHeadRoute: false }, (request, reply) => watchStreams.attach(request, reply));
+  app.get('/api/watch/events', { exposeHeadRoute: false }, (request, reply) => {
+    void startBackgroundServices();
+    return watchStreams.attach(request, reply);
+  });
   app.post('/api/local-picker', async (request, reply) => {
     const selection = validate(localPickerSchema, request.body);
     const controller = new AbortController();
@@ -335,5 +376,5 @@ export function createApp(options: AppOptions): FastifyInstance {
     app.register(fastifyStatic, { root: options.staticDirectory });
   }
 
-  return app;
+  return Object.assign(app, { startBackgroundServices });
 }
