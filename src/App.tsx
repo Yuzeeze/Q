@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { PanelLeftClose, PanelLeftOpen, Search, Volume2 } from 'lucide-react';
 import { ReaderAssistant } from './features/ai/ReaderAssistant.tsx';
+import type { AiAnchor } from '../shared/ai.ts';
 import { ambientAudio } from './services/ambientAudio.ts';
 import type { AmbientSoundId } from './services/ambientAudio.ts';
 import { defaultAppearance, resolveEffectiveAppearance } from '../shared/appearance.ts';
@@ -84,7 +85,7 @@ export function App() {
   useBeforeUnloadWarning(homeChanged || layouts.changed);
   const [form, setForm] = useState<Course | 'new'>();
   const [newCourseFolder, setNewCourseFolder] = useState<string[]>();
-  const [viewer, setViewer] = useState<LocalResource & { initialPage?: number; initialHeading?: string }>();
+  const [viewer, setViewer] = useState<LocalResource & { initialPage?: number; initialHeading?: string; initialAnchor?: AiAnchor; initialAnchorNonce?: number }>();
   const [roots, setRoots] = useState<RootGrant[]>([]);
   const [rootsError, setRootsError] = useState('');
   const refreshRoots = useCallback(() => {
@@ -822,7 +823,38 @@ export function App() {
           </section>}
       </main>
     </div>
-    <div className="q-dock" hidden={!aiOpen}><ReaderAssistant open={aiOpen} close={()=>setAiOpen(false)}/></div>
+    <div className="q-dock" hidden={!aiOpen}>
+      <ReaderAssistant
+        mode="dock"
+        open={aiOpen}
+        close={() => setAiOpen(false)}
+        courseContext={course ? { id: course.id, name: course.name } : undefined}
+        onJumpAnchor={(anchor) => {
+          if (roots.length > 0 && !roots.some((root) => root.id === anchor.rootId)) {
+            setLocalError('该定位指向的资料文件夹已撤销授权，请先在「设置 → 资料文件夹」重新连接。');
+            return;
+          }
+          setLocalError('');
+          setViewer((current) => {
+            if (current && current.kind === anchor.kind && current.rootId === anchor.rootId && current.path === anchor.path) {
+              return { ...current, initialAnchor: anchor, initialAnchorNonce: Date.now(), ...(anchor.page ? { initialPage: anchor.page } : {}), ...(anchor.heading ? { initialHeading: anchor.heading } : {}) };
+            }
+            return {
+              id: crypto.randomUUID(),
+              kind: anchor.kind,
+              rootId: anchor.rootId,
+              path: anchor.path,
+              title: anchor.title,
+              icon: '',
+              ...(anchor.page ? { initialPage: anchor.page } : {}),
+              ...(anchor.heading ? { initialHeading: anchor.heading } : {}),
+              initialAnchor: anchor,
+              initialAnchorNonce: Date.now(),
+            };
+          });
+        }}
+      />
+    </div>
     {jump && <QuickJump courses={available} commands={kernelSnapshot.commands} currentId={course?.id} reviews={workspace.home.reviewItems ?? []}
       capture={capture} openReview={setQuickReview}
       openFile={(hit) => setViewer({ id: crypto.randomUUID(), rootId: hit.rootId, path: hit.path, title: hit.title, kind: hit.kind, icon: '' })}
@@ -894,10 +926,50 @@ export function App() {
       </Dialog>}>
         {viewer.kind === 'markdown'
           ? <NoteViewer location={viewer} title={viewer.title} initialHeading={viewer.initialHeading}
+            initialAnchor={viewer.initialAnchor} initialAnchorNonce={viewer.initialAnchorNonce}
+            courseContext={course ? { id: course.id, name: course.name } : undefined}
             onAddAnchor={addAnchor}
+            onOpenAnchor={(anchor) => {
+              if (roots.length > 0 && !roots.some((root) => root.id === anchor.rootId)) {
+                setLocalError('该定位指向的资料文件夹已撤销授权，请先在「设置 → 资料文件夹」重新连接。');
+                return;
+              }
+              setViewer({
+                id: crypto.randomUUID(),
+                kind: anchor.kind,
+                rootId: anchor.rootId,
+                path: anchor.path,
+                title: anchor.title,
+                icon: '',
+                ...(anchor.page ? { initialPage: anchor.page } : {}),
+                ...(anchor.heading ? { initialHeading: anchor.heading } : {}),
+                initialAnchor: anchor,
+                initialAnchorNonce: Date.now(),
+              });
+            }}
             close={closeViewer} />
           : <PdfViewer location={viewer} title={viewer.title} lastPage={viewer.initialPage ?? viewingPosition?.page ?? 1}
+            initialAnchor={viewer.initialAnchor} initialAnchorNonce={viewer.initialAnchorNonce}
+            courseContext={course ? { id: course.id, name: course.name } : undefined}
             onAddAnchor={addAnchor}
+            onOpenAnchor={(anchor) => {
+              if (roots.length > 0 && !roots.some((root) => root.id === anchor.rootId)) {
+                setLocalError('该定位指向的资料文件夹已撤销授权，请先在「设置 → 资料文件夹」重新连接。');
+                return;
+              }
+              setViewer({
+                id: crypto.randomUUID(),
+                kind: anchor.kind,
+                rootId: anchor.rootId,
+                path: anchor.path,
+                title: anchor.title,
+                icon: '',
+                ...(anchor.page ? { initialPage: anchor.page } : {}),
+                ...(anchor.heading ? { initialHeading: anchor.heading } : {}),
+                initialAnchor: anchor,
+                initialAnchorNonce: Date.now(),
+              });
+            }}
             close={closeViewer} remember={async (page) => {
               if (disabled) return false;
               const previous = workspace.pdfPositions.filter(({ rootId, path }) => rootId !== viewer.rootId || path !== viewer.path);

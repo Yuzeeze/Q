@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdir, readFile, rm, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { Readable } from 'node:stream';
@@ -45,9 +46,13 @@ export function registerAi(app: FastifyInstance, directory: string, client?: Cha
   const root = resolve(directory, 'ai');
   registerHistory(app, root);
   const file = (provider: Provider) => resolve(root, provider + '.protected');
+  const keyFingerprints = new Map<Provider, string>();
+  const hashAccount = (provider: Provider, value: string) =>
+    createHash('sha256').update(`${provider}:${value}`).digest('hex').slice(0, 16);
   const other = async (provider: keyof typeof endpoints) => {
     const bytes = await readFile(file(provider)).catch(() => { throw new AppError(409,'no_key','请先连接 API 密钥。'); });
     const apiKey = await protection.decrypt(bytes);
+    keyFingerprints.set(provider, hashAccount(provider, apiKey));
     return new OpenAI({ apiKey, baseURL: endpoints[provider], organization: null, project: null,
       maxRetries: 0, logLevel: 'off', fetchOptions: {redirect:'error'},
       defaultHeaders: { authorization: 'Bearer ' + apiKey, 'openai-organization': null, 'openai-project': null } });
@@ -57,13 +62,22 @@ export function registerAi(app: FastifyInstance, directory: string, client?: Cha
     const {provider} = parse(connection, request.body);
     if (provider === 'chatgpt') {
       const {status,sharing,profileLabel} = await account.getSession();
-      return {status,sharing,label:profileLabel,loginError};
+      const accountId = status === 'connected' && profileLabel ? hashAccount('chatgpt', profileLabel) : undefined;
+      return {status,sharing,label:profileLabel,loginError,accountId};
     }
     const exists = await stat(file(provider)).then(() => true, error => {
       if (!hasCode(error,'ENOENT')) throw error;
       return false;
     });
-    return { status: exists ? 'connected' : 'disconnected', sharing:false };
+    let accountId = exists ? keyFingerprints.get(provider) : undefined;
+    if (exists && !accountId) {
+      const bytes = await readFile(file(provider)).catch(() => undefined);
+      if (bytes) {
+        accountId = createHash('sha256').update(provider + ':file:').update(bytes.subarray(0, 128)).digest('hex').slice(0, 16);
+        keyFingerprints.set(provider, accountId);
+      }
+    }
+    return { status: exists ? 'connected' : 'disconnected', sharing:false, ...(accountId ? { accountId } : {}) };
   });
   app.post('/api/ai/login', async request => {
     const {reconsent} = parse(z.strictObject({reconsent:z.boolean()}),request.body);
@@ -86,6 +100,7 @@ export function registerAi(app: FastifyInstance, directory: string, client?: Cha
     const {provider,key} = parse(credentials,request.body);
     await mkdir(root,{recursive:true});
     await atomicWrite(file(provider),await protection.encrypt(key));
+    keyFingerprints.set(provider, hashAccount(provider, key));
     return {saved:true};
   });
   app.post('/api/ai/disconnect', async request => {
@@ -93,6 +108,7 @@ export function registerAi(app: FastifyInstance, directory: string, client?: Cha
     try {
       if (provider === 'chatgpt') await account.disconnect();
       else await rm(file(provider),{force:true});
+      keyFingerprints.delete(provider);
       return {removed:true};
     } catch { throw new AppError(502,'disconnect_failed','未能确认撤销，请检查账号授权状态。'); }
   });

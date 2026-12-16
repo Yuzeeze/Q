@@ -1169,3 +1169,181 @@ dialog .panel { margin-bottom: 0; box-shadow: none; background: color-mix(in srg
 .markdown-preview .katex-display { overflow-x: auto; overflow-y: hidden; padding: .45em .1em; max-width: 100%; }
 .markdown-preview .katex { overflow-wrap: normal; word-break: normal; }
 .markdown-preview .katex-display > .katex { white-space: nowrap; }
+
+/* Floating selection menu (positioned via @floating-ui/dom) */
+.q-selection-menu {
+  position: fixed;
+  z-index: 95;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--surface) 96%, transparent);
+  backdrop-filter: blur(22px) saturate(140%);
+  border: 1px solid var(--border-strong, var(--border));
+  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.2);
+}
+.q-selection-menu button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 9px;
+  min-height: 28px;
+  border-radius: 10px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.q-selection-menu button:hover { background: var(--hover); }
+.q-selection-menu .q-sel-primary {
+  background: var(--primary);
+  color: var(--primary-text);
+}
+.q-selection-menu .q-sel-primary:hover { filter: brightness(1.06); background: var(--primary); }
+
+/* PDF stage with official PDF.js TextLayer, area crop marquee & anchor highlight */
+.pdf-page-stage {
+  position: relative;
+  display: inline-block;
+  line-height: 0;
+  margin: 0 auto;
+}
+.pdf-canvas-host canvas { display: block; }
+.pdf-text-host {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+}
+.pdf-text-host[hidden] { display: none; }
+.pdf-text-host .textLayer {
+  color-scheme: only light;
+  position: absolute;
+  text-align: initial;
+  inset: 0;
+  overflow: clip;
+  opacity: 1;
+  line-height: 1;
+  letter-spacing: normal;
+  word-spacing: normal;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+  caret-color: CanvasText;
+  --min-font-size: 1;
+  --text-scale-factor: calc(var(--total-scale-factor, 1) * var(--min-font-size));
+  --min-font-size-inv: calc(1 / var(--min-font-size));
+}
+.pdf-text-host .textLayer :is(span, br) {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+  user-select: text;
+}
+.pdf-text-host .textLayer > :not(.markedContent),
+.pdf-text-host .textLayer .markedContent span:not(.markedContent) {
+  z-index: 1;
+  --font-height: 0;
+  font-size: calc(var(--text-scale-factor) * var(--font-height));
+  --scale-x: 1;
+  --rotate: 0deg;
+  transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
+}
+.pdf-text-host .textLayer .markedContent { display: contents; }
+.pdf-text-host .textLayer ::selection {
+  background: color-mix(in srgb, var(--accent) 34%, transparent);
+  color: transparent;
+}
+.pdf-text-host .textLayer .endOfContent {
+  display: block;
+  position: absolute;
+  inset: 100% 0 0;
+  z-index: 0;
+  cursor: default;
+  user-select: none;
+}
+
+.pdf-crop-banner {
+  padding: 6px 12px;
+  border-radius: 10px;
+  font-size: 13px;
+  background: var(--accent-soft);
+  color: var(--text);
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+}
+.pdf-crop-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  cursor: crosshair;
+  touch-action: none;
+  background: rgba(15, 23, 42, 0.14);
+}
+.pdf-crop-selection {
+  position: absolute;
+  border: 2px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.75) inset;
+  pointer-events: none;
+}
+.pdf-anchor-highlight {
+  position: absolute;
+  z-index: 4;
+  border: 2px solid var(--accent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  pointer-events: none;
+  animation: q-anchor-pulse 2.4s ease-out forwards;
+}
+
+@keyframes q-anchor-pulse {
+  0% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 45%, transparent); }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+
+.q-anchor-flash {
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  transition: background-color 1.2s ease;
+}
+
+/* Related AI answers popover in readers */
+.q-related-wrap { position: relative; display: inline-flex; }
+.q-related-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 60;
+  width: min(320px, 80vw);
+  max-height: 300px;
+  overflow: auto;
+  display: grid;
+  gap: 6px;
+  padding: 10px;
+  border-radius: 14px;
+  background: var(--surface-glass-strong, var(--surface));
+  backdrop-filter: blur(24px) saturate(140%);
+  border: 1px solid var(--border-glass, var(--border));
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.16);
+}
+.q-related-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; }
+.q-related-item {
+  display: grid;
+  gap: 2px;
+  text-align: left;
+  padding: 7px 9px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: var(--hover);
+  color: var(--text);
+  cursor: pointer;
+}
+.q-related-item:hover { border-color: var(--accent); background: var(--accent-soft); }
+.q-related-item[data-current="true"] { border-color: color-mix(in srgb, var(--accent) 60%, transparent); }
+.q-related-item span { font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.q-related-item small { font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
