@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>Q Stage 0 Spike · WebContentsView 验证台</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; font-family: "Segoe UI", system-ui, sans-serif; background: #f4f5f2; color: #1e293b; overflow: hidden; }
+  .app { display: flex; flex-direction: column; height: 100vh; }
+  .topbar {
+    height: 48px; display: flex; align-items: center; gap: 8px; padding: 0 12px;
+    background: #fff; border-bottom: 1px solid #e2e8f0; flex-shrink: 0;
+  }
+  .topbar input { flex: 1; min-width: 160px; padding: 5px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 13px; }
+  .topbar button, .topbar select { padding: 5px 10px; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; font-size: 12.5px; cursor: pointer; }
+  .topbar button.primary { background: #2f5d50; color: #fff; border-color: #2f5d50; }
+  .body { flex: 1; min-height: 0; display: flex; position: relative; }
+  .left { width: 220px; flex-shrink: 0; background: #fff; border-right: 1px solid #e2e8f0; padding: 10px; display: flex; flex-direction: column; gap: 8px; overflow: auto; }
+  .left button { text-align: left; padding: 7px 10px; border: 1px solid #e2e8f0; border-radius: 8px; background: #f8fafc; cursor: pointer; font-size: 12.5px; }
+  .left button.active { background: #e6f2ee; border-color: #2f5d50; font-weight: 600; }
+  .resizer { width: 8px; cursor: col-resize; background: transparent; flex-shrink: 0; }
+  .resizer:hover { background: rgba(47, 93, 80, 0.25); }
+  .middle { flex: 1; min-width: 280px; position: relative; background: #e2e8f0; overflow: hidden; }
+  #snapshot-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: fill; display: none; }
+  #crop-layer { position: absolute; inset: 0; display: none; cursor: crosshair; background: rgba(15, 23, 42, 0.16); }
+  #crop-box { position: absolute; border: 2px solid #2f5d50; background: rgba(47, 93, 80, 0.2); pointer-events: none; }
+  .right { width: 340px; flex-shrink: 0; background: #f7f8f5; border-left: 1px solid #e2e8f0; padding: 12px; display: flex; flex-direction: column; gap: 10px; overflow: auto; }
+  .card { background: #fff; border: 1px solid #cbd5e1; border-radius: 12px; padding: 10px; font-size: 12.5px; }
+  .card img { max-width: 100%; border: 1px solid #e2e8f0; border-radius: 8px; margin-top: 6px; }
+  .modal-backdrop {
+    position: fixed; inset: 0; z-index: 90; background: rgba(15, 23, 42, 0.35);
+    display: none; place-items: start center; padding-top: 68px;
+  }
+  .modal-backdrop.open { display: grid; }
+  .modal-box { width: 480px; background: #fff; border-radius: 16px; padding: 16px; box-shadow: 0 20px 50px rgba(0, 0, 0, 0.25); }
+  .side-palette {
+    display: none; background: #eef6f3; border: 1px solid #2f5d50; border-radius: 12px; padding: 10px;
+  }
+  .side-palette.open { display: block; }
+  pre { margin: 0; white-space: pre-wrap; font-size: 11.5px; color: #334155; }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <strong>Q Stage 0 Spike</strong>
+    <input id="url" value="https://www.bilibili.com/" aria-label="网址" />
+    <button id="go" class="primary">打开</button>
+    <button id="focusBtn">防分心: 开</button>
+    <select id="overlaySelect" aria-label="浮层对比方案">
+      <option value="snapshot">方案A: 冻结快照切换</option>
+      <option value="native-overlay">方案B: 独立原生浮层</option>
+      <option value="layout-scoped">方案C: 非跨区侧栏弹窗</option>
+    </select>
+    <button id="paletteBtn">模拟 Ctrl+K</button>
+    <button id="cropBtn">截屏框选</button>
+  </header>
+  <div class="body">
+    <aside class="left" id="leftPane">
+      <div style="font-size:12px;color:#64748b">课程切换（LRU 休眠 vs 销毁）</div>
+      <button id="cA" class="active">课程 A（本地测试页/表单）</button>
+      <button id="cB">课程 B（B 站）</button>
+      <button id="cC">课程 C（Coursera）</button>
+      <button id="cD">课程 D（金山文档）</button>
+      <label style="font-size:12px"><input type="checkbox" id="lruToggle" checked /> 启用 LRU 休眠缓存</label>
+      <div class="card"><strong>快捷键反馈</strong><div id="shortcutLog">按 Ctrl+K 测试焦点穿透</div></div>
+    </aside>
+    <div class="resizer" id="resizerL"></div>
+    <main class="middle" id="webHost">
+      <img id="snapshot-img" alt="WebContentsView 冻结快照" />
+      <div id="crop-layer"><div id="crop-box"></div></div>
+    </main>
+    <div class="resizer" id="resizerR"></div>
+    <aside class="right" id="rightPane">
+      <div class="side-palette" id="sidePalette">
+        <strong>方案 C · 非跨区面板</strong>
+        <p style="margin:6px 0;font-size:12px">渲染在右侧栏内，完全不跨越原生 WebContentsView，0ms 延迟、不冻结视频。</p>
+        <button id="closeSidePalette">关闭</button>
+      </div>
+      <div class="card" id="cropCard"><strong>截屏预览</strong><div id="cropMeta">尚未截屏</div></div>
+      <div class="card"><strong>实测指标</strong><pre id="metricsOut">初始化中…</pre></div>
+    </aside>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="domModal">
+  <div class="modal-box">
+    <h3 style="margin:0 0 8px">方案 A · 冻结快照层 + React 弹窗</h3>
+    <input style="width:100%;padding:8px;border:1px solid #cbd5e1;border-radius:8px" placeholder="输入命令…（按 Esc 关闭）" />
+    <p id="snapTiming" style="font-size:12px;color:#64748b"></p>
+    <button id="closeDomModal">关闭</button>
+  </div>
+</div>
+
+<script>
+  const webHost = document.getElementById('webHost');
+  const leftPane = document.getElementById('leftPane');
+  const rightPane = document.getElementById('rightPane');
+  const snapshotImg = document.getElementById('snapshot-img');
+  const domModal = document.getElementById('domModal');
+  const sidePalette = document.getElementById('sidePalette');
+  const overlaySelect = document.getElementById('overlaySelect');
+  const shortcutLog = document.getElementById('shortcutLog');
+  let focusEnabled = true;
+  let overlayOpen = false;
+  let rafId = 0;
+
+  function syncBounds() {
+    if (rafId) return;
+    rafId = requestAnimationFrame(() => {
+      rafId = 0;
+      const r = webHost.getBoundingClientRect();
+      window.spikeApi.setBounds({
+        x: Math.round(r.left),
+        y: Math.round(r.top),
+        width: Math.max(0, Math.round(r.width)),
+        height: Math.max(0, Math.round(r.height)),
+      });
+    });
+  }
+
+  new ResizeObserver(syncBounds).observe(webHost);
+  window.addEventListener('resize', syncBounds);
+  syncBounds();
+
+  function wireResizer(el, pane, sign) {
+    el.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      el.setPointerCapture(e.pointerId);
+      const startX = e.clientX;
+      const startW = pane.getBoundingClientRect().width;
+      let frames = 0;
+      const t0 = performance.now();
+      const onMove = (me) => {
+        frames++;
+        const next = Math.max(160, Math.min(520, startW + sign * (me.clientX - startX)));
+        pane.style.width = next + 'px';
+        syncBounds();
+      };
+      const onUp = () => {
+        const dt = performance.now() - t0;
+        if (frames > 2) shortcutLog.textContent = `拖动 ${frames} 帧 / ${dt.toFixed(0)}ms (${(frames / (dt / 1000)).toFixed(1)} FPS)`;
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+    });
+  }
+  wireResizer(document.getElementById('resizerL'), leftPane, 1);
+  wireResizer(document.getElementById('resizerR'), rightPane, -1);
+
+  document.getElementById('go').onclick = () => window.spikeApi.loadUrl(document.getElementById('url').value.trim());
+  const courseButtons = [
+    ['cA', 'course-a', 'https://example.com/'],
+    ['cB', 'course-b', 'https://www.bilibili.com/'],
+    ['cC', 'course-c', 'https://www.coursera.org/'],
+    ['cD', 'course-d', 'https://www.kdocs.cn/'],
+  ];
+  for (const [btnId, courseId, defaultUrl] of courseButtons) {
+    const btn = document.getElementById(btnId);
+    btn.onclick = async () => {
+      for (const [id] of courseButtons) document.getElementById(id).classList.toggle('active', id === btnId);
+      const mode = document.getElementById('lruToggle').checked ? 'lru' : 'destroy';
+      const t0 = performance.now();
+      const res = await window.spikeApi.switchCourse(courseId, mode, defaultUrl);
+      shortcutLog.textContent = `切课 ${courseId} (${mode}): ${(performance.now() - t0).toFixed(1)} ms · 复用=${res.reusedFromCache}`;
+      refreshMetrics();
+    };
+  }
+  document.getElementById('focusBtn').onclick = async () => {
+    focusEnabled = !focusEnabled;
+    document.getElementById('focusBtn').textContent = '防分心: ' + (focusEnabled ? '开' : '关');
+    await window.spikeApi.setFocusCss(focusEnabled);
+  };
+
+  async function togglePalette(forceState) {
+    const mode = overlaySelect.value;
+    overlayOpen = forceState !== undefined ? forceState : !overlayOpen;
+    if (mode === 'snapshot') {
+      if (overlayOpen) {
+        const t0 = performance.now();
+        const res = await window.spikeApi.setOverlayMode('snapshot', true);
+        if (res?.dataUrl) {
+          snapshotImg.src = res.dataUrl;
+          snapshotImg.style.display = 'block';
+        }
+        domModal.classList.add('open');
+        document.getElementById('snapTiming').textContent = `冻结快照耗时：${(performance.now() - t0).toFixed(1)} ms`;
+      } else {
+        domModal.classList.remove('open');
+        snapshotImg.style.display = 'none';
+        await window.spikeApi.setOverlayMode('snapshot', false);
+      }
+    } else if (mode === 'native-overlay') {
+      await window.spikeApi.setOverlayMode('native-overlay', overlayOpen);
+    } else {
+      sidePalette.classList.toggle('open', overlayOpen);
+    }
+  }
+
+  document.getElementById('paletteBtn').onclick = () => togglePalette();
+  document.getElementById('closeDomModal').onclick = () => togglePalette(false);
+  document.getElementById('closeSidePalette').onclick = () => togglePalette(false);
+
+  document.getElementById('cropBtn').onclick = async () => {
+    const t0 = performance.now();
+    const res = await window.spikeApi.captureWeb();
+    const dt = performance.now() - t0;
+    document.getElementById('cropMeta').innerHTML = `耗时 ${dt.toFixed(1)} ms · 物理像素 ${res.width}×${res.height}<img src="${res.dataUrl}" />`;
+  };
+
+  window.spikeApi.onShortcut((payload) => {
+    shortcutLog.textContent = `拦截到 ${payload.key} (来自 ${payload.from})`;
+    if (payload.key === 'Ctrl+K') togglePalette(true);
+    if (payload.key === 'Escape') togglePalette(false);
+  });
+
+  window.spikeApi.onNavInfo((info) => {
+    if (info.url) document.getElementById('url').value = info.url;
+  });
+
+  async function refreshMetrics() {
+    const m = await window.spikeApi.getMetrics();
+    document.getElementById('metricsOut').textContent = JSON.stringify(m, null, 2);
+  }
+  setInterval(refreshMetrics, 2500);
+  refreshMetrics();
+
+  // Helper exposed for automated --verify runner
+  window.__spikeShell = {
+    syncBounds,
+    setPaneWidths(leftW, rightW) {
+      leftPane.style.width = leftW + 'px';
+      rightPane.style.width = rightW + 'px';
+      const r = webHost.getBoundingClientRect();
+      return { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) };
+    },
+    togglePalette,
+    setOverlaySelect(mode) { overlaySelect.value = mode; },
+  };
+</script>
+</body>
+</html>
