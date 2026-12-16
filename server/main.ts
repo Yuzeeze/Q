@@ -6,7 +6,7 @@ import { createApp } from './app.ts';
 const host = '127.0.0.1';
 const projectDirectory = fileURLToPath(new URL('..', import.meta.url));
 const dev = process.argv.includes('--dev');
-const port = Number(process.env.MLW_PORT ?? (dev ? '5173' : '4173'));
+const port = Number(process.env.MLW_PORT ?? '5173');
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('MLW_PORT 必须是有效端口。');
 const configuredDirectory = process.env.MLW_DATA_DIR;
 if (configuredDirectory && !isAbsolute(configuredDirectory)) throw new Error('MLW_DATA_DIR 必须是绝对路径。');
