@@ -205,7 +205,7 @@ export default function PdfViewer({ location, title, lastPage, remember, onAddAn
         </div>
       </> : !loadError && <p role="status">正在加载 PDF…</p>}
     </div>
-    {pdf && <ReaderAssistant open={assistant} close={()=>setAssistant(false)} quote={async()=>{
+    {pdf && <ReaderAssistant pageImage={()=>rendering||renderError?null:displayedCanvas.current??null} open={assistant} close={()=>setAssistant(false)} quote={async()=>{
       const page=await pdf.getPage(number);
       const text=(await page.getTextContent()).items.map(item=>'str' in item?item.str:'').join(' ').trim();
       if (!text) throw Error('当前页没有可提取文字，扫描件需要先做 OCR。');

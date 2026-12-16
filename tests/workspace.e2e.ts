@@ -1000,6 +1000,8 @@ try {
     assert.equal(path, '/api/ai/chat');
     assert.equal(data.provider, 'chatgpt');
     assert.equal(data.input.length, 1);
+    assert.equal(data.images.length,1);
+    assert.match(data.images[0],/^data:image\/png;base64,/);
     assert.ok(data.input[0].content.includes('测试原文'));
     aiRequests++;
     return route.fulfill({ contentType:'application/x-ndjson', body:'{"delta":"OK"}\n{"done":true,"text":"OK"}\n' });
@@ -1010,9 +1012,30 @@ try {
   await button('引用资料').click();
   const question = page.getByLabel('提问内容');
   await page.waitForFunction(() => document.querySelector<HTMLTextAreaElement>('.q-compose textarea')?.value.includes('测试原文'));
+  const fixture = await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.getContext('2d')!.fillText('1 + 1',10,20);
+    return canvas.toDataURL().split(',')[1];
+  });
+  await page.locator('.q-compose input[type=file]').setInputFiles({name:'question.png',mimeType:'image/png',buffer:Buffer.from(fixture,'base64')});
+  await button('预览图片 1').click();
+  await button('关闭预览').click();
+  await button('移除图片 1').click();
+  await page.locator('.q-compose').evaluate(async (el,base64)=>{
+    const dt = new DataTransfer();
+    dt.items.add(new File([Uint8Array.from(atob(base64),c=>c.charCodeAt(0))],'q.png',{type:'image/png'}));
+    el.dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:dt}));
+  },fixture);
+  await button('预览图片 1').waitFor();
   assert.equal(aiRequests, 0);
   await button('发送问题').click();
   await page.locator('.q-answer').getByText('OK', {exact:true}).waitFor();
+  assert.equal(aiRequests,1);
+  await button('再次附图').click();
+  await button('移除图片 1').click();
+  await button('考考我').click();
+  assert.match(await question.inputValue(), /等我作答/);
+  await question.fill('');
   assert.equal(aiRequests,1);
   if (process.platform === 'win32') {
     await button('保存对话').click();
@@ -1104,6 +1127,8 @@ try {
   await button('引用资料').click();
   await page.waitForFunction(() => document.querySelector<HTMLTextAreaElement>('.q-compose textarea')?.value.includes('第 2 页'));
   assert.ok((await question.inputValue()).includes('教材示例.pdf'));
+  await button('本页截图').click();
+  await button('预览图片 1').waitFor();
   assert.equal(aiRequests,1);
   await button('收起 AI 助手').click();
   await page.unroute(aiPattern);

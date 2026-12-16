@@ -4,6 +4,7 @@ export const providers = ['chatgpt', 'deepseek', 'gemini'] as const;
 export type Provider = typeof providers[number];
 export const providerSchema = z.enum(providers);
 export const chatSchema = z.strictObject({
+  images: z.array(z.string().max(2_800_000).regex(/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/)).max(4).optional(),
   provider: providerSchema,
   model: z.string().regex(/^[a-zA-Z0-9_.:/-]{1,200}$/),
   input: z.array(z.strictObject({

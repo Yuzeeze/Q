@@ -23,7 +23,7 @@
     "@codemirror/view": "6.43.15",
     "@fastify/static": "10.1.11",
     "@radix-ui/react-dropdown-menu": "2.2.1",
-    "@siwc/local": "file:vendor/siwc-local-0.1.0-q1.tgz",
+    "@siwc/local": "file:vendor/siwc-local-0.1.0-q2.tgz",
     "codemirror": "6.0.2",
     "fastify": "5.12.8",
     "katex": "0.19.1",

@@ -1,0 +1,42 @@
+diff --git a/packages/local/src/responses.ts b/packages/local/src/responses.ts
+index dd9f6f6..5898c3c 100644
+--- a/packages/local/src/responses.ts
++++ b/packages/local/src/responses.ts
+@@ -1,3 +1,4 @@
++// Modified by Q Learning Workspace 2026-12-16: optional inline images on the final user message.
+ import OpenAI from "openai";
+ import { apiError, ChatGPTError, isObject } from "./errors.js";
+ import type { StreamResponseOptions } from "./types.js";
+@@ -40,7 +41,14 @@ export async function streamResponse(
+   try {
+     const result = await client.responses.create({
+       model: options.model,
+-      input: input.map((message) => ({ role: message.role, content: message.content })),
++      input: input.map((message, i) => {
++        if (i !== input.length - 1 || message.role !== "user" || !options.imageUrls?.length)
++          return { role: message.role, content: message.content };
++        return { role: "user" as const, content: [
++          { type: "input_text" as const, text: message.content },
++          ...options.imageUrls.map(image_url => ({ type: "input_image" as const, image_url, detail: "auto" as const })),
++        ] };
++      }),
+       ...(options.instructions !== undefined ? { instructions: options.instructions } : {}),
+       store: false,
+       stream: true,
+diff --git a/packages/local/src/types.ts b/packages/local/src/types.ts
+index e80f3d2..ed64be0 100644
+--- a/packages/local/src/types.ts
++++ b/packages/local/src/types.ts
+@@ -1,3 +1,4 @@
++// Modified by Q Learning Workspace 2026-12-16: optional inline images on the final user message.
+ export interface SessionIdentity {
+   name?: string;
+   email?: string;
+@@ -73,6 +74,7 @@ export interface ResponseInputMessage {
+ }
+ 
+ export interface StreamResponseOptions {
++  imageUrls?: string[];
+   model: string;
+   input: string | ResponseInputMessage[];
+   instructions?: string;

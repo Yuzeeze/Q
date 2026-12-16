@@ -24,6 +24,9 @@ test('AI rejects cross-origin writes, arbitrary endpoints, injected roles and un
   assert.equal((await post('key',{provider,key:'test-secret-1234'})).statusCode,400);
   assert.equal((await post('status',{provider,baseURL:'https://example.org'})).statusCode,400);
   assert.equal((await post('chat',{provider,model:'m',input:[{role:'developer',content:'test'}]})).statusCode,400);
+  const chat = {provider,model:'m',input:[{role:'user',content:'explain'}]};
+  assert.equal((await post('chat',{...chat,images:['https://example.org/remote.png']})).statusCode,400);
+  assert.equal((await post('chat',{...chat,images:['data:image/png;base64,YWJj']})).statusCode,415);
   const status=await post('status',{provider});
   assert.equal(status.json().status,'disconnected');
   assert.equal(status.headers['cache-control'],'no-store');

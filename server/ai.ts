@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import { registerHistory } from './aiHistory.ts';
+import { inspectRasterImage } from './rasterImage.ts';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import OpenAI from 'openai';
@@ -113,11 +114,16 @@ export function registerAi(app: FastifyInstance, directory: string, client?: Cha
     } catch(e) { throw failure(e); }
   });
 
-  async function answer({provider,model,input}: Chat, signal: AbortSignal, delta: (s:string)=>void) {
+  async function answer({provider,model,input,images}: Chat, signal: AbortSignal, delta: (s:string)=>void) {
     if (provider === 'chatgpt') {
-      return (await account.streamResponse({model,input,signal,onDelta:delta})).text;
+      return (await account.streamResponse({model,input,imageUrls:images,signal,onDelta:delta})).text;
     }
-    const stream = await (await other(provider)).chat.completions.create({model,messages:input,stream:true},{signal});
+    const messages: OpenAI.Chat.ChatCompletionMessageParam[] = [...input];
+    if (images?.length) messages[messages.length-1] = {role:'user',content:[
+      {type:'text',text:input.at(-1)!.content},
+      ...images.map(url=>({type:'image_url' as const,image_url:{url}})),
+    ]};
+    const stream = await (await other(provider)).chat.completions.create({model,messages,stream:true},{signal});
     let text = '', finished = false;
     for await (const event of stream) {
       const choice = event.choices[0];
@@ -132,8 +138,12 @@ export function registerAi(app: FastifyInstance, directory: string, client?: Cha
   }
 
   let active = 0;
-  app.post('/api/ai/chat',{bodyLimit:512*1024}, async (request,reply) => {
+  app.post('/api/ai/chat',{bodyLimit:12*1024*1024}, async (request,reply) => {
     const chat = parse(chatSchema,request.body);
+    for (const image of chat.images ?? []) {
+      const {mime} = inspectRasterImage(Buffer.from(image.slice(image.indexOf(',')+1),'base64'));
+      if (!image.startsWith('data:'+mime+';')) throw new AppError(415,'invalid_image','图片类型不匹配。');
+    }
     if (active >= 2) throw new AppError(429,'ai_busy','已有两个回答正在生成。');
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal,AbortSignal.timeout(180000)]);
@@ -145,7 +155,8 @@ export function registerAi(app: FastifyInstance, directory: string, client?: Cha
     active++;
     void answer(chat,signal,delta=>push({delta})).then(text=>push({done:true,text}),error=>{
       const {code,message} = failure(error);
-      push({error:message,code});
+      push({error:chat.images?.length && (error instanceof OpenAI.APIError && error.status===400 || code.includes('unsupported'))
+        ? '当前模型未接受图片，请换用支持图片的模型。附件已保留。' : message,code});
     }).finally(()=>{ active--; output.push(null); });
     return reply.type('application/x-ndjson; charset=utf-8').send(output);
   });

@@ -42,3 +42,28 @@
 .q-dock{inset:65px 8px 8px;width:auto}
 .q-assistant{padding:10px;gap:6px}
 }
+
+@media(min-width:1000px){
+.workbench:has(>.q-dock:not([hidden])){--chat-width:clamp(352px,29vw,510px)}
+.workbench:has(>.q-dock:not([hidden]))>.shell{margin-right:calc(var(--chat-width) + 20px);width:auto;align-self:stretch}
+.workbench>.q-dock{width:var(--chat-width);right:14px;bottom:14px}
+}
+.q-assistant .q-options button{flex-shrink:0;white-space:nowrap;padding-inline:7px;gap:3px}
+.q-compose .q-options{gap:4px;flex-wrap:wrap}
+.q-compose select{flex:1;width:0}
+.q-assistant .q-compose input[hidden]{display:none}
+.q-compose[data-drop=true]{outline:2px dashed var(--accent);background:var(--accent-soft)}
+.q-images{display:flex;gap:8px;flex-wrap:wrap;padding-top:6px}
+.q-images>div{position:relative}
+.q-assistant .q-images button{padding:0;overflow:hidden}
+.q-images img{width:54px;height:54px;object-fit:contain;background:white}
+.q-next{display:flex;flex-wrap:wrap;gap:6px;margin-block:12px}
+.q-next button{border-radius:20px;background:var(--accent-soft);border:0;color:var(--text)}
+.q-question .q-images{align-items:center;margin-bottom:8px}
+.q-assistant .q-images>div>button+button{position:absolute;right:-5px;top:-5px;min-height:20px;width:20px;border-radius:50%;background:var(--text);color:var(--surface)}
+.q-assistant .q-question .q-images>button:last-child{padding:4px 9px}
+.q-assistant .q-zoom{position:absolute;inset:0;z-index:5;background:#101823ed;cursor:zoom-out}
+.q-zoom img{max-height:96%;max-width:96%;object-fit:contain}
+.q-assistant .q-primary{min-width:34px}
+.q-assistant .q-connect>button:not(.q-primary){border-color:transparent;background:var(--hover);text-align:left}
+.q-assistant .q-connect>button:hover{background:var(--accent-soft)}
