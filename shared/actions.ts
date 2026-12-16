@@ -27,7 +27,7 @@ export const windowsPathSchema = z.string().min(1).max(1600).refine((value) => v
     && (normalized.length === 3 || normalized.slice(3).replace(/\/$/u, '').split('/').every(validSegment));
 }, '请输入本机 Windows 绝对路径，例如 C:\\Projects\\Course');
 
-const webUrl = clean.refine((value) => {
+export const webUrl = clean.refine((value) => {
   if (!/^https?:\/\//iu.test(value) || value.includes('\\')) return false;
   try {
     const url = new URL(value);

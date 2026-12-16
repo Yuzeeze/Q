@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { appearanceSchema, defaultAppearance } from './appearance.ts';
 import { defaultHome, homeSchema } from './home.ts';
 import { defaultPluginLibrary, pluginLibrarySchema, pluginWidgetConfigSchema } from './plugins.ts';
-import { fileLocationSchema, idSchema, relativePathSchema, resourceSchema, titleSchema } from './actions.ts';
+import { fileLocationSchema, idSchema, relativePathSchema, resourceSchema, titleSchema, webUrl } from './actions.ts';
 
 const taskSchema = z.strictObject({
   id: idSchema, title: titleSchema, notes: z.string().max(4000),
@@ -68,6 +68,7 @@ function defaultNavigationPath(id: string): string[] {
 }
 
 const courseSchema = z.strictObject({
+  aiRole: z.string().max(2000).optional(),
   id: idSchema,
   name: titleSchema,
   description: z.string().max(4000),
@@ -84,7 +85,21 @@ const explorerDatesSchema = z.strictObject({
 });
 export type ExplorerDates = z.infer<typeof explorerDatesSchema>;
 
+// Preserve the other reader's v1 preferences on round trips. They do not grant AI access.
+const readerPreferences = z.strictObject({
+  webTargets: z.array(z.strictObject({ id: idSchema, name: titleSchema, url: webUrl })).max(16),
+  defaultWebTargetId: idSchema.nullable(),
+  skills: z.array(z.strictObject({
+    id: idSchema, label: titleSchema, instruction: z.string().trim().min(1).max(1200),
+  })).max(20),
+  defaultScope: z.enum(['selection', 'section', 'outline-plus-selection']),
+  defaultProviderId: idSchema.nullable(),
+}).refine(({ webTargets, skills }) => [webTargets, skills].every(
+  items => new Set(items.map(item => item.id)).size === items.length,
+), 'AI 预设 ID 重复');
+
 export const workspaceSchema = z.strictObject({
+  ai: readerPreferences.optional(),
   schemaVersion: z.literal(SCHEMA_VERSION),
   appearance: appearanceSchema.default(defaultAppearance),
   home: homeSchema.default(defaultHome),

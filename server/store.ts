@@ -21,12 +21,17 @@ export function createStore(directory: string) {
       throw error;
     });
     if (!bytes) return null;
+    let parsed: unknown;
     try {
-      const snapshot = snapshotSchema.parse(JSON.parse(bytes.toString('utf8')));
-      return { snapshot, bytes };
+      parsed = JSON.parse(bytes.toString('utf8'));
     } catch {
-      throw new AppError(500, 'corrupt_workspace', 'workspace.json 无法解析或版本不支持。原文件已保留，请按 README 从备份恢复。');
+      throw new AppError(500, 'corrupt_workspace', 'workspace.json 不是有效的 JSON。原文件已保留，请检查文件或备份。');
     }
+    const result = snapshotSchema.safeParse(parsed);
+    if (!result.success) {
+      throw new AppError(500, 'corrupt_workspace', '工作区格式与当前版本不兼容。原文件已保留，请先检查分支和版本，无需直接覆盖配置。');
+    }
+    return { snapshot: result.data, bytes };
   }
 
   async function load(): Promise<Snapshot> {

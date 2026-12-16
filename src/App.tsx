@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { PanelLeftClose, PanelLeftOpen, Search, Volume2 } from 'lucide-react';
+import { ReaderAssistant } from './features/ai/ReaderAssistant.tsx';
 import { ambientAudio } from './services/ambientAudio.ts';
 import type { AmbientSoundId } from './services/ambientAudio.ts';
 import { defaultAppearance, resolveEffectiveAppearance } from '../shared/appearance.ts';
@@ -11,10 +12,10 @@ import { useRootWatch } from './services/watchClient.ts';
 import { applyWorkspacePreset } from '../shared/presets.ts';
 import { applyQuickCapture } from '../shared/applyQuickCapture.ts';
 import type { QuickCaptureIntent } from '../shared/quickCapture.ts';
-import { commitHomePages, DEFAULT_HOME_PAGE_ID, getHomePages, localDay, resolveFocusDurations } from '../shared/home.ts';
+import { appendReview, commitHomePages, DEFAULT_HOME_PAGE_ID, getHomePages, localDay, resolveFocusDurations } from '../shared/home.ts';
 import { FocusDaemon } from './features/home/FocusDaemon.tsx';
 import { FocusCompleteBar } from './features/home/FocusCompleteBar.tsx';
-import type { FocusTimer, Home, HomeCardInstance, HomePageConfig } from '../shared/home.ts';
+import type { ReviewItem, FocusTimer, Home, HomeCardInstance, HomePageConfig } from '../shared/home.ts';
 import type { HomeLayoutDraft } from './features/home/HomeLayoutEditor.tsx';
 import type { RootGrant } from '../shared/files.ts';
 import { Dialog } from './components/Dialog.tsx';
@@ -101,6 +102,7 @@ export function App() {
   const [quickReview, setQuickReview] = useState<NonNullable<Home['reviewItems']>[number]>();
   const [focusCompleted, setFocusCompleted] = useState<FocusTimer>();
   const [jump, setJump] = useState(false);
+  const [aiOpen,setAiOpen] = useState(false);
   const [appearancePreview, setAppearancePreview] = useState<Appearance>();
   const [rail, setRail] = useState(true);
   const [drawer, setDrawer] = useState(false);
@@ -411,6 +413,14 @@ export function App() {
     } });
   };
   const viewingPosition = viewer && workspace.pdfPositions.find(({ rootId, path }) => rootId === viewer.rootId && path === viewer.path);
+  const addAnchor = async (kind: ReviewItem['kind'], title: string, anchor: NonNullable<ReviewItem['anchor']>) => {
+    const saved = await updateHome(latest => appendReview(latest, {
+      id: 'rev_' + crypto.randomUUID(), kind, title, date: localDay(new Date()),
+      ...(course ? { courseId: course.id } : {}), anchor,
+    }));
+    if (saved) setToast(kind === 'review' ? '已锚定并加入复习清单' : '已锚定并记入错题本');
+    return saved;
+  };
   const closeViewer = () => setViewer(undefined);
 
   const handlePluginIntent = (intent: PluginIntent) => {
@@ -660,6 +670,7 @@ export function App() {
         <span className="jump-label">快速跳转</span><kbd>Ctrl K</kbd>
       </button>
       <div className="masthead-end">
+        {!isPagesDemo && <button type="button" aria-label="AI 助手" aria-expanded={aiOpen} onClick={()=>setAiOpen(!aiOpen)}>AI</button>}
         {ambientPluginEnabled && ambientState.active && <button type="button" className="quiet-button topbar-ambient-pill"
           title={`正在播放环境音「${ambientLabels[ambientState.active]}」，点击停止`}
           onClick={() => ambientAudio.stop()}>
@@ -811,6 +822,7 @@ export function App() {
           </section>}
       </main>
     </div>
+    <div className="q-dock" hidden={!aiOpen}><ReaderAssistant open={aiOpen} close={()=>setAiOpen(false)}/></div>
     {jump && <QuickJump courses={available} commands={kernelSnapshot.commands} currentId={course?.id} reviews={workspace.home.reviewItems ?? []}
       capture={capture} openReview={setQuickReview}
       openFile={(hit) => setViewer({ id: crypto.randomUUID(), rootId: hit.rootId, path: hit.path, title: hit.title, kind: hit.kind, icon: '' })}
@@ -822,6 +834,15 @@ export function App() {
       <div className="stack">
         <p>{quickReview.title}</p>
         <time className="muted" dateTime={quickReview.date}>{quickReview.date}</time>
+        <button type="button" disabled={disabled} onClick={async () => {
+          if (!window.confirm('删除这条记录？原始资料不会改变。')) return;
+          if (await updateHome(latest => {
+            const items = latest.reviewItems ?? [];
+            const index = items.findIndex(item => item.id === quickReview.id);
+            if (index < 0 || JSON.stringify(items[index]) !== JSON.stringify(quickReview)) throw Error('记录已变更，请重新打开。');
+            return { ...latest, reviewItems: items.filter((_, i) => i !== index) };
+          })) setQuickReview(undefined);
+        }}>删除这条记录</button>
         {quickReview.anchor && <div className="panel stack">
           <small className="muted">
             学习锚点：{quickReview.anchor.title}
@@ -873,44 +894,10 @@ export function App() {
       </Dialog>}>
         {viewer.kind === 'markdown'
           ? <NoteViewer location={viewer} title={viewer.title} initialHeading={viewer.initialHeading}
-            onAddAnchor={async (kind, itemTitle, anchor) => {
-              const saved = await updateHome((latest) => ({
-                ...latest,
-                reviewItems: [
-                  ...(latest.reviewItems ?? []).slice(-299),
-                  {
-                    id: `rev_${crypto.randomUUID()}`,
-                    kind,
-                    title: itemTitle,
-                    date: localDay(new Date()),
-                    ...(course?.id ? { courseId: course.id } : {}),
-                    anchor,
-                  },
-                ],
-              }));
-              if (saved) setToast(kind === 'review' ? '已锚定并加入复习清单' : '已锚定并记入错题本');
-              return saved;
-            }}
+            onAddAnchor={addAnchor}
             close={closeViewer} />
           : <PdfViewer location={viewer} title={viewer.title} lastPage={viewer.initialPage ?? viewingPosition?.page ?? 1}
-            onAddAnchor={async (kind, itemTitle, anchor) => {
-              const saved = await updateHome((latest) => ({
-                ...latest,
-                reviewItems: [
-                  ...(latest.reviewItems ?? []).slice(-299),
-                  {
-                    id: `rev_${crypto.randomUUID()}`,
-                    kind,
-                    title: itemTitle,
-                    date: localDay(new Date()),
-                    ...(course?.id ? { courseId: course.id } : {}),
-                    anchor,
-                  },
-                ],
-              }));
-              if (saved) setToast(kind === 'review' ? '已锚定并加入复习清单' : '已锚定并记入错题本');
-              return saved;
-            }}
+            onAddAnchor={addAnchor}
             close={closeViewer} remember={async (page) => {
               if (disabled) return false;
               const previous = workspace.pdfPositions.filter(({ rootId, path }) => rootId !== viewer.rootId || path !== viewer.path);
@@ -955,7 +942,7 @@ export function App() {
       addReview={(title) => {
         const record = { id: crypto.randomUUID(), kind: 'mistake' as const, title, date: localDay(new Date()),
           ...(focusCompleted.courseId ? { courseId: focusCompleted.courseId } : {}) };
-        return updateHome((latest) => ({ ...latest, reviewItems: [...(latest.reviewItems ?? []).slice(-299), record] }));
+        return updateHome(latest => appendReview(latest, record));
       }} />}
   </div>;
 }

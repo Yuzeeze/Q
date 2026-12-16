@@ -987,6 +987,54 @@ try {
   await button('测试笔记').click();
   const editor = page.getByLabel('Markdown 原文', { exact: true });
   await editor.waitFor();
+  const aiPattern = '**/api/ai/*';
+  let aiRequests = 0;
+  await page.route(aiPattern, async route => {
+    const path = new URL(route.request().url()).pathname;
+    const data = route.request().postDataJSON();
+    if (path.endsWith('/history')) return route.continue();
+    if (path.endsWith('/status')) return route.fulfill({ json: {
+      status: data.provider === 'chatgpt' ? 'connected' : 'disconnected', sharing: data.provider === 'chatgpt',
+    } });
+    if (path.endsWith('/models')) return route.fulfill({ json: [{ slug: 'test-model', displayName: 'Test model' }] });
+    assert.equal(path, '/api/ai/chat');
+    assert.equal(data.provider, 'chatgpt');
+    assert.equal(data.input.length, 1);
+    assert.ok(data.input[0].content.includes('测试原文'));
+    aiRequests++;
+    return route.fulfill({ contentType:'application/x-ndjson', body:'{"delta":"OK"}\n{"done":true,"text":"OK"}\n' });
+  });
+  await button('问 AI').click();
+  await editor.click();
+  await page.keyboard.press('Control+a');
+  await button('引用资料').click();
+  const question = page.getByLabel('提问内容');
+  await page.waitForFunction(() => document.querySelector<HTMLTextAreaElement>('.q-compose textarea')?.value.includes('测试原文'));
+  assert.equal(aiRequests, 0);
+  await button('发送问题').click();
+  await page.locator('.q-answer').getByText('OK', {exact:true}).waitFor();
+  assert.equal(aiRequests,1);
+  if (process.platform === 'win32') {
+    await button('保存对话').click();
+    await page.getByText(/已加密保存到本机/).waitFor();
+    await button('记录').click();
+    await page.locator('.q-thread .q-options button').first().click();
+    await page.getByText(/已载入本机记录/).waitFor();
+    assert.equal(aiRequests,1);
+  }
+  await button('DeepSeek').click();
+  await page.getByLabel('API 密钥').waitFor();
+  await button('Gemini').click();
+  await page.getByLabel('API 密钥').waitFor();
+  await button('ChatGPT').click();
+  await page.locator('.q-answer').getByText('OK',{exact:true}).waitFor();
+  await question.fill('保留这条未发出的追问');
+  await button('收起 AI 助手').click();
+  await button('问 AI').click();
+  assert.equal(await question.inputValue(),'保留这条未发出的追问');
+  await page.locator('.q-answer').getByText('OK',{exact:true}).waitFor();
+  assert.equal(aiRequests,1);
+  await button('收起 AI 助手').click();
   await button('Markdown 预览').click();
   await page.locator('.markdown-preview .katex').waitFor();
   await page.locator('.markdown-preview input[type="checkbox"]').waitFor();
@@ -1052,6 +1100,13 @@ try {
   });
   await button('下一页').click();
   await page.getByText('第 2 / 2 页', { exact: true }).waitFor();
+  await button('问 AI').click();
+  await button('引用资料').click();
+  await page.waitForFunction(() => document.querySelector<HTMLTextAreaElement>('.q-compose textarea')?.value.includes('第 2 页'));
+  assert.ok((await question.inputValue()).includes('教材示例.pdf'));
+  assert.equal(aiRequests,1);
+  await button('收起 AI 助手').click();
+  await page.unroute(aiPattern);
   const renderedPdf = page.locator('.pdf-page[aria-busy="false"] canvas[aria-label="PDF 第 2 页"]');
   await renderedPdf.waitFor();
   const baseWidth = await renderedPdf.evaluate((canvas) => (canvas as HTMLCanvasElement).width);
@@ -1873,6 +1928,15 @@ try {
   await button('关闭').click();
   await captureLine('m 速录测试错题');
   assert.ok((await readTree()).home.reviewItems?.some(({ title, kind }) => title === '速录测试错题' && kind === 'mistake'));
+  await page.keyboard.press('Control+k');
+  await button('复习与错题库').click();
+  await button('错题').click();
+  assert.equal(await palette.getByRole('option', { name: /速录测试复习记录/u }).count(), 0);
+  await palette.getByRole('option', { name: /速录测试错题/u }).click();
+  await button('删除这条记录').click();
+  await saved();
+  assert.ok(!(await readTree()).home.reviewItems?.some(({title})=>title==='速录测试错题'));
+  assert.ok((await readTree()).home.reviewItems?.some(({title})=>title==='速录测试复习记录'));
   await page.keyboard.press('Control+k');
   await paletteInput.fill('剪藏保留的正文');
   await palette.getByRole('option', { name: /RSS 阅读回归/u }).click();

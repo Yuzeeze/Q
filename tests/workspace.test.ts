@@ -21,6 +21,30 @@ async function temporaryDirectory(t: TestContext) {
   return root;
 }
 
+test('v1 reader AI preferences survive load, edit and save without accepting arbitrary fields', async t => {
+  const directory = await temporaryDirectory(t);
+  const store = createStore(directory);
+  const snapshot = await store.load();
+  const { workspace } = snapshot;
+  assert.equal(Object.hasOwn(workspace, 'ai'), false);
+  workspace.ai = {
+    webTargets: [{ id: 'site', name: 'Example', url: 'https://example.org/' }],
+    defaultWebTargetId: 'site',
+    skills: [{ id: 'quiz', label: '自测', instruction: '出题' }],
+    defaultScope: 'outline-plus-selection', defaultProviderId: null,
+  };
+  workspace.courses[0].aiRole = '课程助教';
+  await writeFile(join(directory, 'workspace.json'), JSON.stringify(snapshot));
+  const loaded = await store.load();
+  loaded.workspace.courses[0].name = '新课程名';
+  await store.save(loaded.workspace, loaded.revision);
+  const saved = (await store.load()).workspace;
+  assert.deepEqual(saved.ai, workspace.ai);
+  assert.equal(saved.courses[0].aiRole, '课程助教');
+  assert.equal(workspaceSchema.safeParse({ ...saved, ai: { ...saved.ai, apiKey: 'invalid' } }).success, false);
+  assert.equal(workspaceSchema.safeParse({ ...saved, courses: saved.courses.map(c => ({ ...c, aiRole: 42 })) }).success, false);
+});
+
 test('first load seeds five distinct courses and reload retains active course and isolated layout', async (t) => {
   const directory = await temporaryDirectory(t);
   const store = createStore(directory);

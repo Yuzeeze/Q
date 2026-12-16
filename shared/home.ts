@@ -305,6 +305,13 @@ export const homeSchema = z.strictObject({
   }
 });
 export type Home = z.infer<typeof homeSchema>;
+export type ReviewItem = NonNullable<Home['reviewItems']>[number];
+
+export function appendReview(home: Home, record: ReviewItem): Home {
+  const items = home.reviewItems ?? [];
+  if (items.length >= 300) throw new Error('复习与错题记录已达到上限。请用 Ctrl+K 查找并清理旧记录。');
+  return { ...home, reviewItems: [...items, record] };
+}
 
 export const defaultHome: Home = {
   name: '',

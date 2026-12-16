@@ -1,0 +1,31 @@
+diff --git a/packages/local/src/oauth.ts b/packages/local/src/oauth.ts
+index 090fe7c..e74ee68 100644
+--- a/packages/local/src/oauth.ts
++++ b/packages/local/src/oauth.ts
+@@ -1,3 +1,4 @@
++// Modified by Q Learning Workspace • 2026-12-16 • Chinese callback presentation only.
+ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+ import { createServer, type RequestListener } from "node:http";
+ import { spawn } from "node:child_process";
+@@ -193,7 +194,20 @@ async function listenForCallback(port: number, state: string, savedClientId: str
+       return;
+     }
+     response.setHeader("Content-Type", "text/html; charset=utf-8");
+-    response.end(`<!doctype html><html lang="en"><meta charset="utf-8"><title>Return to your app</title><style>body{font:17px system-ui;max-width:32rem;margin:18vh auto;padding:24px;color:#202123}h1{font-size:26px}</style><h1>Return to your app</h1><p>The app will finish checking your ChatGPT connection. You can close this tab.</p><script>${script}</script></html>`);
++    const interrupted = url.searchParams.has("error") || !url.searchParams.get("code");
++    response.end(`<!doctype html><html lang="zh-CN"><meta charset="utf-8">
++      <meta name="viewport" content="width=device-width,initial-scale=1"><title>Q 学习工作台 · ChatGPT 授权</title>
++      <style>
++      *{box-sizing:border-box}body{margin:0;min-height:100dvh;display:grid;place-items:center;padding:24px;
++      font:16px/1.8 system-ui,"Microsoft YaHei",sans-serif;color:#203447;
++      background:radial-gradient(ellipse at 10% 20%,#cdeee7,transparent 55%),radial-gradient(ellipse at 90% 85%,#d6dbff,transparent 60%),#f3f7fc}
++      main{width:min(100%,480px);padding:clamp(24px,6vw,44px);background:#ffffffde;border:1px solid white;border-radius:30px;box-shadow:0 24px 80px #24375717}
++      strong{font-size:14px;letter-spacing:.06em}b{display:inline-grid;place-items:center;width:36px;height:36px;border-radius:13px;background:#163e48;color:white;font-size:21px;margin-right:10px}
++      h1{font-size:26px;line-height:1.4;margin:32px 0 12px}p{color:#455869;margin:0 0 26px}footer{border-top:1px solid #dbe3ec;padding-top:16px;color:#286458;font-weight:600;font-size:14px}
++      </style><main><strong><b>Q</b>学习工作台　/　ChatGPT</strong>
++      <h1>${interrupted ? "登录未完成" : "已收到授权回调"}</h1>
++      <p>${interrupted ? "请回到 Q 的 AI 助手重新登录。若不想连接，可以直接关闭此页。" : "Q 正在核验账号与套餐权限。请回到「AI 助手」查看连接结果和可用模型。"}</p>
++      <footer>可以关闭此标签页，回到 Q 继续学习。</footer></main><script>${script}</script></html>`);
+     if (url.searchParams.has("error")) {
+       finish(apiError({ error: url.searchParams.get("error") }));
+       return;

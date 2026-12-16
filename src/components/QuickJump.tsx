@@ -53,6 +53,7 @@ export function QuickJump({ courses, commands = [], currentId, reviews, close, s
   openReview: (item: ReviewItem) => void;
 }) {
   const [query, setQuery] = useState('');
+  const [library, setLibrary] = useState<'all' | 'review' | 'mistake'>();
   const [active, setActive] = useState(0);
   const [pickedCourse, setPickedCourse] = useState('');
   const [busy, setBusy] = useState(false);
@@ -65,8 +66,8 @@ export function QuickJump({ courses, commands = [], currentId, reviews, close, s
   const trimmed = query.trim();
   const commandOnly = trimmed.startsWith('>') || trimmed.startsWith('》');
   const commandQuery = commandOnly ? trimmed.slice(1).trim() : trimmed;
-  const intent = parseQuickCapture(query, pickedCourse ? courses.filter(({ id }) => id === pickedCourse) : courses, new Date());
-  const fileQuery = !intent && !commandOnly && trimmed.length > 0 && trimmed.length <= 120 ? trimmed : '';
+  const intent = library ? undefined : parseQuickCapture(query, pickedCourse ? courses.filter(({ id }) => id === pickedCourse) : courses, new Date());
+  const fileQuery = !library && !intent && !commandOnly && trimmed.length > 0 && trimmed.length <= 120 ? trimmed : '';
   useEffect(() => {
     if (!fileQuery) return;
     const controller = new AbortController();
@@ -96,8 +97,12 @@ export function QuickJump({ courses, commands = [], currentId, reviews, close, s
   const tasks: PaletteEntry[] = fileQuery ? courses.flatMap((course) => course.tasks.flatMap((task) =>
     task.status !== 'done' && matches(task.title + ' ' + task.notes) ? [{ kind: 'other' as const, id: 'task:' + task.id, title: task.title,
       description: [course.name, task.dueAt].filter(Boolean).join(' · '), group: '待办', run: () => select(course.id) }] : [])).slice(0, 12) : [];
-  const records: PaletteEntry[] = fileQuery ? reviews.filter(({ title }) => matches(title)).slice(-12).reverse().map((item) =>
-    ({ kind: 'other', id: 'review:' + item.id, title: item.title, description: item.date,
+  const records: PaletteEntry[] = library || fileQuery ? reviews.filter(item =>
+    (!library || library === 'all' || library === item.kind) &&
+    matches([item.title, item.anchor?.title, item.anchor?.heading, item.anchor?.excerpt, item.date,
+      courses.find(course => course.id === item.courseId)?.name].join(' ')))
+    .slice(library ? 0 : -12).reverse().map((item) =>
+    ({ kind: 'other', id: 'review:' + item.id, title: item.title, description: [item.date, item.anchor?.title, item.anchor?.heading].filter(Boolean).join(' · '),
       group: item.kind === 'review' ? '复习' : '错题', run: () => openReview(item) })) : [];
   const documents: PaletteEntry[] = (currentFiles?.items ?? []).map((file) => ({
     kind: 'other', id: `file:${file.rootId}:${file.path}`, title: file.title, description: file.snippet || file.path,
@@ -107,7 +112,7 @@ export function QuickJump({ courses, commands = [], currentId, reviews, close, s
     kind: 'other', id: 'rss:' + item.id, title: item.title, description: item.source,
     group: 'RSS', run: () => { window.open(item.url, '_blank', 'noopener,noreferrer'); },
   })) : [];
-  const results: PaletteEntry[] = intent ? [] : [...matchedCourses, ...tasks, ...matchedCommands, ...records, ...documents, ...rss];
+  const results: PaletteEntry[] = library ? records : intent ? [] : [...matchedCourses, ...tasks, ...matchedCommands, ...records, ...documents, ...rss];
   const index = Math.min(active, Math.max(0, results.length - 1));
 
   function choose(entry: PaletteEntry) {
@@ -131,7 +136,7 @@ export function QuickJump({ courses, commands = [], currentId, reviews, close, s
   return <Dialog title="快速跳转" onClose={() => { if (!busy) close(); }} className="jump-dialog">
     <input ref={input} className="jump-search" autoFocus role="combobox" aria-label="搜索课程" aria-expanded={!intent} aria-autocomplete="list"
       aria-controls={listId} aria-activedescendant={results.length ? listId + '-' + index : undefined}
-      placeholder="课程、待办、笔记，或输入 > 搜索命令" value={query}
+      placeholder={library ? '搜索复习与错题，支持课程、章节、摘录和日期' : '课程、待办、笔记，或输入 > 搜索命令'} value={query}
       readOnly={busy} onChange={(event) => {
         setQuery(event.target.value); setPickedCourse(''); setCaptureError(''); setActive(0);
         if (list.current) list.current.scrollTop = 0;
@@ -151,7 +156,15 @@ export function QuickJump({ courses, commands = [], currentId, reviews, close, s
           list.current?.children[next]?.scrollIntoView({ block: 'nearest' });
         }
       }} />
-    {!trimmed && <div className="jump-chips" aria-label="快速录入快捷入口">
+    {library && <div className="jump-chips" aria-label="筛选学习记录">
+      <button type="button" onClick={()=>{setLibrary(undefined);setQuery('');setActive(0);input.current?.focus();}}>返回搜索</button>
+      {(['all','review','mistake'] as const).map(kind=><button type="button" key={kind} aria-pressed={library===kind}
+        onClick={()=>{setLibrary(kind);setActive(0);input.current?.focus();if(list.current)list.current.scrollTop=0;}}>
+        {{all:'全部',review:'复习',mistake:'错题'}[kind]}</button>)}
+      <small>{records.length} 条 · 已用 {reviews.length}/300</small>
+    </div>}
+    {!trimmed && !library && <div className="jump-chips" aria-label="快速录入快捷入口">
+      <button type="button" className="quiet-button jump-chip" onClick={()=>{setLibrary('all');setActive(0);input.current?.focus();}}>复习与错题库</button>
       {[
         { prefix: 't ', key: 't', label: '新建任务' },
         { prefix: 'n ', key: 'n', label: '课程复盘' },

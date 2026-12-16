@@ -5,7 +5,8 @@ import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type { FileLocation } from '../../../shared/actions.ts';
 import type { Home } from '../../../shared/home.ts';
 import { Dialog } from '../../components/Dialog.tsx';
-import { message } from '../../services/api.ts';
+import { isPagesDemo, message } from '../../services/api.ts';
+import { ReaderAssistant } from '../ai/ReaderAssistant.tsx';
 import { loadPdf } from '../../services/fileApi.ts';
 
 type ReviewAnchor = NonNullable<NonNullable<Home['reviewItems']>[number]['anchor']>;
@@ -23,6 +24,7 @@ export default function PdfViewer({ location, title, lastPage, remember, onAddAn
   onAddAnchor?: (kind: 'review' | 'mistake', itemTitle: string, anchor: ReviewAnchor) => Promise<boolean>;
   close: () => void;
 }) {
+  const [assistant,setAssistant] = useState(false);
   const [pdf, setPdf] = useState<PDFDocumentProxy>();
   const [page, setPage] = useState(lastPage);
   const [zoom, setZoom] = useState(1);
@@ -172,6 +174,7 @@ export default function PdfViewer({ location, title, lastPage, remember, onAddAn
           <button type="button" title="缩小 (-)" disabled={zoom <= .5} onClick={() => setZoom(Math.max(.5, zoom - .25))}>缩小</button>
           <span>{Math.round(zoom * 100)}%</span>
           <button type="button" title="放大 (+)" disabled={zoom >= 3} onClick={() => setZoom(Math.min(3, zoom + .25))}>放大</button>
+          {!isPagesDemo && <button aria-pressed={assistant} onClick={()=>setAssistant(!assistant)}>问 AI</button>}
           {onAddAnchor && <>
             <button type="button" className="quiet-button" disabled={saving} onClick={async () => {
               const saved = await onAddAnchor('review', `${title} · 第 ${number} 页`.slice(0, 240), {
@@ -181,6 +184,7 @@ export default function PdfViewer({ location, title, lastPage, remember, onAddAn
                 page: number,
               });
               if (saved) setAnchorNotice(`已将第 ${number} 页加入复习清单`);
+              else setAnchorNotice('未保存。请检查工作区状态或是否已达 300 条上限，已有记录已保留。');
             }}>本页加入复习</button>
             <button type="button" className="quiet-button" disabled={saving} onClick={async () => {
               const saved = await onAddAnchor('mistake', `${title} · 第 ${number} 页`.slice(0, 240), {
@@ -190,6 +194,7 @@ export default function PdfViewer({ location, title, lastPage, remember, onAddAn
                 page: number,
               });
               if (saved) setAnchorNotice(`已将第 ${number} 页记入错题本`);
+              else setAnchorNotice('未保存。请检查工作区状态或是否已达 300 条上限，已有记录已保留。');
             }}>本页记入错题</button>
           </>}
           {anchorNotice && <small role="status" className="muted">{anchorNotice}</small>}
@@ -200,6 +205,12 @@ export default function PdfViewer({ location, title, lastPage, remember, onAddAn
         </div>
       </> : !loadError && <p role="status">正在加载 PDF…</p>}
     </div>
+    {pdf && <ReaderAssistant open={assistant} close={()=>setAssistant(false)} quote={async()=>{
+      const page=await pdf.getPage(number);
+      const text=(await page.getTextContent()).items.map(item=>'str' in item?item.str:'').join(' ').trim();
+      if (!text) throw Error('当前页没有可提取文字，扫描件需要先做 OCR。');
+      return title+' · 第 '+number+' 页\n'+text;
+    }}/>}
   </Dialog>;
 }
 

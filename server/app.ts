@@ -1,4 +1,5 @@
 import Fastify from 'fastify';
+import { registerAi } from './ai.ts';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import fastifyStatic from '@fastify/static';
@@ -142,6 +143,7 @@ export function createApp(options: AppOptions): FastifyInstance {
     .header('Content-Security-Policy', runnerCsp)
     .header('Cache-Control', 'no-store')
     .type('text/html; charset=utf-8').send(runnerHtml));
+  registerAi(app, options.dataDirectory);
   app.get('/api/workspace', async () => store.load());
   app.put('/api/workspace', async (request) => {
     const result = saveEnvelope.safeParse(request.body);

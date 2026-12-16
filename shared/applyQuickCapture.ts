@@ -1,4 +1,4 @@
-import { localDay } from './home.ts';
+import { appendReview, localDay } from './home.ts';
 import type { QuickCaptureIntent } from './quickCapture.ts';
 import { replaceCourse } from './workspace.ts';
 import type { Task, Workspace } from './workspace.ts';
@@ -57,11 +57,9 @@ export function applyQuickCapture(workspace: Workspace, intent: QuickCaptureInte
       },
     };
   }
-  const items = workspace.home.reviewItems ?? [];
-  if (items.length >= 300) throw new Error('复习与错题记录已达到上限。');
   const item = { id, kind: intent.kind, title: intent.kind === 'review' ? intent.topic : intent.text, date: localDay(now) };
   return {
-    workspace: { ...workspace, home: { ...workspace.home, reviewItems: [...items, item] } },
+    workspace: { ...workspace, home: appendReview(workspace.home, item) },
     label: intent.kind === 'review' ? '已添加复习' : '已添加错题',
     undo(latest) {
       const entries = latest.home.reviewItems ?? [];

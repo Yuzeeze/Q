@@ -10,13 +10,11 @@ import type { Home } from '../../../shared/home.ts';
 
 type ReviewAnchor = NonNullable<NonNullable<Home['reviewItems']>[number]['anchor']>;
 
-function extractActiveHeading(text: string): string | undefined {
-  const match = text.match(/^#{1,6}\s+(.+)$/mu);
-  return match?.[1]?.trim().slice(0, 160) || undefined;
-}
+import { headingAt } from './heading.ts';
 import { Dialog } from '../../components/Dialog.tsx';
 import { ErrorBoundary } from '../../components/ErrorBoundary.tsx';
-import { ApiError, message } from '../../services/api.ts';
+import { ApiError, isPagesDemo, message } from '../../services/api.ts';
+import { ReaderAssistant } from '../ai/ReaderAssistant.tsx';
 import { loadNote, saveNote } from '../../services/fileApi.ts';
 import { useBeforeUnloadWarning } from '../../services/useBeforeUnloadWarning.ts';
 import { applyEditorChanges } from './editorText.ts';
@@ -85,6 +83,35 @@ export default function NoteViewer({ location, title, initialHeading, onAddAncho
   const [conflicted, setConflicted] = useState(false);
   const [disk, setDisk] = useState<NoteDocument>();
   const previewContainer = useRef<HTMLDivElement>(null);
+  const [assistant,setAssistant] = useState(false);
+  const editorContainer = useRef<HTMLDivElement>(null);
+  const selection = useRef('');
+  const previewHeading = useRef<string | undefined>(undefined);
+  function anchorSelection() {
+    const state = editor()?.state;
+    const range = state?.selection.main;
+    const selected = (selection.current || (state && range ? state.sliceDoc(range.from, range.to) : '')).trim().replace(/\s+/gu,' ').slice(0,220);
+    const heading = selection.current ? previewHeading.current : state && range ? headingAt(state.doc.toString(), range.from) : undefined;
+    return {selected, heading};
+  }
+  function editor() {
+    const element=editorContainer.current?.querySelector<HTMLElement>('.cm-editor');
+    return element ? EditorView.findFromDOM(element) : null;
+  }
+  useEffect(()=>{
+    const capture=()=>{
+      const range=window.getSelection();
+      if(range?.anchorNode && previewContainer.current?.contains(range.anchorNode) && previewContainer.current.contains(range.focusNode))
+      {
+        selection.current=range.toString();
+        const start = range.rangeCount ? range.getRangeAt(0).startContainer : range.anchorNode;
+        const headings = Array.from(previewContainer.current.querySelectorAll('h1,h2,h3,h4,h5,h6'));
+        previewHeading.current = headings.findLast(h => h.contains(start) || !!(h.compareDocumentPosition(start) & Node.DOCUMENT_POSITION_FOLLOWING))?.textContent?.trim().slice(0,160);
+      }
+    };
+    document.addEventListener('selectionchange',capture);
+    return ()=>document.removeEventListener('selectionchange',capture);
+  },[]);
   const requestId = useRef(0);
   const mounted = useRef(true);
   const dirty = !!loaded && draft !== loaded.text;
@@ -203,10 +230,10 @@ export default function NoteViewer({ location, title, initialHeading, onAddAncho
               setFeedback(loaded.obsidianUri);
             }
           }}>复制 Obsidian 地址</button>
+          {!isPagesDemo && <button aria-pressed={assistant} onClick={()=>setAssistant(!assistant)}>问 AI</button>}
           {onAddAnchor && <>
             <button type="button" className="quiet-button" disabled={busy} onClick={async () => {
-              const selected = window.getSelection()?.toString().trim().replace(/\s+/gu, ' ').slice(0, 220);
-              const heading = extractActiveHeading(draft);
+              const { selected, heading } = anchorSelection();
               const label = selected || (heading ? `${title} · ${heading}` : title);
               const saved = await onAddAnchor('review', label.slice(0, 240), {
                 kind: 'markdown',
@@ -216,10 +243,10 @@ export default function NoteViewer({ location, title, initialHeading, onAddAncho
                 ...(selected ? { excerpt: selected } : {}),
               });
               if (saved) setFeedback('已锚定并加入复习清单');
+              else setFeedback('未保存。请检查工作区状态或是否已达 300 条上限，已有记录已保留。');
             }}>加入复习</button>
             <button type="button" className="quiet-button" disabled={busy} onClick={async () => {
-              const selected = window.getSelection()?.toString().trim().replace(/\s+/gu, ' ').slice(0, 220);
-              const heading = extractActiveHeading(draft);
+              const { selected, heading } = anchorSelection();
               const label = selected || (heading ? `${title} · ${heading}` : title);
               const saved = await onAddAnchor('mistake', label.slice(0, 240), {
                 kind: 'markdown',
@@ -229,6 +256,7 @@ export default function NoteViewer({ location, title, initialHeading, onAddAncho
                 ...(selected ? { excerpt: selected } : {}),
               });
               if (saved) setFeedback('已锚定并记入错题本');
+              else setFeedback('未保存。请检查工作区状态或是否已达 300 条上限，已有记录已保留。');
             }}>记入错题</button>
           </>}
         </>}
@@ -242,7 +270,9 @@ export default function NoteViewer({ location, title, initialHeading, onAddAncho
       {loaded && <>
         {!loaded.writable && <p className="muted">当前目录仅授权读取。</p>}
         <small className="muted">打开 Obsidian 需要已注册该 URI 协议，且目标文件在已打开或已注册的 Vault 内。</small>
-        <NoteEditor key={generation} initial={initial} writable={loaded.writable} update={setDraft} />
+        <div ref={editorContainer} onPointerDown={()=>{selection.current='';}}>
+          <NoteEditor key={generation} initial={initial} writable={loaded.writable} update={setDraft} />
+        </div>
         {showPreview && <div ref={previewContainer}>
           <ErrorBoundary fallback={<p className="error" role="alert">无法显示预览。可以继续编辑或保存原文。</p>}>
             <Preview text={draft} />
@@ -253,5 +283,14 @@ export default function NoteViewer({ location, title, initialHeading, onAddAncho
       </>}
       {!error && !loaded && <p role="status">正在读取笔记…</p>}
     </div>
+    {loaded && <ReaderAssistant open={assistant} close={()=>setAssistant(false)} quote={async()=>{
+      const state=editor()?.state;
+      const selected=selection.current || (state && state.sliceDoc(state.selection.main.from,state.selection.main.to));
+      if(!selected?.trim())throw Error('请先在原文或预览中选中一段文字。');
+      return title+'\n'+selected;
+    }} insert={!loaded.writable||busy||conflicted?undefined:text=>{
+      const view=editor();
+      view?.dispatch({changes:{from:view.state.doc.length,insert:'\n\n'+text+'\n'}});
+    }}/>}
   </Dialog>;
 }
