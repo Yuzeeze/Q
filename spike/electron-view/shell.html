@@ -46,7 +46,11 @@
     <strong>Q Stage 0 Spike</strong>
     <input id="url" value="https://www.bilibili.com/" aria-label="网址" />
     <button id="go" class="primary">打开</button>
-    <button id="focusBtn">防分心: 开</button>
+    <select id="focusModeSelect" aria-label="防分心模式">
+      <option value="normal">普通浏览</option>
+      <option value="pure" selected>纯净学习（保留选集与评论）</option>
+      <option value="course-lock">课程专注（拦截首页/直播/动态）</option>
+    </select>
     <select id="overlaySelect" aria-label="浮层对比方案">
       <option value="snapshot">方案A: 冻结快照切换</option>
       <option value="native-overlay">方案B: 独立原生浮层</option>
@@ -63,6 +67,21 @@
       <button id="cC">课程 C（Coursera）</button>
       <button id="cD">课程 D（金山文档）</button>
       <label style="font-size:12px"><input type="checkbox" id="lruToggle" checked /> 启用 LRU 休眠缓存</label>
+      <div class="card">
+        <strong>防分心细项（绝不隐藏选集）</strong>
+        <label style="display:block;margin-top:6px"><input type="checkbox" id="optHideRcmd" checked /> 隐藏推荐流/广告</label>
+        <label style="display:block;margin-top:4px"><input type="checkbox" id="optHideHeader" checked /> 隐藏顶栏娱乐与热搜</label>
+        <label style="display:block;margin-top:4px"><input type="checkbox" id="optHideComments" /> 隐藏评论区（默认保留勘误）</label>
+      </div>
+      <div class="card" id="guardBanner" style="display:none;border-color:#b45309;background:#fffbeb">
+        <strong>课程专注拦截</strong>
+        <div id="guardText" style="margin:4px 0;font-size:12px"></div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button id="guardStay">继续学习</button>
+          <button id="guardAllowOnce">放行本次</button>
+          <button id="guardExit">退出专注</button>
+        </div>
+      </div>
       <div class="card"><strong>快捷键反馈</strong><div id="shortcutLog">按 Ctrl+K 测试焦点穿透</div></div>
     </aside>
     <div class="resizer" id="resizerL"></div>
@@ -100,8 +119,14 @@
   const domModal = document.getElementById('domModal');
   const sidePalette = document.getElementById('sidePalette');
   const overlaySelect = document.getElementById('overlaySelect');
+  const focusModeSelect = document.getElementById('focusModeSelect');
+  const optHideRcmd = document.getElementById('optHideRcmd');
+  const optHideHeader = document.getElementById('optHideHeader');
+  const optHideComments = document.getElementById('optHideComments');
+  const guardBanner = document.getElementById('guardBanner');
+  const guardText = document.getElementById('guardText');
   const shortcutLog = document.getElementById('shortcutLog');
-  let focusEnabled = true;
+  let blockedGuardUrl = '';
   let overlayOpen = false;
   let rafId = 0;
 
@@ -168,11 +193,35 @@
       refreshMetrics();
     };
   }
-  document.getElementById('focusBtn').onclick = async () => {
-    focusEnabled = !focusEnabled;
-    document.getElementById('focusBtn').textContent = '防分心: ' + (focusEnabled ? '开' : '关');
-    await window.spikeApi.setFocusCss(focusEnabled);
+  async function pushFocusConfig() {
+    await window.spikeApi.setFocusConfig({
+      mode: focusModeSelect.value,
+      hideRecommendations: optHideRcmd.checked,
+      hideHeaderNoise: optHideHeader.checked,
+      hideComments: optHideComments.checked,
+    });
+  }
+  focusModeSelect.onchange = pushFocusConfig;
+  optHideRcmd.onchange = pushFocusConfig;
+  optHideHeader.onchange = pushFocusConfig;
+  optHideComments.onchange = pushFocusConfig;
+
+  document.getElementById('guardStay').onclick = () => { guardBanner.style.display = 'none'; };
+  document.getElementById('guardAllowOnce').onclick = async () => {
+    guardBanner.style.display = 'none';
+    if (blockedGuardUrl) await window.spikeApi.allowOnceUrl(blockedGuardUrl);
   };
+  document.getElementById('guardExit').onclick = async () => {
+    guardBanner.style.display = 'none';
+    focusModeSelect.value = 'pure';
+    await pushFocusConfig();
+    if (blockedGuardUrl) await window.spikeApi.loadUrl(blockedGuardUrl);
+  };
+  window.spikeApi.onFocusGuard((payload) => {
+    blockedGuardUrl = payload.url;
+    guardText.textContent = `${payload.reason}（${payload.url}）`;
+    guardBanner.style.display = 'block';
+  });
 
   async function togglePalette(forceState) {
     const mode = overlaySelect.value;

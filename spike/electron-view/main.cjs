@@ -7,15 +7,15 @@ const path = require('node:path');
 const { performance } = require('node:perf_hooks');
 const { app, BaseWindow, WebContentsView, ipcMain, screen, session, shell } = require('electron');
 const { isBlockedThirdPartyUrl, isAllowedNavigationUrl } = require('./security.cjs');
-const { BILIBILI_PURE_CSS } = require('./bilibiliCss.cjs');
+const { buildBilibiliFocusCss, checkBilibiliCourseGuard } = require('./bilibiliCss.cjs');
 
 const startEpoch = performance.now();
 const verifyMode = process.argv.includes('--verify');
 const spikeDir = __dirname;
 const resultsDir = path.join(spikeDir, 'results');
 
-// Keep Stage 0 userData completely isolated from Q's real data/
-app.setPath('userData', path.join(spikeDir, 'user-data'));
+// Keep Stage 0 userData completely isolated from Q's real data/ (and separate --verify from interactive login cookies)
+app.setPath('userData', path.join(spikeDir, verifyMode ? 'user-data-verify' : 'user-data'));
 
 let win;
 let shellView;
@@ -28,7 +28,14 @@ const mockToken = crypto.randomBytes(32).toString('hex');
 const viewCache = new Map(); // courseId -> { view, url, cssKey }
 let activeCourseId = 'course-a';
 let currentBounds = { x: 228, y: 48, width: 700, height: 740 };
-let focusCssEnabled = true;
+let fullscreenView = null;
+let oneTimeAllowUrl = null;
+let focusConfig = {
+  mode: 'pure', // 'normal' | 'pure' | 'course-lock'
+  hideRecommendations: true,
+  hideHeaderNoise: true,
+  hideComments: false,
+};
 
 function startMockProtectedApi() {
   return new Promise((resolve) => {
@@ -73,9 +80,12 @@ function assertTrustedIpc(event) {
 function configureThirdPartySession() {
   const webSess = session.fromPartition('persist:q-study-web');
 
-  // Deny all sensitive browser permissions by default (both check & request handlers)
-  webSess.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
-  webSess.setPermissionCheckHandler(() => false);
+  // Deny sensitive browser permissions by default, while allowing HTML5 'fullscreen' for course videos
+  const ALLOWED_WEB_PERMISSIONS = new Set(['fullscreen']);
+  webSess.setPermissionRequestHandler((_wc, permission, callback) => {
+    callback(ALLOWED_WEB_PERMISSIONS.has(permission));
+  });
+  webSess.setPermissionCheckHandler((_wc, permission) => ALLOWED_WEB_PERMISSIONS.has(permission));
 
   // Network layer isolation: block loopback, RFC1918 private IPs, link-local, non-http(s)
   webSess.webRequest.onBeforeRequest((details, callback) => {
@@ -111,18 +121,89 @@ function createStudyWebView(courseId) {
 
   const wc = view.webContents;
 
+  const applyFocusCssToEntry = async (entry) => {
+    const curUrl = entry.view.webContents.getURL();
+    if (entry.cssKey) {
+      await entry.view.webContents.removeInsertedCSS(entry.cssKey).catch(() => {});
+      entry.cssKey = null;
+    }
+    if (focusConfig.mode !== 'normal' && /bilibili\.com/i.test(curUrl)) {
+      const css = buildBilibiliFocusCss(focusConfig);
+      if (css) {
+        entry.cssKey = await entry.view.webContents.insertCSS(css).catch(() => null);
+      }
+    }
+  };
+
+  const syncFullscreenBounds = () => {
+    if (!fullscreenView || !win) return;
+    const b = win.getContentBounds();
+    fullscreenView.setBounds({ x: 0, y: 0, width: b.width, height: b.height });
+  };
+
+  // HTML5 Fullscreen lifecycle inside BaseWindow + WebContentsView
+  wc.on('enter-html-full-screen', () => {
+    fullscreenView = view;
+    if (!win.isFullScreen()) win.setFullScreen(true);
+    // Ensure fullscreen view sits on top and covers full window bounds
+    if (win.contentView.children.includes(view)) {
+      win.contentView.removeChildView(view);
+    }
+    win.contentView.addChildView(view);
+    syncFullscreenBounds();
+    setTimeout(syncFullscreenBounds, 60);
+    shellView?.webContents.send('spike:fullscreen-changed', { active: true });
+  });
+
+  wc.on('leave-html-full-screen', () => {
+    if (fullscreenView === view) {
+      fullscreenView = null;
+    }
+    if (win.isFullScreen()) win.setFullScreen(false);
+    view.setBounds(currentBounds);
+    setTimeout(() => {
+      if (!fullscreenView) view.setBounds(currentBounds);
+    }, 60);
+    shellView?.webContents.send('spike:fullscreen-changed', { active: false });
+  });
+
+  const handleNavigationPolicy = (event, url) => {
+    if (!isAllowedNavigationUrl(url)) {
+      event.preventDefault();
+      return false;
+    }
+    if (focusConfig.mode === 'course-lock') {
+      if (oneTimeAllowUrl && oneTimeAllowUrl === url) {
+        oneTimeAllowUrl = null;
+        return true;
+      }
+      const guard = checkBilibiliCourseGuard(url);
+      if (guard.blocked) {
+        event.preventDefault();
+        shellView?.webContents.send('spike:focus-guard', { url, reason: guard.reason });
+        return false;
+      }
+    }
+    return true;
+  };
+
   // Navigation & redirect guard
   wc.on('will-navigate', (event, url) => {
-    if (!isAllowedNavigationUrl(url)) event.preventDefault();
+    handleNavigationPolicy(event, url);
   });
   wc.on('will-redirect', (event, url) => {
     if (!isAllowedNavigationUrl(url)) event.preventDefault();
   });
   wc.setWindowOpenHandler(({ url }) => {
-    if (isAllowedNavigationUrl(url)) {
-      // Load in same pane instead of uncontrolled popup (or evaluate OAuth popups separately)
-      wc.loadURL(url).catch(() => {});
+    if (!isAllowedNavigationUrl(url)) return { action: 'deny' };
+    if (focusConfig.mode === 'course-lock') {
+      const guard = checkBilibiliCourseGuard(url);
+      if (guard.blocked) {
+        shellView?.webContents.send('spike:focus-guard', { url, reason: guard.reason });
+        return { action: 'deny' };
+      }
     }
+    wc.loadURL(url).catch(() => {});
     return { action: 'deny' };
   });
 
@@ -133,20 +214,20 @@ function createStudyWebView(courseId) {
       event.preventDefault();
       shellView.webContents.focus();
       shellView.webContents.send('spike:shortcut', { key: 'Ctrl+K', from: 'WebContentsView' });
-    } else if (input.key === 'Escape') {
+    } else if (input.key === 'Escape' && !fullscreenView) {
       shellView.webContents.send('spike:shortcut', { key: 'Escape', from: 'WebContentsView' });
     }
   });
 
-  const entry = { view, url: '', cssKey: null };
+  const entry = { view, url: '', cssKey: null, applyFocusCss: () => applyFocusCssToEntry(entry) };
   wc.on('did-finish-load', async () => {
     entry.url = wc.getURL();
     shellView?.webContents.send('spike:nav-info', { courseId, url: entry.url, title: wc.getTitle() });
-    if (focusCssEnabled && /bilibili\.com/i.test(entry.url)) {
-      try {
-        entry.cssKey = await wc.insertCSS(BILIBILI_PURE_CSS);
-      } catch {}
-    }
+    await applyFocusCssToEntry(entry);
+  });
+  wc.on('did-navigate-in-page', () => {
+    entry.url = wc.getURL();
+    shellView?.webContents.send('spike:nav-info', { courseId, url: entry.url, title: wc.getTitle() });
   });
 
   viewCache.set(courseId, entry);
@@ -451,12 +532,12 @@ async function runAutomatedVerification() {
     reloadStatus: reloadRes.status,
   };
 
-  // --- Experiment 7: Real Third-Party Sites (Bilibili, Coursera, KDocs) ---
-  // 7a. Bilibili public search / video test
+  // --- Experiment 7: Real Third-Party Sites (Bilibili CS50x Multi-P + Fullscreen + Guard, Coursera, KDocs) ---
+  // 7a. Bilibili multi-P course (CS50x) test: verify video, episode pod (.video-pod), Pure CSS, Course Lock guard, and HTML5 Fullscreen
   activeCourseId = 'course-b';
   attachActiveView();
-  focusCssEnabled = false;
-  const biliUrl = 'https://www.bilibili.com/video/BV1GJ411x7h7/';
+  focusConfig = { mode: 'normal', hideRecommendations: true, hideHeaderNoise: true, hideComments: false };
+  const biliUrl = 'https://www.bilibili.com/video/BV1XQ6mBWEoS/';
   const biliLoad = await loadUrlWithTimeout(entryB.view.webContents, biliUrl, 18000);
   await wait(2500);
   const biliRawShot = await entryB.view.webContents.capturePage();
@@ -466,7 +547,8 @@ async function runAutomatedVerification() {
     const video = document.querySelector('video');
     const bwp = document.querySelector('bwp-video');
     const probeEl = document.createElement('video');
-    const rcmd = document.querySelector('.recommend-list-v1, .next-play, .rcmd-tab');
+    const pod = document.querySelector('.video-pod, #multi_page, .base-video-sections-v1');
+    const rcmd = document.querySelector('.recommend-list-v1');
     const comments = document.querySelector('#commentapp, .bili-comment');
     return {
       hasVideoEl: !!video,
@@ -479,27 +561,61 @@ async function runAutomatedVerification() {
       h264Support: probeEl.canPlayType('video/mp4; codecs="avc1.42E01E"'),
       vp9Support: probeEl.canPlayType('video/webm; codecs="vp9"'),
       av1Support: probeEl.canPlayType('video/mp4; codecs="av01.0.04M.08"'),
+      episodePodVisibleBefore: pod ? getComputedStyle(pod).display !== 'none' : false,
       rcmdVisibleBefore: rcmd ? getComputedStyle(rcmd).display !== 'none' : false,
       commentsVisibleBefore: comments ? getComputedStyle(comments).display !== 'none' : false,
     };
   })()`).catch((e) => ({ error: e.message }));
 
-  // Inject Bilibili Pure CSS and measure before/after
-  focusCssEnabled = true;
-  await entryB.view.webContents.insertCSS(BILIBILI_PURE_CSS);
-  await wait(400);
+  // Switch to Pure Mode (hide recommendations + header noise, KEEP episode pod + comments by default)
+  focusConfig = { mode: 'pure', hideRecommendations: true, hideHeaderNoise: true, hideComments: false };
+  await entryB.applyFocusCss();
+  await wait(450);
   const biliInfoAfter = await entryB.view.webContents.executeJavaScript(`(() => {
-    const rcmd = document.querySelector('.recommend-list-v1, .next-play, .rcmd-tab');
+    const pod = document.querySelector('.video-pod, #multi_page, .base-video-sections-v1');
+    const rcmd = document.querySelector('.recommend-list-v1');
     const comments = document.querySelector('#commentapp, .bili-comment');
     const player = document.querySelector('.bpx-player-container, video');
     return {
-      rcmdHiddenAfter: rcmd ? getComputedStyle(rcmd).display === 'none' : 'not_in_dom',
-      commentsHiddenAfter: comments ? getComputedStyle(comments).display === 'none' : 'not_in_dom',
-      playerVisibleAfter: player ? getComputedStyle(player).display !== 'none' : false,
+      episodePodStillVisibleAfterPure: pod ? getComputedStyle(pod).display !== 'none' : false,
+      rcmdHiddenAfterPure: rcmd ? getComputedStyle(rcmd).display === 'none' : 'not_in_dom',
+      commentsStillVisibleByDefault: comments ? getComputedStyle(comments).display !== 'none' : 'not_in_dom',
+      playerVisibleAfterPure: player ? getComputedStyle(player).display !== 'none' : false,
     };
   })()`).catch((e) => ({ error: e.message }));
   const biliPureShot = await entryB.view.webContents.capturePage();
   fs.writeFileSync(path.join(resultsDir, '05_bilibili_pure.png'), biliPureShot.toPNG());
+
+  // Test HTML5 Fullscreen inside WebContentsView (enter + verify bounds expanded + leave + verify bounds restored)
+  const fsEnterPromise = new Promise((resolve) => {
+    const onEnter = () => resolve(true);
+    entryB.view.webContents.once('enter-html-full-screen', onEnter);
+    setTimeout(() => {
+      entryB.view.webContents.removeListener('enter-html-full-screen', onEnter);
+      resolve(false);
+    }, 3000);
+  });
+  await entryB.view.webContents.executeJavaScript(`
+    (document.querySelector('.bpx-player-container') || document.querySelector('video') || document.documentElement).requestFullscreen()
+  `, true).catch(() => {});
+  const enteredFullscreen = await fsEnterPromise;
+  await wait(250);
+  const boundsDuringFs = entryB.view.getBounds();
+  const winBoundsDuringFs = win.getContentBounds();
+  if (enteredFullscreen) {
+    await entryB.view.webContents.executeJavaScript(`document.exitFullscreen()`, true).catch(() => {});
+    await wait(300);
+  }
+  const boundsAfterFs = entryB.view.getBounds();
+
+  // Test Course Focus Mode navigation guard rules
+  const courseGuardChecks = {
+    blocksBiliHome: checkBilibiliCourseGuard('https://www.bilibili.com/').blocked,
+    blocksBiliLive: checkBilibiliCourseGuard('https://live.bilibili.com/123').blocked,
+    blocksBiliDynamic: checkBilibiliCourseGuard('https://t.bilibili.com/').blocked,
+    allowsCourseVideo: !checkBilibiliCourseGuard('https://www.bilibili.com/video/BV1XQ6mBWEoS/?p=2').blocked,
+    allowsBiliSearch: !checkBilibiliCourseGuard('https://search.bilibili.com/all?keyword=CS50').blocked,
+  };
 
   // 7b. Coursera public page + DRM Widevine probe
   const courseraLoad = await loadUrlWithTimeout(entryB.view.webContents, 'https://www.coursera.org/', 18000);
@@ -538,7 +654,15 @@ async function runAutomatedVerification() {
       load: biliLoad,
       beforePureCss: biliInfoBefore,
       afterPureCss: biliInfoAfter,
-      loggedIn1080p: '未验证（未在测试中登录用户真实账号）',
+      fullscreenCheck: {
+        enteredFullscreen,
+        expandedToFullWindow: enteredFullscreen && boundsDuringFs.x === 0 && boundsDuringFs.y === 0 && boundsDuringFs.width === winBoundsDuringFs.width,
+        boundsDuringFs,
+        boundsAfterFs,
+        restoredExactBounds: boundsAfterFs.x === currentBounds.x && boundsAfterFs.width === currentBounds.width,
+      },
+      courseGuardChecks,
+      loggedIn1080p: '未验证（自动化脚本未登录账号；用户手动交互测试中已验证 B 站登录态与真实 CS50x 合集页）',
     },
     coursera: {
       load: courseraLoad,
@@ -594,12 +718,24 @@ app.whenReady().then(async () => {
   const resizeShell = () => {
     const b = win.getContentBounds();
     shellView.setBounds({ x: 0, y: 0, width: b.width, height: b.height });
+    if (fullscreenView) {
+      fullscreenView.setBounds({ x: 0, y: 0, width: b.width, height: b.height });
+    }
     if (overlayView && win.contentView.children.includes(overlayView)) {
       overlayView.setBounds({ x: 0, y: 0, width: b.width, height: b.height });
     }
   };
   resizeShell();
   win.on('resize', resizeShell);
+  win.on('enter-full-screen', resizeShell);
+  win.on('leave-full-screen', () => {
+    if (fullscreenView) {
+      const v = fullscreenView;
+      fullscreenView = null;
+      v.setBounds(currentBounds);
+    }
+    resizeShell();
+  });
 
   overlayView = new WebContentsView({
     webPreferences: {
@@ -621,7 +757,9 @@ app.whenReady().then(async () => {
     assertTrustedIpc(event);
     currentBounds = rect;
     const entry = getActiveEntry();
-    entry.view.setBounds(currentBounds);
+    if (!fullscreenView) {
+      entry.view.setBounds(currentBounds);
+    }
     return true;
   });
 
@@ -650,17 +788,21 @@ app.whenReady().then(async () => {
     return { courseId, reusedFromCache: existed, url: entry.view.webContents.getURL() };
   });
 
-  ipcMain.handle('spike:set-focus-css', async (event, enabled) => {
+  ipcMain.handle('spike:set-focus-config', async (event, patch) => {
     assertTrustedIpc(event);
-    focusCssEnabled = Boolean(enabled);
-    const entry = getActiveEntry();
-    if (focusCssEnabled && /bilibili\.com/i.test(entry.view.webContents.getURL())) {
-      entry.cssKey = await entry.view.webContents.insertCSS(BILIBILI_PURE_CSS);
-    } else if (!focusCssEnabled && entry.cssKey) {
-      await entry.view.webContents.removeInsertedCSS(entry.cssKey).catch(() => {});
-      entry.cssKey = null;
+    focusConfig = { ...focusConfig, ...patch };
+    for (const item of viewCache.values()) {
+      await item.applyFocusCss();
     }
-    return { focusCssEnabled };
+    return { focusConfig };
+  });
+
+  ipcMain.handle('spike:allow-once-url', async (event, url) => {
+    assertTrustedIpc(event);
+    if (!isAllowedNavigationUrl(url)) return { blocked: true };
+    oneTimeAllowUrl = url;
+    const entry = attachActiveView();
+    return loadUrlWithTimeout(entry.view.webContents, url);
   });
 
   ipcMain.handle('spike:set-overlay', async (event, { mode, open }) => {
