@@ -11,13 +11,13 @@ npm.cmd ci
 npm.cmd start
 ~~~
 
-打开 [本机工作台](http://127.0.0.1:4173/)。Ctrl+C 停止。日常开发可运行 `npm.cmd run dev`，访问 [开发服务](http://127.0.0.1:5173/)。已有构建时，可运行 `npm.cmd run serve` 直接启动。服务只监听 `127.0.0.1`，请使用这个地址访问。
+打开 [本机工作台](http://127.0.0.1:5173/)。正式启动、开发模式（`npm.cmd run dev`）和直接运行已有构建（`npm.cmd run serve`）默认使用同一端口。切换模式或分支前请先用 Ctrl+C 停止旧服务。服务只监听 `127.0.0.1`。
 
 默认数据位置是项目内的 `data/`。可以在启动前通过 PowerShell 为当前窗口指定一个独立的绝对路径或端口：
 
 ~~~powershell
 $env:MLW_DATA_DIR = 'C:\LearningWorkspaceData'
-$env:MLW_PORT = '4173'
+$env:MLW_PORT = '5173'
 npm.cmd start
 ~~~
 
