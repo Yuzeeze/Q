@@ -10,6 +10,36 @@
   isolation: isolate;
 }
 
+.studio-shell button {
+  min-height: 0;
+  box-shadow: none;
+}
+
+.studio-shell .primary {
+  min-height: 32px;
+  padding: 5px 12px;
+}
+
+.studio-shell .quiet-button {
+  min-height: 30px;
+  padding: 4px 9px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+}
+
+.studio-shell input,
+.studio-shell select {
+  min-height: 0;
+  box-shadow: none;
+}
+
+.studio-shell textarea {
+  min-height: 0;
+  box-shadow: none;
+}
+
 .studio-topbar {
   display: flex;
   align-items: center;
@@ -245,7 +275,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 8px;
+  padding: 5px 8px;
   border-radius: 10px;
   border: 1px solid var(--border);
   background: var(--surface);
@@ -256,11 +286,32 @@
   border: 0;
   background: none;
   outline: none;
+  padding: 0;
   width: 100%;
   min-width: 0;
   font-size: 12.5px;
   color: var(--text);
 }
+
+.studio-folder-group { display: grid; gap: 1px; }
+.studio-folder-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 6px;
+  border-radius: 8px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+.studio-folder-toggle:hover { background: var(--hover); color: var(--text); }
+.studio-folder-toggle > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.studio-folder-children { padding-left: 12px; display: grid; gap: 1px; border-left: 1px solid color-mix(in srgb, var(--border) 65%, transparent); margin-left: 10px; }
 
 .studio-dir-item {
   width: 100%;
@@ -770,6 +821,8 @@ mark.studio-mark:hover {
 .studio-qa-composer textarea {
   flex: 1;
   min-width: 0;
+  min-height: 34px;
+  max-height: 110px;
   resize: none;
   border: 1px solid var(--border);
   border-radius: 10px;

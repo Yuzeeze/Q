@@ -114,11 +114,9 @@ export function SpatialWindow({
       {!frame.collapsed && <div className="studio-window-body">{children}</div>}
       {!frame.collapsed &&
         HANDLES.map((dir) => (
-          <button
+          <div
             key={dir}
-            type="button"
-            tabIndex={-1}
-            aria-label="调整卡片大小"
+            role="presentation"
             className={`studio-resize studio-resize-${dir}`}
             onPointerDown={(event) => {
               if (event.button !== 0) return;
