@@ -35,6 +35,7 @@ export default function PdfViewer({
   remember,
   onAddAnchor,
   onOpenAnchor,
+  onOpenStudio,
   close,
 }: {
   location: FileLocation;
@@ -46,6 +47,7 @@ export default function PdfViewer({
   remember: (page: number) => Promise<boolean>;
   onAddAnchor?: (kind: 'review' | 'mistake', itemTitle: string, anchor: ReviewAnchor) => Promise<boolean>;
   onOpenAnchor?: (anchor: AiAnchor) => void;
+  onOpenStudio?: () => void;
   close: () => void;
 }) {
   const [assistant, setAssistant] = useState(false);
@@ -385,6 +387,7 @@ export default function PdfViewer({
                 {cropping ? '取消框选' : '区域截图'}
               </button>
               <button aria-pressed={assistant} onClick={() => setAssistant(!assistant)}>问 AI</button>
+              {onOpenStudio && <button type="button" className="primary" onClick={onOpenStudio}>精读画布</button>}
               <RelatedAnswersButton
                 location={location}
                 currentPage={number}

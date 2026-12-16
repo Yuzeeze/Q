@@ -1,0 +1,155 @@
+import { useRef, type ReactNode } from 'react';
+import type { StudioFrame } from '../../../shared/studio.ts';
+
+type ResizeDir = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
+const HANDLES: ResizeDir[] = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'];
+
+export function computeResizedFrame(
+  dir: ResizeDir,
+  origin: Pick<StudioFrame, 'x' | 'y' | 'w' | 'h'>,
+  dx: number,
+  dy: number,
+  minW = 290,
+  minH = 190,
+): Pick<StudioFrame, 'x' | 'y' | 'w' | 'h'> {
+  const east = dir.includes('e');
+  const west = dir.includes('w');
+  const south = dir.includes('s');
+  const north = dir.includes('n');
+  const nextW = Math.max(minW, Math.min(1100, origin.w + (east ? dx : 0) - (west ? dx : 0)));
+  const nextH = Math.max(minH, Math.min(1100, origin.h + (south ? dy : 0) - (north ? dy : 0)));
+  return {
+    x: Math.round(west ? origin.x + (origin.w - nextW) : origin.x),
+    y: Math.round(north ? origin.y + (origin.h - nextH) : origin.y),
+    w: Math.round(nextW),
+    h: Math.round(nextH),
+  };
+}
+
+export function SpatialWindow({
+  frame,
+  color,
+  title,
+  badge,
+  actions,
+  className = '',
+  onFocus,
+  onFrameChange,
+  onCommit,
+  children,
+}: {
+  frame: StudioFrame;
+  color: string;
+  title: ReactNode;
+  badge?: ReactNode;
+  actions?: ReactNode;
+  className?: string;
+  onFocus: () => void;
+  onFrameChange: (patch: Partial<StudioFrame>) => void;
+  onCommit?: () => void;
+  children: ReactNode;
+}) {
+  const dragOrigin = useRef<{ sx: number; sy: number; ox: number; oy: number; id: number } | null>(null);
+  const resizeOrigin = useRef<{
+    dir: ResizeDir;
+    sx: number;
+    sy: number;
+    origin: Pick<StudioFrame, 'x' | 'y' | 'w' | 'h'>;
+    id: number;
+  } | null>(null);
+
+  return (
+    <section
+      className={`studio-window ${className} ${frame.collapsed ? 'is-collapsed' : ''}`.trim()}
+      style={{
+        left: `${frame.x}px`,
+        top: `${frame.y}px`,
+        width: `${frame.w}px`,
+        height: frame.collapsed ? undefined : `${frame.h}px`,
+        zIndex: frame.z,
+        ['--card-accent' as string]: color,
+      }}
+      onPointerDown={() => onFocus()}
+    >
+      <header
+        className="studio-window-bar"
+        onPointerDown={(event) => {
+          if (event.button !== 0) return;
+          if ((event.target as HTMLElement).closest('button, input, textarea, a, select')) return;
+          onFocus();
+          event.preventDefault();
+          event.stopPropagation();
+          event.currentTarget.setPointerCapture(event.pointerId);
+          dragOrigin.current = {
+            sx: event.clientX,
+            sy: event.clientY,
+            ox: frame.x,
+            oy: frame.y,
+            id: event.pointerId,
+          };
+        }}
+        onPointerMove={(event) => {
+          const drag = dragOrigin.current;
+          if (!drag || drag.id !== event.pointerId) return;
+          onFrameChange({
+            x: Math.round(drag.ox + (event.clientX - drag.sx)),
+            y: Math.round(drag.oy + (event.clientY - drag.sy)),
+          });
+        }}
+        onPointerUp={(event) => {
+          const drag = dragOrigin.current;
+          if (!drag || drag.id !== event.pointerId) return;
+          dragOrigin.current = null;
+          onCommit?.();
+        }}
+        onPointerCancel={() => {
+          dragOrigin.current = null;
+        }}
+      >
+        <span className="studio-window-dot" aria-hidden="true" />
+        <div className="studio-window-title">{title}</div>
+        {badge}
+        <div className="studio-window-actions">{actions}</div>
+      </header>
+      {!frame.collapsed && <div className="studio-window-body">{children}</div>}
+      {!frame.collapsed &&
+        HANDLES.map((dir) => (
+          <button
+            key={dir}
+            type="button"
+            tabIndex={-1}
+            aria-label="调整卡片大小"
+            className={`studio-resize studio-resize-${dir}`}
+            onPointerDown={(event) => {
+              if (event.button !== 0) return;
+              onFocus();
+              event.preventDefault();
+              event.stopPropagation();
+              event.currentTarget.setPointerCapture(event.pointerId);
+              resizeOrigin.current = {
+                dir,
+                sx: event.clientX,
+                sy: event.clientY,
+                origin: { x: frame.x, y: frame.y, w: frame.w, h: frame.h },
+                id: event.pointerId,
+              };
+            }}
+            onPointerMove={(event) => {
+              const r = resizeOrigin.current;
+              if (!r || r.id !== event.pointerId) return;
+              onFrameChange(computeResizedFrame(r.dir, r.origin, event.clientX - r.sx, event.clientY - r.sy));
+            }}
+            onPointerUp={(event) => {
+              const r = resizeOrigin.current;
+              if (!r || r.id !== event.pointerId) return;
+              resizeOrigin.current = null;
+              onCommit?.();
+            }}
+            onPointerCancel={() => {
+              resizeOrigin.current = null;
+            }}
+          />
+        ))}
+    </section>
+  );
+}

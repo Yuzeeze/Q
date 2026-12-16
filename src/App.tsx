@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { PanelLeftClose, PanelLeftOpen, Search, Volume2 } from 'lucide-react';
-import { ReaderAssistant } from './features/ai/ReaderAssistant.tsx';
 import type { AiAnchor } from '../shared/ai.ts';
+import type { StudioDocumentRef } from './features/studio/StudyStudio.tsx';
 import { ambientAudio } from './services/ambientAudio.ts';
 import type { AmbientSoundId } from './services/ambientAudio.ts';
 import { defaultAppearance, resolveEffectiveAppearance } from '../shared/appearance.ts';
@@ -49,6 +49,7 @@ import { useBeforeUnloadWarning } from './services/useBeforeUnloadWarning.ts';
 
 const NoteViewer = lazy(() => import('./features/notes/NoteViewer.tsx'));
 const PdfViewer = lazy(() => import('./features/pdf/PdfViewer.tsx'));
+const StudyStudio = lazy(() => import('./features/studio/StudyStudio.tsx'));
 const narrowScreen = '(max-width: 760px)';
 const ambientLabels: Record<AmbientSoundId, string> = {
   rain: '细雨', wind: '微风', fireplace: '炉火', pink: '粉红噪音', brown: '深沉棕噪', cafe: '咖啡馆',
@@ -103,7 +104,8 @@ export function App() {
   const [quickReview, setQuickReview] = useState<NonNullable<Home['reviewItems']>[number]>();
   const [focusCompleted, setFocusCompleted] = useState<FocusTimer>();
   const [jump, setJump] = useState(false);
-  const [aiOpen,setAiOpen] = useState(false);
+  const [aiOpen, setAiOpen] = useState(false);
+  const [studioDoc, setStudioDoc] = useState<StudioDocumentRef>();
   const [appearancePreview, setAppearancePreview] = useState<Appearance>();
   const [rail, setRail] = useState(true);
   const [drawer, setDrawer] = useState(false);
@@ -671,7 +673,7 @@ export function App() {
         <span className="jump-label">快速跳转</span><kbd>Ctrl K</kbd>
       </button>
       <div className="masthead-end">
-        {!isPagesDemo && <button type="button" aria-label="AI 助手" aria-expanded={aiOpen} onClick={()=>setAiOpen(!aiOpen)}>AI</button>}
+        {!isPagesDemo && <button type="button" aria-label="精读画布" aria-expanded={aiOpen} onClick={() => { setStudioDoc(undefined); setAiOpen(!aiOpen); }}>精读画布</button>}
         {ambientPluginEnabled && ambientState.active && <button type="button" className="quiet-button topbar-ambient-pill"
           title={`正在播放环境音「${ambientLabels[ambientState.active]}」，点击停止`}
           onClick={() => ambientAudio.stop()}>
@@ -797,6 +799,7 @@ export function App() {
             editCourse={() => setForm(course)} saveCourse={saveCourse} showHome={showHome}
             draft={layouts.drafts.get(course.id)} startLayout={() => layouts.begin(course)} editLayout={(widgets) => layouts.edit(course.id, widgets)}
             undoLayout={() => layouts.undo(course.id)} closeLayout={() => layouts.discard(course.id)}
+            openStudio={!isPagesDemo ? () => { setStudioDoc(undefined); setAiOpen(true); } : undefined}
             canMoveUp={siblingIndex > 0} canMoveDown={siblingIndex < siblings.length - 1}
             shiftCourse={(shift) => {
               const other = siblings[siblingIndex + shift];
@@ -823,38 +826,23 @@ export function App() {
           </section>}
       </main>
     </div>
-    <div className="q-dock" hidden={!aiOpen}>
-      <ReaderAssistant
-        mode="dock"
-        open={aiOpen}
-        close={() => setAiOpen(false)}
-        courseContext={course ? { id: course.id, name: course.name } : undefined}
-        onJumpAnchor={(anchor) => {
-          if (roots.length > 0 && !roots.some((root) => root.id === anchor.rootId)) {
-            setLocalError('该定位指向的资料文件夹已撤销授权，请先在「设置 → 资料文件夹」重新连接。');
-            return;
-          }
-          setLocalError('');
-          setViewer((current) => {
-            if (current && current.kind === anchor.kind && current.rootId === anchor.rootId && current.path === anchor.path) {
-              return { ...current, initialAnchor: anchor, initialAnchorNonce: Date.now(), ...(anchor.page ? { initialPage: anchor.page } : {}), ...(anchor.heading ? { initialHeading: anchor.heading } : {}) };
-            }
-            return {
-              id: crypto.randomUUID(),
-              kind: anchor.kind,
-              rootId: anchor.rootId,
-              path: anchor.path,
-              title: anchor.title,
-              icon: '',
-              ...(anchor.page ? { initialPage: anchor.page } : {}),
-              ...(anchor.heading ? { initialHeading: anchor.heading } : {}),
-              initialAnchor: anchor,
-              initialAnchorNonce: Date.now(),
-            };
-          });
-        }}
-      />
-    </div>
+    {aiOpen && !isPagesDemo && (
+      <Suspense fallback={<div className="studio-shell"><p className="studio-doc-empty">正在进入精读画布…</p></div>}>
+        <StudyStudio
+          course={home ? undefined : course}
+          roots={roots}
+          pdfPositions={workspace.pdfPositions}
+          initialDoc={studioDoc}
+          onRememberPdf={(rootId, path, page) => {
+            if (disabled) return;
+            const previous = workspace.pdfPositions.filter((pos) => pos.rootId !== rootId || pos.path !== path);
+            void state.commit({ ...workspace, pdfPositions: [...previous.slice(-499), { rootId, path, page }] });
+          }}
+          onAddAnchor={addAnchor}
+          onExit={() => setAiOpen(false)}
+        />
+      </Suspense>
+    )}
     {jump && <QuickJump courses={available} commands={kernelSnapshot.commands} currentId={course?.id} reviews={workspace.home.reviewItems ?? []}
       capture={capture} openReview={setQuickReview}
       openFile={(hit) => setViewer({ id: crypto.randomUUID(), rootId: hit.rootId, path: hit.path, title: hit.title, kind: hit.kind, icon: '' })}
@@ -947,11 +935,23 @@ export function App() {
                 initialAnchorNonce: Date.now(),
               });
             }}
+            onOpenStudio={!isPagesDemo ? () => {
+              const target: StudioDocumentRef = { kind: 'markdown', rootId: viewer.rootId, path: viewer.path, title: viewer.title };
+              setViewer(undefined);
+              setStudioDoc(target);
+              setAiOpen(true);
+            } : undefined}
             close={closeViewer} />
           : <PdfViewer location={viewer} title={viewer.title} lastPage={viewer.initialPage ?? viewingPosition?.page ?? 1}
             initialAnchor={viewer.initialAnchor} initialAnchorNonce={viewer.initialAnchorNonce}
             courseContext={course ? { id: course.id, name: course.name } : undefined}
             onAddAnchor={addAnchor}
+            onOpenStudio={!isPagesDemo ? () => {
+              const target: StudioDocumentRef = { kind: 'pdf', rootId: viewer.rootId, path: viewer.path, title: viewer.title, page: viewer.initialPage ?? viewingPosition?.page ?? 1 };
+              setViewer(undefined);
+              setStudioDoc(target);
+              setAiOpen(true);
+            } : undefined}
             onOpenAnchor={(anchor) => {
               if (roots.length > 0 && !roots.some((root) => root.id === anchor.rootId)) {
                 setLocalError('该定位指向的资料文件夹已撤销授权，请先在「设置 → 资料文件夹」重新连接。');

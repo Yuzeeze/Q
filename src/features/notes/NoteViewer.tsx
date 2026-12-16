@@ -118,6 +118,7 @@ export default function NoteViewer({
   courseContext,
   onAddAnchor,
   onOpenAnchor,
+  onOpenStudio,
   close,
 }: {
   location: FileLocation;
@@ -128,6 +129,7 @@ export default function NoteViewer({
   courseContext?: { id: string; name: string };
   onAddAnchor?: (kind: 'review' | 'mistake', itemTitle: string, anchor: ReviewAnchor) => Promise<boolean>;
   onOpenAnchor?: (anchor: AiAnchor) => void;
+  onOpenStudio?: () => void;
   close: () => void;
 }) {
   const [loaded, setLoaded] = useState<NoteDocument>();
@@ -412,6 +414,11 @@ export default function NoteViewer({
             }
           }}>复制 Obsidian 地址</button>
           {!isPagesDemo && <button aria-pressed={assistant} onClick={() => setAssistant(!assistant)}>问 AI</button>}
+          {!isPagesDemo && onOpenStudio && (
+            <button type="button" className="primary" onClick={() => {
+              if (!dirty || window.confirm('切换到精读画布会关闭当前弹窗（未保存的更改将丢失）。继续吗？')) onOpenStudio();
+            }}>精读画布</button>
+          )}
           <RelatedAnswersButton
             location={location}
             liveAnchors={liveAnchors}

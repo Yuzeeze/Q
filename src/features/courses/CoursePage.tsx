@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
-import { Archive, ArrowDown, ArrowUp, ChevronDown, Pencil } from 'lucide-react';
+import { Archive, ArrowDown, ArrowUp, ChevronDown, Pencil, Sparkles } from 'lucide-react';
 import type { Layout } from 'react-grid-layout';
 import { newResource } from '../resources/ResourceEditor.tsx';
 import { courseResources, firstFreePosition, overlaps } from '../../../shared/workspace.ts';
@@ -19,7 +19,7 @@ import { sameWidgets } from './layoutDrafts.ts';
 
 export function CoursePage({
   course, disabled, fontSize, context, saveCourse, editCourse, shiftCourse, archive, canMoveUp, canMoveDown, showHome,
-  draft, startLayout, editLayout, undoLayout, closeLayout,
+  draft, startLayout, editLayout, undoLayout, closeLayout, openStudio,
 }: {
   course: Course;
   disabled: boolean;
@@ -37,6 +37,7 @@ export function CoursePage({
   editLayout: (widgets: Widget[]) => void;
   undoLayout: () => void;
   closeLayout: () => void;
+  openStudio?: () => void;
 }) {
   const [library, setLibrary] = useState(false);
   const [config, setConfig] = useState<Widget>();
@@ -116,6 +117,11 @@ export function CoursePage({
         {course.description && <p className="preserve-lines">{course.description}</p>}
       </div>
       {!editing && <div className="row course-actions">
+        {openStudio && (
+          <button type="button" className="primary" onClick={openStudio}>
+            <Sparkles className="tool-icon" aria-hidden="true" />精读画布
+          </button>
+        )}
         <DropdownMenu.Root modal={false}>
           <DropdownMenu.Trigger asChild>
             <button ref={managementTrigger} type="button" className="course-management-trigger">

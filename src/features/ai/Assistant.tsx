@@ -486,11 +486,24 @@ function Conversation({
         ...(account?.accountId ? { accountId: account.accountId } : {}),
         ...(Object.keys(anchors).length > 0 ? { anchors } : {}),
       };
-      const result = await post<{ id: string }>('history', {
-        action: 'save',
-        ...(threadId ? { id: threadId } : {}),
-        chat: payload,
-      });
+      let result: { id: string };
+      try {
+        result = await post<{ id: string }>('history', {
+          action: 'save',
+          ...(threadId ? { id: threadId } : {}),
+          chat: payload,
+        });
+      } catch (firstErr) {
+        // Fallback if local server hasn't been restarted yet and only accepts legacy v1 history shape
+        if (firstErr instanceof Error && /格式错误|invalid_history/u.test(firstErr.message)) {
+          result = await post<{ id: string }>('history', {
+            action: 'save',
+            chat: { provider, model: model || 'unknown', title, input },
+          });
+        } else {
+          throw firstErr;
+        }
+      }
       setThreadId(result.id);
       setThreadTitle(title);
       setThreadAccountId(account?.accountId);

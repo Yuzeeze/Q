@@ -1,0 +1,77 @@
+import { BookmarkPlus, ChevronDown, ChevronUp, MapPin, Trash2, X } from 'lucide-react';
+import type { StudioCard, StudioFrame, StudioSource } from '../../../shared/studio.ts';
+import { SpatialWindow } from './SpatialWindow.tsx';
+
+export function NoteCardWindow({
+  card,
+  onFocus,
+  onFrameChange,
+  onCommit,
+  onToggleCollapse,
+  onClose,
+  onDelete,
+  onChangeText,
+  onLocateSource,
+  onAddReview,
+}: {
+  card: StudioCard;
+  onFocus: () => void;
+  onFrameChange: (patch: Partial<StudioFrame>) => void;
+  onCommit: () => void;
+  onToggleCollapse: () => void;
+  onClose: () => void;
+  onDelete: () => void;
+  onChangeText: (text: string, persist?: boolean) => void;
+  onLocateSource: (source: StudioSource) => void;
+  onAddReview?: (kind: 'review' | 'mistake', card: StudioCard) => void;
+}) {
+  return (
+    <SpatialWindow
+      className="studio-note-window"
+      frame={card.frame}
+      color={card.color}
+      title={<span>{card.title}</span>}
+      onFocus={onFocus}
+      onFrameChange={onFrameChange}
+      onCommit={onCommit}
+      actions={
+        <>
+          {onAddReview && (
+            <button type="button" title="加入复习清单" aria-label="加入复习清单" onClick={() => onAddReview('review', card)}>
+              <BookmarkPlus size={13} />
+            </button>
+          )}
+          <button type="button" aria-label={card.frame.collapsed ? '展开便签' : '折叠便签'} onClick={onToggleCollapse}>
+            {card.frame.collapsed ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
+          </button>
+          <button type="button" aria-label="删除便签与高亮" className="is-danger" onClick={onDelete}>
+            <Trash2 size={13} />
+          </button>
+          <button type="button" aria-label="隐藏便签" onClick={onClose}>
+            <X size={14} />
+          </button>
+        </>
+      }
+    >
+      <div className="studio-note-inner">
+        {card.source.quote && (
+          <div className="studio-note-quote">
+            <span>「{card.source.quote.slice(0, 72)}{card.source.quote.length > 72 ? '…' : ''}」</span>
+            {(card.source.rootId || card.source.parentCardId) && (
+              <button type="button" onClick={() => onLocateSource(card.source)}>
+                <MapPin size={11} /> 原文
+              </button>
+            )}
+          </div>
+        )}
+        <textarea
+          aria-label="便签内容"
+          placeholder="记录你的直觉、反例或推导备忘…"
+          value={card.noteText ?? ''}
+          onChange={(e) => onChangeText(e.target.value, false)}
+          onBlur={(e) => onChangeText(e.target.value, true)}
+        />
+      </div>
+    </SpatialWindow>
+  );
+}
