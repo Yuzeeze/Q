@@ -11,11 +11,55 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { StudioCard, StudioFrame, StudioSource } from '../../../shared/studio.ts';
+import { formatMediaTimestamp, type StudioCard, type StudioFrame, type StudioSource } from '../../../shared/studio.ts';
 import MarkdownPreview from '../notes/MarkdownPreview.tsx';
 import { extractSelectionWithTex } from '../ai/selectionTex.ts';
 import { applyDomHighlights, findMarkedCard, type InlineHighlightSpec } from './domHighlights.ts';
 import { SpatialWindow } from './SpatialWindow.tsx';
+
+export interface StagedFollowUpContext {
+  quote: string;
+  label: string;
+  source?: StudioSource;
+}
+
+function formatExtraSourcePill(source: StudioSource): string {
+  if (source.surface === 'pdf') return `${source.title}${source.page ? ` 第 ${source.page} 页` : ''}`;
+  if (source.surface === 'markdown') return `${source.title}${source.heading ? ` · ${source.heading}` : ''}`;
+  if (source.surface === 'web') {
+    const time = formatMediaTimestamp(source.timestampSec);
+    if (source.isVideo || time) {
+      return `${source.title}${source.episode ? ` ${source.episode}` : ''}${time ? ` ${time}` : ''}`;
+    }
+    return source.title;
+  }
+  return source.title;
+}
+
+function formatSourceSummary(source: StudioSource): string {
+  if (source.surface === 'web') {
+    const time = formatMediaTimestamp(source.timestampSec);
+    if (source.isVideo || typeof source.timestampSec === 'number') {
+      const ep = source.episode ? ` · ${source.episode}` : '';
+      const ts = time ? ` · ${time}` : '';
+      return `视频来源 · ${source.title}${ep}${ts}`;
+    }
+    return `网页来源 · ${source.title}${source.heading ? ` · ${source.heading}` : ''}`;
+  }
+  return `原文摘录 · ${source.title}${source.page ? ` 第 ${source.page} 页` : source.heading ? ` · ${source.heading}` : ''}`;
+}
+
+function formatLocateLabel(source: StudioSource): { text: string; title: string } {
+  if (source.surface === 'web' && (source.isVideo || typeof source.timestampSec === 'number')) {
+    const time = formatMediaTimestamp(source.timestampSec);
+    const parts = [source.episode, time].filter(Boolean).join(' ');
+    return {
+      text: parts ? `回到 ${parts}` : '回到视频',
+      title: `跳回视频位置${parts ? `（${parts}）` : ''}`,
+    };
+  }
+  return { text: '定位原文', title: '跳回原文位置' };
+}
 
 export function QaCardWindow({
   card,
@@ -24,6 +68,8 @@ export function QaCardWindow({
   streaming,
   errorText,
   pendingImage,
+  stagedContext,
+  composerFocusTick,
   canAppendNote,
   canSend,
   onFocus,
@@ -33,6 +79,8 @@ export function QaCardWindow({
   onClose,
   onDelete,
   onSendFollowUp,
+  onClearPendingImage,
+  onClearStagedContext,
   onStop,
   onSelectAsk,
   onOpenCard,
@@ -47,6 +95,8 @@ export function QaCardWindow({
   streaming: boolean;
   errorText?: string;
   pendingImage?: string;
+  stagedContext?: StagedFollowUpContext;
+  composerFocusTick?: number;
   canAppendNote: boolean;
   canSend: boolean;
   onFocus: () => void;
@@ -56,6 +106,8 @@ export function QaCardWindow({
   onClose: () => void;
   onDelete: () => void;
   onSendFollowUp: (question: string) => void;
+  onClearPendingImage?: () => void;
+  onClearStagedContext?: () => void;
   onStop: () => void;
   onSelectAsk: (payload: { rect: DOMRect; source: StudioSource }) => void;
   onOpenCard: (cardId: string) => void;
@@ -69,6 +121,15 @@ export function QaCardWindow({
   const [draft, setDraft] = useState('');
   const [notice, setNotice] = useState('');
   const threadRef = useRef<HTMLDivElement>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    if (composerFocusTick && composerFocusTick > 0) {
+      window.requestAnimationFrame(() => {
+        composerRef.current?.focus();
+      });
+    }
+  }, [composerFocusTick]);
 
   useEffect(() => {
     if (threadRef.current && streaming) {
@@ -108,11 +169,18 @@ export function QaCardWindow({
   function submit(e?: React.FormEvent) {
     e?.preventDefault();
     const text = draft.trim();
-    if ((!text && !pendingImage) || streaming || !canSend) return;
+    if ((!text && !pendingImage && !stagedContext) || streaming || !canSend) return;
     setDraft('');
     setNotice('');
-    onSendFollowUp(text || '请识别并逐步解析这张题目截图。');
+    onSendFollowUp(text || (pendingImage ? '请识别并逐步解析这张截图。' : '请结合上述补充内容继续解答。'));
   }
+
+  const canLocate = Boolean(
+    card.source.rootId
+    || card.source.parentCardId
+    || (card.source.surface === 'web' && (card.source.url || card.source.resourceId)),
+  );
+  const locateBtn = formatLocateLabel(card.source);
 
   return (
     <SpatialWindow
@@ -139,20 +207,23 @@ export function QaCardWindow({
       }
     >
       <div className="studio-qa-inner">
-        {(card.source.quote || card.source.rootId || card.source.parentCardId) && (
+        {(card.source.quote || card.source.rootId || card.source.parentCardId || card.source.surface === 'web' || (card.extraSources && card.extraSources.length > 0)) && (
           <div className="studio-qa-source">
             <button type="button" className="studio-qa-detail-toggle" onClick={() => setDetailOpen((v) => !v)}>
               {detailOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
-              <span>原文摘录 · {card.source.title}{card.source.page ? ` 第 ${card.source.page} 页` : card.source.heading ? ` · ${card.source.heading}` : ''}</span>
+              <span>
+                {formatSourceSummary(card.source)}
+                {card.extraSources && card.extraSources.length > 0 ? ` · +${card.extraSources.length} 关联来源` : ''}
+              </span>
             </button>
-            {(card.source.rootId || card.source.parentCardId) && (
+            {canLocate && (
               <button
                 type="button"
                 className="studio-qa-locate"
-                title="跳回原文位置"
+                title={locateBtn.title}
                 onClick={() => onLocateSource(card.source)}
               >
-                <MapPin size={12} /> 定位原文
+                <MapPin size={12} /> {locateBtn.text}
               </button>
             )}
           </div>
@@ -161,6 +232,25 @@ export function QaCardWindow({
         {detailOpen && (
           <div className="studio-qa-context-box">
             {card.source.quote && <blockquote>{card.source.quote}</blockquote>}
+            {card.source.episodeTitle && (
+              <p className="studio-qa-meta-line">分集：{card.source.episode ? `${card.source.episode} · ` : ''}{card.source.episodeTitle}</p>
+            )}
+            {card.extraSources && card.extraSources.length > 0 && (
+              <div className="studio-qa-extra-sources">
+                <span>追问关联来源：</span>
+                {card.extraSources.map((extra, i) => (
+                  <button
+                    key={i}
+                    type="button"
+                    className="studio-qa-extra-pill"
+                    title="点击回跳此补充来源"
+                    onClick={() => onLocateSource(extra)}
+                  >
+                    <MapPin size={10} /> {formatExtraSourcePill(extra)}
+                  </button>
+                ))}
+              </div>
+            )}
             {card.source.contextSnippet && card.source.contextSnippet !== card.source.quote && (
               <details>
                 <summary>附带上下文（{card.source.contextSnippet.length} 字）</summary>
@@ -173,7 +263,36 @@ export function QaCardWindow({
         {pendingImage && (
           <div className="studio-qa-image-preview">
             <img src={pendingImage} alt="本轮截图" />
-            <small>本轮附图（不存原图）</small>
+            <small>本轮附图（仅本轮发送，不落盘）</small>
+            {onClearPendingImage && (
+              <button
+                type="button"
+                className="studio-qa-chip-remove"
+                aria-label="移除本轮截图"
+                onClick={onClearPendingImage}
+              >
+                <X size={12} />
+              </button>
+            )}
+          </div>
+        )}
+
+        {stagedContext && (
+          <div className="studio-qa-staged-chip" role="status">
+            <div className="studio-qa-staged-copy">
+              <strong>本轮补充引用 · {stagedContext.label}</strong>
+              <span>{stagedContext.quote.slice(0, 120)}{stagedContext.quote.length > 120 ? '…' : ''}</span>
+            </div>
+            {onClearStagedContext && (
+              <button
+                type="button"
+                className="studio-qa-chip-remove"
+                aria-label="移除补充引用"
+                onClick={onClearStagedContext}
+              >
+                <X size={12} />
+              </button>
+            )}
           </div>
         )}
 
@@ -295,14 +414,17 @@ export function QaCardWindow({
 
         <form className="studio-qa-composer" onSubmit={submit}>
           <textarea
+            ref={composerRef}
             rows={1}
             aria-label="卡片追问输入"
             placeholder={
               !canSend
                 ? '请先在顶栏连接 ChatGPT 或 API 模型'
-                : isCustomEmpty
-                  ? '输入关于这段原文的问题…'
-                  : '继续追问（也可直接划选上方回答开新卡）…'
+                : stagedContext || pendingImage
+                  ? '输入结合上方补充内容的追问，按 Enter 发送…'
+                  : isCustomEmpty
+                    ? '输入关于这段原文的问题…'
+                    : '继续追问（也可直接划选上方回答开新卡）…'
             }
             disabled={streaming}
             value={draft}
@@ -323,7 +445,7 @@ export function QaCardWindow({
               type="submit"
               className="studio-qa-send"
               aria-label="发送卡片提问"
-              disabled={!canSend || (!draft.trim() && !pendingImage)}
+              disabled={!canSend || (!draft.trim() && !pendingImage && !stagedContext)}
             >
               <ArrowUp size={14} />
             </button>

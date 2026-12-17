@@ -7,6 +7,10 @@ export type StudyWebBounds = {
   height: number;
 };
 
+export type StudyWebMediaCapability = 'full' | 'read-only' | 'iframe-unloaded' | 'unavailable';
+export type StudyWebMediaSource = 'main-frame' | 'iframe' | 'none';
+export type StudyWebSiteProfile = 'bilibili' | 'youtube' | 'course' | 'coursera' | 'generic';
+
 export type StudyWebStateSnapshot = {
   key: string;
   url: string;
@@ -14,20 +18,67 @@ export type StudyWebStateSnapshot = {
   loading?: boolean;
   canGoBack?: boolean;
   canGoForward?: boolean;
+  hasVideo?: boolean;
+  mediaCapability?: StudyWebMediaCapability;
+  mediaSource?: StudyWebMediaSource;
+  videoCount?: number;
   timestampSec?: number | null;
+  episode?: string | null;
+  episodeTitle?: string | null;
+  scrollY?: number | null;
+  siteProfile?: StudyWebSiteProfile;
+  siteLabel?: string;
+  cleanModeSupported?: boolean;
+  cleanMode?: boolean;
   reused?: boolean;
   mounted?: boolean;
   visible?: boolean;
   frozen?: boolean;
+  cropping?: boolean;
   instanceCount?: number;
   keys?: string[];
+};
+
+export type StudyWebSelectionPayload = {
+  key: string;
+  url: string;
+  title: string;
+  text: string;
+  rect: { left: number; top: number; width: number; height: number };
+  textPrefix?: string;
+  textSuffix?: string;
+  heading?: string;
+  scrollY?: number;
+  episode?: string;
+  episodeTitle?: string;
+  timestampSec?: number | null;
+  hasVideo?: boolean;
+  mediaCapability?: StudyWebMediaCapability;
+};
+
+export type StudyWebCropStartResult = {
+  dataUrl: string | null;
+  bounds?: StudyWebBounds;
+  state: StudyWebStateSnapshot | null;
+  hasVideo: boolean;
+  wasPlaying: boolean;
+  /** Actual player state after the pause attempt, not inferred from media capability. */
+  paused: boolean;
+  pauseFailed: boolean;
+  mediaCapability?: StudyWebMediaCapability;
+  mediaSource?: StudyWebMediaSource;
+  episode?: string | null;
+  episodeTitle?: string | null;
+  scrollY?: number | null;
 };
 
 export type StudyWebEvent =
   | ({ type: 'state' } & StudyWebStateSnapshot)
   | { type: 'load-error'; key: string; url: string; errorCode: number; errorDescription: string }
   | { type: 'fullscreen'; key: string; active: boolean }
-  | { type: 'shortcut'; key: 'Ctrl+K' | 'Escape'; viewKey: string };
+  | { type: 'shortcut'; key: 'Ctrl+K' | 'Escape'; viewKey: string }
+  | ({ type: 'selection' } & StudyWebSelectionPayload)
+  | { type: 'selection-cleared'; key: string };
 
 export type StudyWebBridge = {
   attach: (payload: {
@@ -36,11 +87,40 @@ export type StudyWebBridge = {
     bounds: StudyWebBounds;
     restoreUrl?: string;
     restoreTimeSec?: number | null;
+    forceUrl?: string;
+    forceSeekSec?: number | null;
+    pendingLocate?: { quote?: string; textPrefix?: string; textSuffix?: string; scrollY?: number };
   }) => Promise<StudyWebStateSnapshot>;
   updateBounds: (bounds: StudyWebBounds) => Promise<boolean>;
   hide: (opts?: { key?: string; pauseVideo?: boolean }) => Promise<StudyWebStateSnapshot | null>;
   freezeFrame: () => Promise<{ dataUrl: string | null; state: StudyWebStateSnapshot | null }>;
   unfreeze: () => Promise<boolean>;
+  beginCrop: () => Promise<StudyWebCropStartResult>;
+  endCrop: (opts?: { resumeIfWasPlaying?: boolean; keepFrozen?: boolean }) => Promise<{
+    resumed: boolean;
+    wasPlaying?: boolean;
+    pauseFailed?: boolean;
+    state: StudyWebStateSnapshot | null;
+  }>;
+  locate: (opts: {
+    key?: string;
+    url?: string;
+    timestampSec?: number;
+    episode?: string;
+    quote?: string;
+    textPrefix?: string;
+    textSuffix?: string;
+    scrollY?: number;
+  }) => Promise<{
+    located: boolean;
+    reloaded?: boolean;
+    seekVerified?: boolean;
+    degradedReason?: string | null;
+    state?: StudyWebStateSnapshot | null;
+  }>;
+  setCleanMode: (enabled: boolean) => Promise<StudyWebStateSnapshot | null>;
+  getSelection: () => Promise<StudyWebSelectionPayload | null>;
+  clearSelection: () => Promise<boolean>;
   navigate: (action: 'back' | 'forward' | 'reload' | 'load', url?: string) => Promise<StudyWebStateSnapshot | null>;
   getState: (key?: string) => Promise<StudyWebStateSnapshot>;
   releaseAll: (opts?: { clearCheckpoints?: boolean }) => Promise<{ releasedCount: number; instanceCount: number }>;

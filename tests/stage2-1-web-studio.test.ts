@@ -15,6 +15,12 @@ import { rectsOverlap } from '../src/features/studio/rectOverlap.ts';
 const require = createRequire(import.meta.url);
 const electronBinary = require('electron') as string;
 
+function electronSpawnEnv(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
+  return env;
+}
+
 async function withTempDir(fn: (dir: string) => Promise<void>) {
   const dir = await mkdtemp(join(tmpdir(), 'mlw-stage2-1-'));
   try {
@@ -320,6 +326,7 @@ app.whenReady().then(async () => {
       const result = await new Promise<Record<string, unknown>>((resolveRun, rejectRun) => {
         const child = spawn(electronBinary, [workerScript], {
           stdio: ['ignore', 'pipe', 'pipe'],
+          env: electronSpawnEnv(),
         });
         let stdout = '';
         let stderr = '';

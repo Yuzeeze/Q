@@ -1,30 +1,62 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { computePosition, flip, offset, shift } from '@floating-ui/dom';
-import { BookmarkPlus, Copy, StickyNote } from 'lucide-react';
+import { BookmarkPlus, Copy, CornerDownRight, StickyNote } from 'lucide-react';
 import type { StudioTemplate } from '../../../shared/studio.ts';
+
+export interface AppendCardTarget {
+  id: string;
+  title: string;
+  color: string;
+}
 
 export function AskTemplateMenu({
   rect,
   templates,
   label,
+  appendTargets,
+  defaultAppendCardId,
   onPick,
+  onAppendToCard,
   onReview,
   onMistake,
   onCopy,
   onClose,
+  onMenuRectChange,
 }: {
   rect: DOMRect;
   templates: StudioTemplate[];
   label?: string;
+  appendTargets?: AppendCardTarget[];
+  defaultAppendCardId?: string;
   onPick: (template: StudioTemplate) => void;
+  onAppendToCard?: (cardId: string) => void;
   onReview?: () => void;
   onMistake?: () => void;
   onCopy?: () => void;
   onClose: () => void;
+  onMenuRectChange?: (menuRect: DOMRect | null) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const onMenuRectRef = useRef(onMenuRectChange);
+  onMenuRectRef.current = onMenuRectChange;
   const [coords, setCoords] = useState<{ x: number; y: number; ready: boolean }>({ x: 0, y: 0, ready: false });
   const visible = templates.filter((t) => t.enabled);
+
+  const [selectedCardId, setSelectedCardId] = useState<string>(
+    () => defaultAppendCardId || appendTargets?.[0]?.id || '',
+  );
+
+  useEffect(() => {
+    if (!appendTargets || appendTargets.length === 0) {
+      setSelectedCardId('');
+      return;
+    }
+    if (!appendTargets.some((t) => t.id === selectedCardId)) {
+      setSelectedCardId(defaultAppendCardId && appendTargets.some((t) => t.id === defaultAppendCardId)
+        ? defaultAppendCardId
+        : appendTargets[0].id);
+    }
+  }, [appendTargets, defaultAppendCardId, selectedCardId]);
 
   useLayoutEffect(() => {
     const el = ref.current;
@@ -34,11 +66,24 @@ export function AskTemplateMenu({
     void computePosition(virtualRef, el, {
       placement: 'bottom-start',
       strategy: 'fixed',
-      middleware: [offset(8), flip({ padding: 12 }), shift({ padding: 12 })],
+      middleware: [
+        offset(8),
+        flip({ fallbackPlacements: ['right-start', 'top-start', 'left-start'], padding: 12 }),
+        shift({ padding: 12, crossAxis: true }),
+      ],
     }).then(({ x, y }) => {
-      if (active) setCoords({ x, y, ready: true });
+      if (!active) return;
+      setCoords({ x, y, ready: true });
+      window.requestAnimationFrame(() => {
+        if (active && ref.current) {
+          onMenuRectRef.current?.(ref.current.getBoundingClientRect());
+        }
+      });
     });
-    return () => { active = false; };
+    return () => {
+      active = false;
+      onMenuRectRef.current?.(null);
+    };
   }, [rect]);
 
   useEffect(() => {
@@ -59,6 +104,8 @@ export function AskTemplateMenu({
     };
   }, [onClose]);
 
+  const activeTarget = appendTargets?.find((t) => t.id === selectedCardId) ?? appendTargets?.[0];
+
   return (
     <div
       ref={ref}
@@ -70,7 +117,10 @@ export function AskTemplateMenu({
         top: `${coords.y}px`,
         visibility: coords.ready ? 'visible' : 'hidden',
       }}
-      onMouseDown={(e) => e.preventDefault()}
+      onMouseDown={(e) => {
+        // Keep select dropdown interactive while preventing text-selection blur on menu buttons
+        if ((e.target as HTMLElement).tagName !== 'SELECT') e.preventDefault();
+      }}
     >
       {label && <div className="studio-ask-menu-head">{label}</div>}
       <div className="studio-ask-menu-list">
@@ -92,6 +142,37 @@ export function AskTemplateMenu({
           </button>
         ))}
       </div>
+
+      {onAppendToCard && activeTarget && (
+        <div className="studio-ask-append">
+          <button
+            type="button"
+            role="menuitem"
+            className="studio-ask-append-btn"
+            onClick={() => onAppendToCard(activeTarget.id)}
+            title="将此选区或截图作为本轮补充附件加入已有问答卡片（不自动发送）"
+          >
+            <CornerDownRight size={13} aria-hidden="true" />
+            <span className="studio-ask-dot" style={{ background: activeTarget.color }} aria-hidden="true" />
+            <span>追加到卡片 · {activeTarget.title}</span>
+          </button>
+          {appendTargets && appendTargets.length > 1 && (
+            <select
+              aria-label="选择要追加的目标卡片"
+              className="studio-ask-append-select"
+              value={activeTarget.id}
+              onChange={(e) => setSelectedCardId(e.target.value)}
+            >
+              {appendTargets.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.title}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+      )}
+
       {(onReview || onMistake || onCopy) && (
         <div className="studio-ask-footer">
           {onReview && (

@@ -13,9 +13,11 @@ export const studioTemplateSchema = z.strictObject({
 export type StudioTemplate = z.infer<typeof studioTemplateSchema>;
 
 export const studioSourceSchema = z.strictObject({
-  surface: z.enum(['markdown', 'pdf', 'card', 'free']),
+  surface: z.enum(['markdown', 'pdf', 'web', 'card', 'free']),
   rootId: z.string().min(1).max(120).optional(),
   path: z.string().min(1).max(1000).optional(),
+  resourceId: z.string().min(1).max(120).optional(),
+  url: z.string().min(1).max(2048).optional(),
   title: z.string().min(1).max(200),
   page: z.number().int().min(1).max(100000).optional(),
   heading: z.string().min(1).max(200).optional(),
@@ -23,6 +25,13 @@ export const studioSourceSchema = z.strictObject({
   contextSnippet: z.string().max(6000),
   rect: aiRectSchema.optional(),
   parentCardId: z.string().min(1).max(80).optional(),
+  isVideo: z.boolean().optional(),
+  timestampSec: z.number().min(0).max(86400 * 7).optional(),
+  episode: z.string().max(80).optional(),
+  episodeTitle: z.string().max(200).optional(),
+  scrollY: z.number().min(0).max(500000).optional(),
+  textPrefix: z.string().max(120).optional(),
+  textSuffix: z.string().max(120).optional(),
 });
 export type StudioSource = z.infer<typeof studioSourceSchema>;
 
@@ -46,6 +55,7 @@ export const studioCardSchema = z.strictObject({
   title: z.string().trim().min(1).max(120),
   color: z.string().regex(/^#[0-9a-fA-F]{6}$/),
   source: studioSourceSchema,
+  extraSources: z.array(studioSourceSchema).max(8).optional(),
   messages: z.array(z.strictObject({
     role: z.enum(['user', 'assistant']),
     content: z.string().max(32000),
@@ -141,15 +151,103 @@ export function sanitizeCourseKey(courseId?: string): string {
   return clean || 'global';
 }
 
+const SENSITIVE_OR_TRACKING_PARAM_RE =
+  /^(token|access_token|refresh_token|id_token|auth|authorization|sig|signature|sign|key|apikey|api_key|secret|password|passwd|pwd|session|sessionid|sessdata|bili_jct|dedeuserid|cookie|credential|ticket|jwt|oauth|code|state|nonce|email|phone|mobile|vd_source|spm_id_from|from_spmid|share_source|share_medium|share_plat|share_session_id|share_tag|bbid|ts|utm_[a-z0-9_]+|fbclid|gclid)$/i;
+
+/**
+ * Sanitizes a web/video URL before storing it locally in encrypted StudioSource anchors.
+ * Keeps http(s) URLs and playback/navigation query params (such as Bilibili `p`, YouTube `v`/`list`/`index`, `t`, `page`),
+ * while stripping authentication tokens, session secrets, credentials, and noisy tracking params.
+ */
+export function sanitizeWebUrlForStorage(rawUrl?: string | null): string | undefined {
+  if (!rawUrl || typeof rawUrl !== 'string') return undefined;
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return undefined;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return undefined;
+  parsed.username = '';
+  parsed.password = '';
+  const kept = new URLSearchParams();
+  for (const [k, v] of parsed.searchParams.entries()) {
+    if (SENSITIVE_OR_TRACKING_PARAM_RE.test(k)) continue;
+    if (/(token|secret|password|passwd|auth|cookie|sess|credential|signature|apikey)/i.test(k)) continue;
+    kept.append(k, v);
+  }
+  const qs = kept.toString();
+  parsed.search = qs ? `?${qs}` : '';
+  return parsed.toString().slice(0, 2048);
+}
+
+/**
+ * Extracts a compact episode / part label from a course video URL (e.g. Bilibili `?p=2` -> `P2`, YouTube `?index=3` -> `P3`).
+ */
+export function extractEpisodeFromUrl(rawUrl?: string | null): string | undefined {
+  if (!rawUrl || typeof rawUrl !== 'string') return undefined;
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return undefined;
+  }
+  const p = parsed.searchParams.get('p') || parsed.searchParams.get('part');
+  if (p && /^[0-9]{1,4}$/.test(p.trim())) return `P${p.trim()}`;
+  const ep = parsed.searchParams.get('ep') || parsed.searchParams.get('episode');
+  if (ep && /^[a-zA-Z0-9_-]{1,24}$/.test(ep.trim())) {
+    return /^[0-9]+$/.test(ep.trim()) ? `EP${ep.trim()}` : ep.trim().toUpperCase();
+  }
+  const idx = parsed.searchParams.get('index');
+  if (idx && /^[0-9]{1,4}$/.test(idx.trim()) && parsed.searchParams.has('list')) {
+    return `P${idx.trim()}`;
+  }
+  const pathEp = parsed.pathname.match(/\/(?:ep|episode|part|lecture)[/_-]?([0-9]{1,4})(?:\/|$)/i);
+  if (pathEp) return `P${pathEp[1]}`;
+  return undefined;
+}
+
+export function formatMediaTimestamp(sec?: number | null): string {
+  if (typeof sec !== 'number' || !Number.isFinite(sec) || sec < 0) return '';
+  const total = Math.floor(sec);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+}
+
+/**
+ * Builds the prompt sent to AI from a template and a StudioSource.
+ * Privacy invariant: NEVER includes local filesystem paths (`rootId`, `path`), URLs (`url`),
+ * or unselected webpage content (`web` sources strictly ignore `contextSnippet`).
+ */
 export function buildTemplatePrompt(template: StudioTemplate, source: StudioSource, customQuestion?: string): string {
   const sections: string[] = [];
   if (source.quote.trim()) {
     sections.push(`【选中片段】\n${source.quote.trim()}`);
   }
-  if (source.contextSnippet.trim() && source.contextSnippet.trim() !== source.quote.trim()) {
+  const allowContext = source.surface !== 'web';
+  if (allowContext && source.contextSnippet.trim() && source.contextSnippet.trim() !== source.quote.trim()) {
     sections.push(`【所在段落/上下文】\n${source.contextSnippet.trim().slice(0, 2400)}`);
   }
   const instruction = customQuestion?.trim() || template.body.trim() || '请帮我理解上述内容。';
   sections.push(`【问题】\n${instruction}`);
   return sections.join('\n\n').slice(0, 31000);
+}
+
+/**
+ * Builds a follow-up user turn when additional selected text (from web/PDF/Markdown) is staged onto an existing QA card.
+ * Only sends the explicitly chosen quote and user's question—never local paths or raw URLs.
+ */
+export function buildFollowUpWithStagedContext(
+  question: string,
+  staged?: { quote?: string; label?: string },
+): string {
+  const cleanQuestion = question.trim();
+  const cleanQuote = staged?.quote?.trim() ?? '';
+  if (!cleanQuote) return cleanQuestion;
+  const header = staged?.label?.trim() ? `【补充引用 · ${staged.label.trim().slice(0, 80)}】` : '【补充引用】';
+  const body = `${header}\n${cleanQuote.slice(0, 3500)}\n\n【追问】\n${cleanQuestion || '请结合上述补充内容继续解答。'}`;
+  return body.slice(0, 31000);
 }

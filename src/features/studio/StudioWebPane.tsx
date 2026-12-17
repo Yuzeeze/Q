@@ -1,21 +1,62 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, ExternalLink, Globe, RefreshCw } from 'lucide-react';
-import { platform, type StudyWebBounds } from '../../platform/adapter.ts';
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react';
+import { ArrowLeft, ArrowRight, Crop, ExternalLink, EyeOff, Globe, MessageSquareQuote, RefreshCw } from 'lucide-react';
+import {
+  extractEpisodeFromUrl,
+  formatMediaTimestamp,
+  sanitizeWebUrlForStorage,
+  type StudioSource,
+} from '../../../shared/studio.ts';
+import {
+  platform,
+  type StudyWebBounds,
+  type StudyWebMediaCapability,
+  type StudyWebMediaSource,
+  type StudyWebSelectionPayload,
+} from '../../platform/adapter.ts';
+import { message } from '../../services/api.ts';
+import { prepareImage } from '../ai/images.ts';
+import { cropCanvasRegion, mapBoxToCanvasPixels, normalizeDragBox, type LocalBox } from '../pdf/crop.ts';
 
 export interface WebSessionSnapshot {
   url: string;
   title?: string;
   timestampSec: number | null;
+  episode?: string | null;
+  episodeTitle?: string | null;
+  hasVideo?: boolean;
 }
 
-function formatTimestamp(sec: number | null | undefined): string {
-  if (typeof sec !== 'number' || !Number.isFinite(sec) || sec <= 0) return '';
-  const total = Math.floor(sec);
-  const h = Math.floor(total / 3600);
-  const m = Math.floor((total % 3600) / 60);
-  const s = total % 60;
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+export interface PendingWebJump {
+  url?: string;
+  timestampSec?: number;
+  episode?: string;
+  quote?: string;
+  textPrefix?: string;
+  textSuffix?: string;
+  scrollY?: number;
+  nonce: number;
+}
+
+export interface StudioWebHandle {
+  locateSource: (source: StudioSource) => Promise<void>;
+  finishCrop: (cancelled: boolean) => Promise<void>;
+  clearSelection: () => void;
+}
+
+interface CropCaptureState {
+  dataUrl: string;
+  url: string;
+  title: string;
+  hasVideo: boolean;
+  wasPlaying: boolean;
+  pausedNow: boolean;
+  pauseFailed: boolean;
+  mediaCapability: StudyWebMediaCapability;
+  mediaSource: StudyWebMediaSource;
+  timestampSec: number | null;
+  episode: string | null;
+  episodeTitle: string | null;
+  scrollY: number | null;
 }
 
 function readStageBounds(el: HTMLElement | null): StudyWebBounds | null {
@@ -29,34 +70,77 @@ function readStageBounds(el: HTMLElement | null): StudyWebBounds | null {
   };
 }
 
+function releaseCanvas(canvas: HTMLCanvasElement | null) {
+  if (!canvas) return;
+  canvas.width = 0;
+  canvas.height = 0;
+}
+
+function decodeDataUrlToCanvas(dataUrl: string): Promise<HTMLCanvasElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = img.naturalWidth || img.width;
+      canvas.height = img.naturalHeight || img.height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx || canvas.width <= 0 || canvas.height <= 0) {
+        reject(new Error('无法解码当前画面用于框选。'));
+        return;
+      }
+      ctx.drawImage(img, 0, 0);
+      resolve(canvas);
+    };
+    img.onerror = () => reject(new Error('画面解码失败，请重试框选。'));
+    img.src = dataUrl;
+  });
+}
+
 export function StudioWebPane({
   viewKey,
+  resourceId,
   url,
   title,
   layoutKey,
   sessionState,
+  initialJump,
   occluded,
+  handleRef,
   onSessionChange,
   onViewportRectChange,
+  onSelectAsk,
+  onDismissMenu,
 }: {
   viewKey: string;
+  resourceId: string;
   url: string;
   title: string;
   /** Changes whenever surrounding StudyStudio layout (sidebar/reader width/maximize) changes so bounds sync immediately */
   layoutKey?: string;
   sessionState?: WebSessionSnapshot;
+  /** Optional explicit jump target when mounting this pane from a QA card's locate button */
+  initialJump?: PendingWebJump | null;
   /** True ONLY when an actual DOM modal/popover physically overlaps this web viewport (Strategy A fallback). */
   occluded: boolean;
+  handleRef?: Ref<StudioWebHandle>;
   onSessionChange?: (snapshot: WebSessionSnapshot) => void;
   onViewportRectChange?: (rect: DOMRect | null) => void;
+  onSelectAsk?: (payload: { rect: DOMRect; source: StudioSource; image?: string; fromWebCrop?: boolean }) => void;
+  onDismissMenu?: () => void;
 }) {
   const stageRef = useRef<HTMLDivElement>(null);
   const onSessionRef = useRef(onSessionChange);
   onSessionRef.current = onSessionChange;
   const onRectRef = useRef(onViewportRectChange);
   onRectRef.current = onViewportRectChange;
+  const onSelectAskRef = useRef(onSelectAsk);
+  onSelectAskRef.current = onSelectAsk;
+  const onDismissMenuRef = useRef(onDismissMenu);
+  onDismissMenuRef.current = onDismissMenu;
   const initialSessionRef = useRef(sessionState);
   initialSessionRef.current = sessionState;
+  const initialJumpRef = useRef(initialJump);
+  initialJumpRef.current = initialJump;
 
   const [currentUrl, setCurrentUrl] = useState(sessionState?.url || url);
   const [pageTitle, setPageTitle] = useState(sessionState?.title || title);
@@ -64,21 +148,222 @@ export function StudioWebPane({
   const [canGoForward, setCanGoForward] = useState(false);
   const [loading, setLoading] = useState(true);
   const [timestampSec, setTimestampSec] = useState<number | null>(sessionState?.timestampSec ?? null);
+  const [episode, setEpisode] = useState<string | null>(sessionState?.episode ?? extractEpisodeFromUrl(sessionState?.url || url) ?? null);
+  const [mediaCapability, setMediaCapability] = useState<StudyWebMediaCapability>('unavailable');
+  const [mediaSource, setMediaSource] = useState<StudyWebMediaSource>('none');
+  const [siteLabel, setSiteLabel] = useState<string>('');
+  const [cleanModeSupported, setCleanModeSupported] = useState(false);
+  const [cleanMode, setCleanMode] = useState(false);
   const [loadError, setLoadError] = useState('');
+  const [notice, setNotice] = useState('');
   const [frozenImage, setFrozenImage] = useState<string | null>(null);
 
+  // Stage 2.2: Region crop state (reuses shared PDF crop algorithm & prepareImage pipeline)
+  const [cropping, setCropping] = useState(false);
+  const [cropBusy, setCropBusy] = useState(false);
+  const [cropCapture, setCropCapture] = useState<CropCaptureState | null>(null);
+  const [cropBox, setCropBox] = useState<LocalBox | null>(null);
+  const cropDragRef = useRef<{ startX: number; startY: number; pointerId: number } | null>(null);
+  const cropCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const cropPendingMenuRef = useRef(false);
+
   const studyWeb = platform.studyWeb;
+
+  const cleanupCropCanvas = useCallback(() => {
+    releaseCanvas(cropCanvasRef.current);
+    cropCanvasRef.current = null;
+  }, []);
+
+  const emitSelectionAsAsk = useCallback(
+    (sel: StudyWebSelectionPayload) => {
+      const cleanQuote = sel.text.trim().slice(0, 3500);
+      if (cleanQuote.length < 2) return;
+      const safeUrl = sanitizeWebUrlForStorage(sel.url || currentUrl || url);
+      const ep = sel.episode || extractEpisodeFromUrl(sel.url || currentUrl || url);
+      const source: StudioSource = {
+        surface: 'web',
+        resourceId,
+        ...(safeUrl ? { url: safeUrl } : {}),
+        title: (sel.title || pageTitle || title).slice(0, 180),
+        ...(sel.heading ? { heading: sel.heading.slice(0, 180) } : {}),
+        quote: cleanQuote,
+        contextSnippet: '', // Privacy boundary: never attach unselected webpage body
+        ...(sel.hasVideo ? { isVideo: true } : {}),
+        ...(typeof sel.timestampSec === 'number' && Number.isFinite(sel.timestampSec) ? { timestampSec: sel.timestampSec } : {}),
+        ...(ep ? { episode: ep } : {}),
+        ...(sel.episodeTitle ? { episodeTitle: sel.episodeTitle.slice(0, 180) } : {}),
+        ...(typeof sel.scrollY === 'number' && Number.isFinite(sel.scrollY) ? { scrollY: sel.scrollY } : {}),
+        ...(sel.textPrefix ? { textPrefix: sel.textPrefix.slice(0, 80) } : {}),
+        ...(sel.textSuffix ? { textSuffix: sel.textSuffix.slice(0, 80) } : {}),
+      };
+      const domRect = new DOMRect(sel.rect.left, sel.rect.top, sel.rect.width, sel.rect.height);
+      onSelectAskRef.current?.({ rect: domRect, source });
+    },
+    [resourceId, currentUrl, url, pageTitle, title],
+  );
+
+  const cancelCrop = useCallback(async () => {
+    const wasPlaying = Boolean(cropCapture?.wasPlaying);
+    cropDragRef.current = null;
+    cropPendingMenuRef.current = false;
+    setCropBox(null);
+    setCropping(false);
+    setCropCapture(null);
+    setFrozenImage(null);
+    cleanupCropCanvas();
+    if (studyWeb) {
+      const res = await studyWeb.endCrop({ resumeIfWasPlaying: true }).catch(() => undefined);
+      if (wasPlaying && res && !res.resumed) {
+        setNotice('已取消框选；未能自动恢复视频播放，请手动点击播放。');
+      }
+    }
+  }, [studyWeb, cleanupCropCanvas, cropCapture]);
+
+  const finishCrop = useCallback(
+    async (cancelled: boolean) => {
+      const wasPlaying = Boolean(cropCapture?.wasPlaying);
+      cropPendingMenuRef.current = false;
+      cropDragRef.current = null;
+      setCropBox(null);
+      setCropping(false);
+      setCropCapture(null);
+      setFrozenImage(null);
+      cleanupCropCanvas();
+      if (studyWeb) {
+        const res = await studyWeb.endCrop({ resumeIfWasPlaying: cancelled }).catch(() => undefined);
+        if (cancelled && wasPlaying && res && !res.resumed) {
+          setNotice('已取消框选；未能自动恢复视频播放，请手动点击播放。');
+        }
+      }
+    },
+    [studyWeb, cleanupCropCanvas, cropCapture],
+  );
+
+  const startCrop = useCallback(async () => {
+    if (!studyWeb || cropBusy) return;
+    if (cropping) {
+      await cancelCrop();
+      return;
+    }
+    setNotice('');
+    setCropBusy(true);
+    try {
+      const res = await studyWeb.beginCrop();
+      if (!res || !res.dataUrl) {
+        await studyWeb.endCrop({ resumeIfWasPlaying: true }).catch(() => undefined);
+        setNotice('未能捕获当前网页画面，请稍后重试。');
+        return;
+      }
+      const capture: CropCaptureState = {
+        dataUrl: res.dataUrl,
+        url: res.state?.url || currentUrl || url,
+        title: res.state?.title || pageTitle || title,
+        hasVideo: Boolean(res.hasVideo),
+        wasPlaying: Boolean(res.wasPlaying),
+        pausedNow: Boolean(res.paused),
+        pauseFailed: Boolean(res.pauseFailed),
+        mediaCapability: res.mediaCapability ?? res.state?.mediaCapability ?? 'unavailable',
+        mediaSource: res.mediaSource ?? res.state?.mediaSource ?? 'none',
+        timestampSec: res.hasVideo ? (res.state?.timestampSec ?? null) : null,
+        episode: res.episode ?? res.state?.episode ?? extractEpisodeFromUrl(res.state?.url || currentUrl || url) ?? null,
+        episodeTitle: res.episodeTitle ?? res.state?.episodeTitle ?? null,
+        scrollY: res.scrollY ?? res.state?.scrollY ?? null,
+      };
+      setCropCapture(capture);
+      setFrozenImage(res.dataUrl);
+      setCropping(true);
+      setCropBox(null);
+      setMediaCapability(capture.mediaCapability);
+      setMediaSource(capture.mediaSource);
+      setTimestampSec(capture.timestampSec);
+      if (capture.episode) setEpisode(capture.episode);
+      // Pre-decode full viewport frame into offscreen canvas so mouseUp crop is < 15ms
+      cleanupCropCanvas();
+      void decodeDataUrlToCanvas(res.dataUrl)
+        .then((canvas) => {
+          cropCanvasRef.current = canvas;
+        })
+        .catch(() => undefined);
+    } catch (err) {
+      await studyWeb.endCrop({ resumeIfWasPlaying: true }).catch(() => undefined);
+      setNotice(message(err));
+    } finally {
+      setCropBusy(false);
+    }
+  }, [studyWeb, cropBusy, cropping, cancelCrop, currentUrl, url, pageTitle, title, timestampSec, cleanupCropCanvas]);
+
+  useImperativeHandle(
+    handleRef,
+    () => ({
+      locateSource: async (source: StudioSource) => {
+        if (!studyWeb) return;
+        if (cropping || cropPendingMenuRef.current) {
+          await finishCrop(false);
+        }
+        const res = await studyWeb.locate({
+          key: viewKey,
+          url: source.url,
+          timestampSec: source.timestampSec,
+          episode: source.episode,
+          quote: source.quote,
+          textPrefix: source.textPrefix,
+          textSuffix: source.textSuffix,
+          scrollY: source.scrollY,
+        });
+        if (res?.state) {
+          if (res.state.url) setCurrentUrl(res.state.url);
+          if (res.state.title) setPageTitle(res.state.title);
+          if (res.state.timestampSec !== undefined) setTimestampSec(res.state.timestampSec ?? null);
+          if (res.state.episode !== undefined) setEpisode(res.state.episode ?? null);
+          if (res.state.mediaCapability) setMediaCapability(res.state.mediaCapability);
+          if (res.state.mediaSource) setMediaSource(res.state.mediaSource);
+        }
+        if (res?.degradedReason) {
+          setNotice(res.degradedReason);
+        } else {
+          setNotice('');
+        }
+      },
+      finishCrop,
+      clearSelection: () => {
+        void studyWeb?.clearSelection().catch(() => undefined);
+      },
+    }),
+    [studyWeb, viewKey, cropping, finishCrop],
+  );
+
+  // Escape key cancels active crop and restores prior video play/pause state
+  useEffect(() => {
+    if (!cropping) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        void cancelCrop();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [cropping, cancelCrop]);
 
   // Attach / detach native WebContentsView lifecycle (keeps instance warm in 2-slot LRU pool on switch)
   useEffect(() => {
     if (!studyWeb) return;
     let active = true;
     setLoadError('');
+    setNotice('');
     setFrozenImage(null);
+    setCropping(false);
+    setCropCapture(null);
+    setCropBox(null);
+    cropPendingMenuRef.current = false;
+    cleanupCropCanvas();
+
     const saved = initialSessionRef.current;
-    setCurrentUrl(saved?.url || url);
+    const jump = initialJumpRef.current;
+    setCurrentUrl(jump?.url || saved?.url || url);
     setPageTitle(saved?.title || title);
-    setTimestampSec(saved?.timestampSec ?? null);
+    setTimestampSec(typeof jump?.timestampSec === 'number' ? jump.timestampSec : (saved?.timestampSec ?? null));
+    setEpisode(jump?.episode ?? saved?.episode ?? extractEpisodeFromUrl(jump?.url || saved?.url || url) ?? null);
 
     const mountBounds = readStageBounds(stageRef.current) ?? { x: 0, y: 0, width: 0, height: 0 };
     void studyWeb
@@ -88,6 +373,18 @@ export function StudioWebPane({
         bounds: mountBounds,
         restoreUrl: saved?.url,
         restoreTimeSec: saved?.timestampSec ?? null,
+        ...(jump?.url ? { forceUrl: jump.url } : {}),
+        ...(typeof jump?.timestampSec === 'number' ? { forceSeekSec: jump.timestampSec } : {}),
+        ...(jump && (jump.quote || typeof jump.scrollY === 'number')
+          ? {
+              pendingLocate: {
+                quote: jump.quote,
+                textPrefix: jump.textPrefix,
+                textSuffix: jump.textSuffix,
+                scrollY: jump.scrollY,
+              },
+            }
+          : {}),
       })
       .then((snap) => {
         if (!active || !snap) return;
@@ -97,6 +394,12 @@ export function StudioWebPane({
         setCanGoForward(Boolean(snap.canGoForward));
         setLoading(Boolean(snap.loading));
         if (snap.timestampSec !== undefined) setTimestampSec(snap.timestampSec ?? null);
+        if (snap.episode !== undefined) setEpisode(snap.episode ?? null);
+        if (snap.mediaCapability) setMediaCapability(snap.mediaCapability);
+        if (snap.mediaSource) setMediaSource(snap.mediaSource);
+        if (snap.siteLabel !== undefined) setSiteLabel(snap.siteLabel || '');
+        setCleanModeSupported(Boolean(snap.cleanModeSupported));
+        setCleanMode(Boolean(snap.cleanMode));
       })
       .catch((err) => {
         if (active) setLoadError(err instanceof Error ? err.message : '无法加载网页视图');
@@ -110,34 +413,51 @@ export function StudioWebPane({
         setCanGoBack(Boolean(evt.canGoBack));
         setCanGoForward(Boolean(evt.canGoForward));
         setLoading(Boolean(evt.loading));
-        if (typeof evt.timestampSec === 'number') setTimestampSec(evt.timestampSec);
+        if (evt.timestampSec !== undefined) setTimestampSec(evt.timestampSec ?? null);
+        if (evt.episode !== undefined) setEpisode(evt.episode ?? extractEpisodeFromUrl(evt.url) ?? null);
+        if (evt.mediaCapability) setMediaCapability(evt.mediaCapability);
+        if (evt.mediaSource) setMediaSource(evt.mediaSource);
+        if (evt.siteLabel !== undefined) setSiteLabel(evt.siteLabel || '');
+        if (evt.cleanModeSupported !== undefined) setCleanModeSupported(Boolean(evt.cleanModeSupported));
+        if (evt.cleanMode !== undefined) setCleanMode(Boolean(evt.cleanMode));
         onSessionRef.current?.({
           url: evt.url || url,
           title: evt.title || title,
           timestampSec: evt.timestampSec ?? null,
+          episode: evt.episode ?? extractEpisodeFromUrl(evt.url) ?? null,
+          episodeTitle: evt.episodeTitle ?? null,
+          hasVideo: evt.hasVideo,
         });
       } else if (evt.type === 'load-error' && evt.key === viewKey) {
         setLoading(false);
         setLoadError(`网页加载失败（${evt.errorDescription || evt.errorCode}），可点击刷新或用外部浏览器打开。`);
+      } else if (evt.type === 'selection' && evt.key === viewKey) {
+        emitSelectionAsAsk(evt);
+      } else if (evt.type === 'selection-cleared' && evt.key === viewKey) {
+        onDismissMenuRef.current?.();
       }
     });
 
     return () => {
       active = false;
       offEvent();
+      cleanupCropCanvas();
       onRectRef.current?.(null);
-      // Pause playing media & capture exact URL + playback timestamp into session cache while keeping view in LRU pool
+      // Pause playing media & capture exact URL + episode + playback timestamp into session cache while keeping view in LRU pool
       void studyWeb.hide({ key: viewKey, pauseVideo: true }).then((snap) => {
         if (snap && snap.key === viewKey) {
           onSessionRef.current?.({
             url: snap.url || url,
             title: snap.title || title,
             timestampSec: snap.timestampSec ?? null,
+            episode: snap.episode ?? extractEpisodeFromUrl(snap.url) ?? null,
+            episodeTitle: snap.episodeTitle ?? null,
+            hasVideo: snap.hasVideo,
           });
         }
       }).catch(() => undefined);
     };
-  }, [studyWeb, viewKey, url, title]);
+  }, [studyWeb, viewKey, url, title, cleanupCropCanvas, emitSelectionAsAsk]);
 
   // Live bounds sync via useLayoutEffect (synchronous on splitter drag/sidebar toggle) + ResizeObserver/window resize
   const lastBoundsKeyRef = useRef('');
@@ -181,10 +501,11 @@ export function StudioWebPane({
     };
   }, [studyWeb, viewKey]);
 
-  // Strategy A Fallback: freeze 1 frame ONLY when occluded === true (actual overlap with modal/popover)
+  // Strategy A Fallback: freeze 1 frame ONLY when occluded === true (and not already frozen by active crop)
   const occludedOnceRef = useRef(false);
   useEffect(() => {
     if (!studyWeb) return;
+    if (cropping || cropPendingMenuRef.current) return;
     let cancelled = false;
     if (occluded) {
       occludedOnceRef.current = true;
@@ -196,6 +517,9 @@ export function StudioWebPane({
             url: res.state.url || currentUrl,
             title: res.state.title || pageTitle,
             timestampSec: res.state.timestampSec ?? null,
+            episode: res.state.episode ?? episode,
+            episodeTitle: res.state.episodeTitle ?? null,
+            hasVideo: res.state.hasVideo,
           });
         }
       }).catch(() => undefined);
@@ -204,9 +528,82 @@ export function StudioWebPane({
       void studyWeb.unfreeze();
     }
     return () => { cancelled = true; };
-  }, [studyWeb, occluded, viewKey]);
+  }, [studyWeb, occluded, viewKey, cropping]);
 
-  const timeBadge = formatTimestamp(timestampSec);
+  async function completeCrop(box: LocalBox, anchorViewportRect: DOMRect) {
+    const stage = stageRef.current;
+    const capture = cropCapture;
+    setCropBox(null);
+    if (!stage || !capture) {
+      await cancelCrop();
+      return;
+    }
+    try {
+      const sourceCanvas = cropCanvasRef.current ?? (await decodeDataUrlToCanvas(capture.dataUrl));
+      cropCanvasRef.current = sourceCanvas;
+      const rect = stage.getBoundingClientRect();
+      const mapped = mapBoxToCanvasPixels(box, rect.width, rect.height, sourceCanvas.width, sourceCanvas.height);
+      if (!mapped) {
+        setNotice('框选区域太小，请重新框选或按 Esc 取消。');
+        return;
+      }
+      const cropped = cropCanvasRegion(sourceCanvas, mapped);
+      const dataUrl = await prepareImage(cropped);
+      releaseCanvas(cropped);
+      // Full-frame offscreen canvas is no longer needed once sub-region is extracted
+      cleanupCropCanvas();
+      setNotice('');
+      setCropping(false);
+      cropPendingMenuRef.current = true;
+
+      const safeUrl = sanitizeWebUrlForStorage(capture.url);
+      const ep = capture.episode || extractEpisodeFromUrl(capture.url);
+      const timeStr = formatMediaTimestamp(capture.timestampSec);
+      const quoteLabel = capture.hasVideo
+        ? `视频${ep ? ` ${ep}` : ''}${timeStr ? ` ${timeStr}` : ''} 框选区域`
+        : '网页框选区域';
+
+      const source: StudioSource = {
+        surface: 'web',
+        resourceId,
+        ...(safeUrl ? { url: safeUrl } : {}),
+        title: (capture.title || title).slice(0, 180),
+        quote: quoteLabel,
+        contextSnippet: '', // Privacy invariant: never attach unselected webpage content
+        rect: mapped.norm,
+        ...(capture.hasVideo ? { isVideo: true } : {}),
+        ...(typeof capture.timestampSec === 'number' && Number.isFinite(capture.timestampSec) ? { timestampSec: capture.timestampSec } : {}),
+        ...(ep ? { episode: ep } : {}),
+        ...(capture.episodeTitle ? { episodeTitle: capture.episodeTitle.slice(0, 180) } : {}),
+        ...(typeof capture.scrollY === 'number' && Number.isFinite(capture.scrollY) ? { scrollY: capture.scrollY } : {}),
+      };
+
+      onSelectAskRef.current?.({
+        rect: anchorViewportRect,
+        image: dataUrl,
+        source,
+        fromWebCrop: true,
+      });
+    } catch (err) {
+      setNotice(message(err));
+      await cancelCrop();
+    }
+  }
+
+  async function triggerSelectionAsk() {
+    if (!studyWeb) return;
+    setNotice('');
+    const sel = await studyWeb.getSelection().catch(() => null);
+    if (!sel) {
+      setNotice('请先在网页中划选一段文字，再点击「划词提问」。');
+      return;
+    }
+    emitSelectionAsAsk(sel);
+  }
+
+  const timeBadge = (mediaCapability === 'full' || mediaCapability === 'read-only')
+    ? formatMediaTimestamp(timestampSec)
+    : '';
 
   if (!studyWeb) {
     return (
@@ -226,7 +623,14 @@ export function StudioWebPane({
   }
 
   return (
-    <div className="studio-doc-pane studio-web-pane" data-web-key={viewKey} data-web-occluded={occluded ? 'true' : 'false'}>
+    <div
+      className="studio-doc-pane studio-web-pane"
+      data-web-key={viewKey}
+      data-web-occluded={occluded || cropping ? 'true' : 'false'}
+      data-web-cropping={cropping ? 'true' : 'false'}
+      data-web-capability={mediaCapability}
+      data-web-media-source={mediaSource}
+    >
       <div className="studio-doc-toolbar studio-web-toolbar">
         <div className="studio-doc-actions">
           <button
@@ -234,7 +638,7 @@ export function StudioWebPane({
             className="quiet-button"
             aria-label="网页后退"
             title="后退"
-            disabled={!canGoBack}
+            disabled={!canGoBack || cropping}
             onClick={() => void studyWeb.navigate('back')}
           >
             <ArrowLeft size={14} />
@@ -244,7 +648,7 @@ export function StudioWebPane({
             className="quiet-button"
             aria-label="网页前进"
             title="前进"
-            disabled={!canGoForward}
+            disabled={!canGoForward || cropping}
             onClick={() => void studyWeb.navigate('forward')}
           >
             <ArrowRight size={14} />
@@ -254,8 +658,10 @@ export function StudioWebPane({
             className="quiet-button"
             aria-label="刷新网页"
             title="刷新"
+            disabled={cropping}
             onClick={() => {
               setLoadError('');
+              setNotice('');
               void studyWeb.navigate('reload');
             }}
           >
@@ -266,11 +672,51 @@ export function StudioWebPane({
           {currentUrl}
         </span>
         <div className="studio-doc-actions">
-          {timeBadge && (
-            <span className="studio-web-time-pill" title="已记录当前播放位置">
-              ▶ {timeBadge}
+          {(episode || timeBadge) && (
+            <span
+              className="studio-web-time-pill"
+              title={
+                mediaSource === 'iframe'
+                  ? '已识别嵌入式视频当前进度'
+                  : mediaCapability === 'read-only'
+                    ? '播放器仅支持读取画面（进度控制受限）'
+                    : '已记录当前分集与播放位置'
+              }
+            >
+              {episode ? `${episode}${timeBadge ? ' · ' : ''}` : ''}{timeBadge ? `▶ ${timeBadge}` : ''}
             </span>
           )}
+          {cleanModeSupported && (
+            <button
+              type="button"
+              className={cleanMode ? 'quiet-button is-active-toggle' : 'quiet-button'}
+              aria-pressed={cleanMode}
+              disabled={cropping}
+              title={`切换 ${siteLabel || '当前站点'} 纯净模式（仅隐藏推荐流与 Shorts，保留分 P / 播放列表，随时可恢复）`}
+              onClick={() => void studyWeb.setCleanMode(!cleanMode)}
+            >
+              <EyeOff size={13} /> 纯净
+            </button>
+          )}
+          <button
+            type="button"
+            className="quiet-button"
+            title="将网页当前选中文字加入提问菜单（划选后也会自动弹出）"
+            disabled={cropping}
+            onClick={() => void triggerSelectionAsk()}
+          >
+            <MessageSquareQuote size={14} /> 划词
+          </button>
+          <button
+            type="button"
+            className={cropping ? 'primary' : 'quiet-button'}
+            aria-pressed={cropping}
+            disabled={cropBusy}
+            title="框选网页或视频区域提问（仅本轮发送，不落盘）"
+            onClick={() => void startCrop()}
+          >
+            <Crop size={14} /> {cropping ? '取消框选' : '框选提问'}
+          </button>
           <button
             type="button"
             className="quiet-button"
@@ -282,14 +728,77 @@ export function StudioWebPane({
         </div>
       </div>
 
+      {cropping && (
+        <div className="studio-doc-banner" role="status">
+          {cropCapture?.hasVideo
+            ? cropCapture.pausedNow
+              ? cropCapture.wasPlaying
+                ? '视频已暂停 · 拖动框选代码、公式或图表，松开后选择提问模板（按 Esc 取消并恢复原播放状态）。'
+                : '视频当前处于暂停状态 · 拖动框选代码、公式或图表，松开后选择提问模板（按 Esc 取消）。'
+              : cropCapture.pauseFailed
+                ? '未能确认视频已暂停：视频可能仍在播放。已截取当前画面，仍可继续框选（按 Esc 取消）。'
+                : '已截取当前可见画面 · 拖动框选代码、公式或图表，松开后选择提问模板（按 Esc 取消）。'
+            : '已截取当前可见画面 · 拖动框选代码、公式或图表，松开后选择提问模板（按 Esc 取消）。'}
+        </div>
+      )}
+      {notice && <div className="studio-doc-banner" role="status">{notice}</div>}
       {loadError && <div className="studio-doc-banner is-error" role="alert">{loadError}</div>}
 
       <div ref={stageRef} className="studio-web-stage" aria-label={`网页资料视图：${pageTitle || title}`}>
         {frozenImage ? (
-          <img src={frozenImage} alt="" className="studio-web-freeze" />
+          <img
+            src={frozenImage}
+            alt=""
+            className={cropping ? 'studio-web-freeze is-crop-frame' : 'studio-web-freeze'}
+            draggable={false}
+          />
         ) : loading ? (
           <p className="studio-doc-empty">正在加载网页资料…</p>
         ) : null}
+
+        {cropping && (
+          <div
+            className="pdf-crop-overlay studio-web-crop-overlay"
+            role="application"
+            aria-label="框选网页或视频区域提问"
+            onPointerDown={(event) => {
+              if (event.button !== 0 || !stageRef.current) return;
+              event.preventDefault();
+              event.currentTarget.setPointerCapture(event.pointerId);
+              const rect = stageRef.current.getBoundingClientRect();
+              const sx = Math.max(0, Math.min(rect.width, event.clientX - rect.left));
+              const sy = Math.max(0, Math.min(rect.height, event.clientY - rect.top));
+              cropDragRef.current = { startX: sx, startY: sy, pointerId: event.pointerId };
+              setCropBox({ x: sx, y: sy, w: 0, h: 0 });
+            }}
+            onPointerMove={(event) => {
+              const drag = cropDragRef.current;
+              if (!drag || drag.pointerId !== event.pointerId || !stageRef.current) return;
+              const rect = stageRef.current.getBoundingClientRect();
+              setCropBox(normalizeDragBox(drag.startX, drag.startY, event.clientX - rect.left, event.clientY - rect.top, rect.width, rect.height));
+            }}
+            onPointerUp={(event) => {
+              const drag = cropDragRef.current;
+              if (!drag || drag.pointerId !== event.pointerId || !stageRef.current) return;
+              cropDragRef.current = null;
+              const rect = stageRef.current.getBoundingClientRect();
+              const finalBox = normalizeDragBox(drag.startX, drag.startY, event.clientX - rect.left, event.clientY - rect.top, rect.width, rect.height);
+              const viewportRect = new DOMRect(rect.left + finalBox.x, rect.top + finalBox.y, finalBox.w, finalBox.h);
+              void completeCrop(finalBox, viewportRect);
+            }}
+            onPointerCancel={() => {
+              cropDragRef.current = null;
+              setCropBox(null);
+            }}
+          >
+            {cropBox && cropBox.w > 0 && cropBox.h > 0 && (
+              <div
+                className="pdf-crop-selection"
+                style={{ left: `${cropBox.x}px`, top: `${cropBox.y}px`, width: `${cropBox.w}px`, height: `${cropBox.h}px` }}
+              />
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

@@ -275,6 +275,30 @@ function registerTrustedIpc() {
     assertTrustedIpcSender(event, shellView?.webContents, trustedOrigin);
     return studyWebManager.unfreeze();
   });
+  ipcMain.handle('q:study-web-begin-crop', async (event) => {
+    assertTrustedIpcSender(event, shellView?.webContents, trustedOrigin);
+    return studyWebManager.beginCrop();
+  });
+  ipcMain.handle('q:study-web-end-crop', async (event, opts) => {
+    assertTrustedIpcSender(event, shellView?.webContents, trustedOrigin);
+    return studyWebManager.endCrop(opts || {});
+  });
+  ipcMain.handle('q:study-web-locate', async (event, opts) => {
+    assertTrustedIpcSender(event, shellView?.webContents, trustedOrigin);
+    return studyWebManager.locate(opts || {});
+  });
+  ipcMain.handle('q:study-web-clean-mode', async (event, enabled) => {
+    assertTrustedIpcSender(event, shellView?.webContents, trustedOrigin);
+    return studyWebManager.setCleanMode(Boolean(enabled));
+  });
+  ipcMain.handle('q:study-web-selection', async (event) => {
+    assertTrustedIpcSender(event, shellView?.webContents, trustedOrigin);
+    return studyWebManager.getSelection();
+  });
+  ipcMain.handle('q:study-web-clear-selection', async (event) => {
+    assertTrustedIpcSender(event, shellView?.webContents, trustedOrigin);
+    return studyWebManager.clearSelection();
+  });
   ipcMain.handle('q:study-web-navigate', async (event, action, url) => {
     assertTrustedIpcSender(event, shellView?.webContents, trustedOrigin);
     return studyWebManager.navigate(action, url);

@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronRight,
   FileText,
+  Focus,
   FolderOpen,
   Globe,
   ImagePlus,
@@ -29,8 +30,10 @@ import {
 import type { FileListing, RootGrant } from '../../../shared/files.ts';
 import type { Home } from '../../../shared/home.ts';
 import {
+  buildFollowUpWithStagedContext,
   buildTemplatePrompt,
   defaultStudioState,
+  formatMediaTimestamp,
   sanitizeCourseKey,
   type StudioCard,
   type StudioFrame,
@@ -43,13 +46,29 @@ import { platform } from '../../platform/adapter.ts';
 import { api, isPagesDemo, message } from '../../services/api.ts';
 import { useBeforeUnloadWarning } from '../../services/useBeforeUnloadWarning.ts';
 import { prepareImage } from '../ai/images.ts';
-import { AskTemplateMenu } from './AskTemplateMenu.tsx';
+import { AskTemplateMenu, type AppendCardTarget } from './AskTemplateMenu.tsx';
+import {
+  classifyReadingScene,
+  computeVideoFocusLayout,
+  getDefaultSceneLayout,
+  loadStudioLayoutPrefs,
+  resolveSceneLayout,
+  saveStudioLayoutPrefs,
+  type SceneLayoutPref,
+  type StudioLayoutPrefsMap,
+  type StudioReadingScene,
+} from './layoutPrefs.ts';
 import { NoteCardWindow } from './NoteCardWindow.tsx';
-import { QaCardWindow } from './QaCardWindow.tsx';
+import { QaCardWindow, type StagedFollowUpContext } from './QaCardWindow.tsx';
 import { rectsOverlap } from './rectOverlap.ts';
 import { StudioNotePane, type NoteSessionSnapshot, type StudioNoteHandle } from './StudioNotePane.tsx';
 import { StudioPdfPane, type PdfSessionSnapshot, type StudioPdfHandle } from './StudioPdfPane.tsx';
-import { StudioWebPane, type WebSessionSnapshot } from './StudioWebPane.tsx';
+import {
+  StudioWebPane,
+  type PendingWebJump,
+  type StudioWebHandle,
+  type WebSessionSnapshot,
+} from './StudioWebPane.tsx';
 import './studio.css';
 
 type ReviewAnchor = NonNullable<NonNullable<Home['reviewItems']>[number]['anchor']>;
@@ -77,6 +96,39 @@ export type StudioDocumentRef =
 
 export function studioDocKey(doc: StudioDocumentRef): string {
   return doc.kind === 'web' ? `web:${doc.resourceId}` : `${doc.kind}:${doc.rootId}/${doc.path}`;
+}
+
+function buildStagedLabel(source: StudioSource): string {
+  if (source.surface === 'pdf') {
+    return `${source.title}${source.page ? ` 第 ${source.page} 页` : ''}`;
+  }
+  if (source.surface === 'markdown') {
+    return `${source.title}${source.heading ? ` · ${source.heading}` : ''}`;
+  }
+  if (source.surface === 'web') {
+    const time = formatMediaTimestamp(source.timestampSec);
+    if (source.isVideo || time) {
+      return `${source.title}${source.episode ? ` ${source.episode}` : ''}${time ? ` ${time}` : ''}`;
+    }
+    return source.title;
+  }
+  return source.title;
+}
+
+function sourceFingerprint(source: StudioSource): string {
+  if (source.surface === 'web') {
+    return `web:${source.resourceId ?? ''}:${source.url ?? ''}:${source.episode ?? ''}:${typeof source.timestampSec === 'number' ? Math.floor(source.timestampSec) : ''}:${source.quote.slice(0, 40)}`;
+  }
+  return `${source.surface}:${source.rootId ?? ''}:${source.path ?? ''}:${source.page ?? ''}:${source.heading ?? ''}:${source.quote.slice(0, 40)}`;
+}
+
+function appendExtraSource(card: StudioCard, incoming?: StudioSource): StudioSource[] | undefined {
+  if (!incoming || incoming.surface === 'free') return card.extraSources;
+  const fp = sourceFingerprint(incoming);
+  if (sourceFingerprint(card.source) === fp) return card.extraSources;
+  const existing = card.extraSources ?? [];
+  if (existing.some((s) => sourceFingerprint(s) === fp)) return existing;
+  return [...existing.slice(-7), incoming];
 }
 
 const providerNames: Record<Provider, string> = {
@@ -162,15 +214,6 @@ export default function StudyStudio({
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'local-only' | 'blocked'>('idle');
   const [studioLoadBlocked, setStudioLoadBlocked] = useState('');
 
-  // Layout panels
-  const [dirOpen, setDirOpen] = useState(true);
-  const [dirTab, setDirTab] = useState<'files' | 'cards'>('files');
-  const [dirWidth, setDirWidth] = useState(250);
-  const [readerOpen, setReaderOpen] = useState(true);
-  const [readerMax, setReaderMax] = useState(false);
-  const [readerWidth, setReaderWidth] = useState(520);
-  const [readerFontPx, setReaderFontPx] = useState(15);
-
   // Active document & file browsing (web resources are first-class alongside Markdown & PDF in Desktop mode)
   const courseDocs = useMemo<StudioDocumentRef[]>(() => {
     if (!course) return [];
@@ -193,6 +236,126 @@ export default function StudyStudio({
   }, [course, roots]);
 
   const [activeDoc, setActiveDoc] = useState<StudioDocumentRef | undefined>(() => initialDoc ?? courseDocs[0]);
+
+  // Scene-aware layout preferences (doc / web / video), respecting user manual adjustments
+  const layoutPrefsRef = useRef<StudioLayoutPrefsMap | null>(null);
+  if (layoutPrefsRef.current === null) {
+    layoutPrefsRef.current = loadStudioLayoutPrefs();
+  }
+  const initialScene = classifyReadingScene(initialDoc ?? courseDocs[0]);
+  const initialLayout = useMemo(
+    () => resolveSceneLayout(initialScene, layoutPrefsRef.current ?? {}, typeof window !== 'undefined' ? window.innerWidth : 1380),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+
+  // Layout panels
+  const [dirOpen, setDirOpen] = useState(initialLayout.dirOpen);
+  const [dirTab, setDirTab] = useState<'files' | 'cards'>('files');
+  const [dirWidth, setDirWidth] = useState(initialLayout.dirWidth);
+  const [readerOpen, setReaderOpen] = useState(true);
+  const [readerMax, setReaderMax] = useState(false);
+  const [videoFocus, setVideoFocus] = useState(false);
+  const preFocusLayoutRef = useRef<SceneLayoutPref | null>(null);
+  const [readerWidth, setReaderWidth] = useState(initialLayout.readerWidth);
+  const [readerFontPx, setReaderFontPx] = useState(15);
+
+  const activeScene: StudioReadingScene = classifyReadingScene(activeDoc);
+  const prevSceneRef = useRef<StudioReadingScene>(initialScene);
+  const layoutStateRef = useRef({ dirOpen, dirWidth, readerWidth });
+  layoutStateRef.current = { dirOpen, dirWidth, readerWidth };
+
+  const exitVideoFocus = useCallback((restoreLayout = true) => {
+    setVideoFocus((wasFocused) => {
+      if (!wasFocused) return false;
+      const saved = preFocusLayoutRef.current;
+      preFocusLayoutRef.current = null;
+      if (restoreLayout && saved) {
+        setDirOpen(saved.dirOpen);
+        setDirWidth(saved.dirWidth);
+        setReaderWidth(saved.readerWidth);
+      }
+      return false;
+    });
+  }, []);
+
+  const toggleVideoFocus = useCallback(() => {
+    if (videoFocus) {
+      exitVideoFocus(true);
+      return;
+    }
+    // Reversible Video Focus: widens the player pane while explicitly preserving the right thinking canvas.
+    // Never mutates user's saved manual layout preferences in localStorage.
+    preFocusLayoutRef.current = { ...layoutStateRef.current };
+    setReaderMax(false);
+    setReaderOpen(true);
+    const focused = computeVideoFocusLayout(typeof window !== 'undefined' ? window.innerWidth : 1380);
+    setDirOpen(focused.dirOpen);
+    setReaderWidth(focused.readerWidth);
+    setVideoFocus(true);
+  }, [videoFocus, exitVideoFocus]);
+
+  const persistUserSceneLayout = useCallback(
+    (patch: Partial<{ dirOpen: boolean; dirWidth: number; readerWidth: number }>, scene: StudioReadingScene = activeScene) => {
+      // Manual adjustment during temporary Video Focus exits focus cleanly and persists the user's explicit geometry
+      if (videoFocus) {
+        preFocusLayoutRef.current = null;
+        setVideoFocus(false);
+      }
+      const next = {
+        ...layoutStateRef.current,
+        ...patch,
+        userCustomized: true,
+      };
+      layoutStateRef.current = {
+        dirOpen: next.dirOpen,
+        dirWidth: next.dirWidth,
+        readerWidth: next.readerWidth,
+      };
+      const nextMap: StudioLayoutPrefsMap = {
+        ...(layoutPrefsRef.current ?? {}),
+        [scene]: next,
+      };
+      layoutPrefsRef.current = nextMap;
+      saveStudioLayoutPrefs(nextMap);
+    },
+    [activeScene, videoFocus],
+  );
+
+  const resetSceneLayoutToDefault = useCallback(
+    (scene: StudioReadingScene = activeScene) => {
+      if (videoFocus) exitVideoFocus(false);
+      const nextMap: StudioLayoutPrefsMap = { ...(layoutPrefsRef.current ?? {}) };
+      delete nextMap[scene];
+      layoutPrefsRef.current = nextMap;
+      saveStudioLayoutPrefs(nextMap);
+      const def = getDefaultSceneLayout(scene, typeof window !== 'undefined' ? window.innerWidth : 1380);
+      setDirOpen(def.dirOpen);
+      setDirWidth(def.dirWidth);
+      setReaderWidth(def.readerWidth);
+    },
+    [activeScene, videoFocus, exitVideoFocus],
+  );
+
+  // When switching between distinct reading scenes (e.g. doc <-> video <-> web), apply that scene's saved preference or smart default.
+  // Never overrides a scene where the user has already saved a manual preference, and never alters layout when staying within the same scene.
+  useEffect(() => {
+    if (prevSceneRef.current === activeScene) return;
+    prevSceneRef.current = activeScene;
+    if (videoFocus) {
+      preFocusLayoutRef.current = null;
+      setVideoFocus(false);
+    }
+    const resolved = resolveSceneLayout(
+      activeScene,
+      layoutPrefsRef.current ?? {},
+      typeof window !== 'undefined' ? window.innerWidth : 1380,
+    );
+    setDirOpen(resolved.dirOpen);
+    setDirWidth(resolved.dirWidth);
+    setReaderWidth(resolved.readerWidth);
+  }, [activeScene, videoFocus]);
+
   const [selectedRootId, setSelectedRootId] = useState(roots[0]?.id ?? '');
   const [fileQuery, setFileQuery] = useState('');
   const [cardQuery, setCardQuery] = useState('');
@@ -225,12 +388,23 @@ export default function StudyStudio({
   const [aiLoading, setAiLoading] = useState(false);
   const [accountTick, setAccountTick] = useState(0);
 
-  // Ask menu, hover preview, streaming runs & ephemeral images
-  const [pendingMenu, setPendingMenu] = useState<{ rect: DOMRect; source: StudioSource; image?: string } | null>(null);
+  // Ask menu, hover preview, streaming runs, ephemeral images & minimal append-to-card state
+  const [pendingMenu, setPendingMenu] = useState<{
+    rect: DOMRect;
+    source: StudioSource;
+    image?: string;
+    fromWebCrop?: boolean;
+  } | null>(null);
+  const [askMenuRect, setAskMenuRect] = useState<DOMRect | null>(null);
   const [hoverPreview, setHoverPreview] = useState<{ text: string; x: number; y: number } | null>(null);
   const [streamingByCard, setStreamingByCard] = useState<Record<string, string>>({});
   const [errorByCard, setErrorByCard] = useState<Record<string, string>>({});
   const [imageByCard, setImageByCard] = useState<Record<string, string>>({});
+  const [stagedQuoteByCard, setStagedQuoteByCard] = useState<Record<string, StagedFollowUpContext>>({});
+  const [stagedSourceByCard, setStagedSourceByCard] = useState<Record<string, StudioSource>>({});
+  const [activeCardId, setActiveCardId] = useState<string>('');
+  const [composerFocusTickByCard, setComposerFocusTickByCard] = useState<Record<string, number>>({});
+  const [pendingWebJump, setPendingWebJump] = useState<{ docKey: string; jump: PendingWebJump } | null>(null);
   const [newTplTitle, setNewTplTitle] = useState('');
   const [newTplBody, setNewTplBody] = useState('');
   const [newTplColor, setNewTplColor] = useState('#0F766E');
@@ -243,6 +417,7 @@ export default function StudyStudio({
   const studioLoadBlockedRef = useRef(false);
   const noteHandle = useRef<StudioNoteHandle>(null);
   const pdfHandle = useRef<StudioPdfHandle>(null);
+  const webHandle = useRef<StudioWebHandle>(null);
   const imagePicker = useRef<HTMLInputElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
   const panDrag = useRef<{ sx: number; sy: number; vx: number; vy: number; id: number } | null>(null);
@@ -297,7 +472,12 @@ export default function StudyStudio({
       webSessionsRef.current.clear();
       setDirtyNoteTitles({});
       setImageByCard({});
+      setStagedQuoteByCard({});
+      setStagedSourceByCard({});
+      setActiveCardId('');
+      setPendingWebJump(null);
       setPendingMenu(null);
+      setAskMenuRect(null);
       setHoverPreview(null);
       void platform.studyWeb?.releaseAll().catch(() => undefined);
       setStudio(defaultStudioState(courseKey));
@@ -353,6 +533,16 @@ export default function StudyStudio({
     void platform.studyWeb?.releaseAll().catch(() => undefined);
   }, [flushPendingSave]);
 
+  const dismissPendingMenu = useCallback((cancelled: boolean) => {
+    setPendingMenu((prev) => {
+      if (prev?.fromWebCrop) {
+        void webHandle.current?.finishCrop(cancelled);
+      }
+      return null;
+    });
+    setAskMenuRect(null);
+  }, []);
+
   // Listen for shortcuts forwarded from embedded WebContentsView (Ctrl+K, non-fullscreen Escape)
   useEffect(() => {
     const studyWeb = platform.studyWeb;
@@ -362,12 +552,12 @@ export default function StudyStudio({
       if (evt.key === 'Ctrl+K') {
         onOpenQuickJump?.();
       } else if (evt.key === 'Escape') {
-        setPendingMenu(null);
+        dismissPendingMenu(true);
         setTplMenuOpen(false);
         setAiMenuOpen(false);
       }
     });
-  }, [onOpenQuickJump]);
+  }, [onOpenQuickJump, dismissPendingMenu]);
 
   // Strategy C primary / Strategy A fallback: measure ONLY actual DOM popover intersection with web viewport
   useLayoutEffect(() => {
@@ -676,12 +866,18 @@ export default function StudyStudio({
     [aiReady, provider, model, updateStudio],
   );
 
-  // Create a card from AskTemplateMenu (on Markdown, PDF, PDF crop, or recursively inside another QA card!)
+  // Create a card from AskTemplateMenu (on Markdown, PDF, Web, Video crop, or recursively inside another QA card!)
   const handlePickTemplate = useCallback(
     (template: StudioTemplate) => {
       if (!pendingMenu) return;
-      const { source, image } = pendingMenu;
+      const { source, image, fromWebCrop } = pendingMenu;
       setPendingMenu(null);
+      setAskMenuRect(null);
+      if (fromWebCrop) {
+        void webHandle.current?.finishCrop(false);
+      } else if (source.surface === 'web') {
+        webHandle.current?.clearSelection();
+      }
       window.getSelection()?.removeAllRanges();
 
       const id = crypto.randomUUID();
@@ -714,6 +910,9 @@ export default function StudyStudio({
       if (image) {
         setImageByCard((prev) => ({ ...prev, [id]: image }));
       }
+      if (!isNote) {
+        setActiveCardId(id);
+      }
       updateStudio((prev) => ({ ...prev, cards: [...prev.cards, newCard] }), true);
 
       if (promptText) {
@@ -721,6 +920,56 @@ export default function StudyStudio({
       }
     },
     [pendingMenu, nextCardFrame, provider, model, updateStudio, runCardStream],
+  );
+
+  // Minimal append-to-existing-card flow: reuses ephemeral pendingImage & follow-up composer without auto-sending
+  const handleAppendToCard = useCallback(
+    (targetCardId: string) => {
+      if (!pendingMenu) return;
+      const { source, image, fromWebCrop } = pendingMenu;
+      setPendingMenu(null);
+      setAskMenuRect(null);
+      if (fromWebCrop) {
+        void webHandle.current?.finishCrop(false);
+      } else if (source.surface === 'web') {
+        webHandle.current?.clearSelection();
+      }
+      window.getSelection()?.removeAllRanges();
+
+      if (image) {
+        setImageByCard((prev) => ({ ...prev, [targetCardId]: image }));
+      }
+      if (source.surface !== 'free') {
+        setStagedSourceByCard((prev) => ({ ...prev, [targetCardId]: source }));
+      }
+      const cleanQuote = source.quote.trim();
+      const isGenericCropLabel = Boolean(image && /(?:框选区域)$/.test(cleanQuote));
+      if (cleanQuote && !isGenericCropLabel) {
+        setStagedQuoteByCard((prev) => ({
+          ...prev,
+          [targetCardId]: {
+            quote: cleanQuote.slice(0, 3500),
+            label: buildStagedLabel(source),
+            source,
+          },
+        }));
+      }
+
+      setActiveCardId(targetCardId);
+      setComposerFocusTickByCard((prev) => ({ ...prev, [targetCardId]: (prev[targetCardId] ?? 0) + 1 }));
+      updateStudio((prev) => {
+        const maxZ = Math.max(1, ...prev.cards.map((c) => c.frame.z));
+        return {
+          ...prev,
+          cards: prev.cards.map((c) =>
+            c.id === targetCardId
+              ? { ...c, frame: { ...c.frame, open: true, collapsed: false, z: maxZ + 1 } }
+              : c,
+          ),
+        };
+      }, true);
+    },
+    [pendingMenu, updateStudio],
   );
 
   const spawnFreeCard = useCallback(
@@ -748,6 +997,7 @@ export default function StudyStudio({
         updatedAt: now,
       };
       if (image) setImageByCard((prev) => ({ ...prev, [id]: image }));
+      setActiveCardId(id);
       updateStudio((prev) => ({ ...prev, cards: [...prev.cards, card] }), true);
     },
     [nextCardFrame, provider, model, course?.name, updateStudio],
@@ -769,6 +1019,8 @@ export default function StudyStudio({
 
   const focusAndOpenCard = useCallback(
     (cardId: string) => {
+      const target = studioRef.current.cards.find((c) => c.id === cardId);
+      if (target?.kind === 'qa') setActiveCardId(cardId);
       updateStudio((prev) => {
         const maxZ = Math.max(1, ...prev.cards.map((c) => c.frame.z));
         return {
@@ -790,11 +1042,55 @@ export default function StudyStudio({
         focusAndOpenCard(source.parentCardId);
         return;
       }
+      if (source.surface === 'web') {
+        if (!platform.isDesktop) {
+          if (source.url) void platform.openExternal(source.url);
+          return;
+        }
+        const matched = courseDocs.find(
+          (d): d is Extract<StudioDocumentRef, { kind: 'web' }> =>
+            d.kind === 'web'
+            && ((source.resourceId && d.resourceId === source.resourceId)
+              || (Boolean(source.url) && d.url === source.url)),
+        );
+        const targetDoc: Extract<StudioDocumentRef, { kind: 'web' }> | null = matched
+          ?? (source.url
+            ? {
+                kind: 'web',
+                resourceId: source.resourceId || `web-src-${encodeURIComponent(source.url).slice(0, 32)}`,
+                url: source.url,
+                title: source.title,
+              }
+            : null);
+        if (!targetDoc) return;
+        setReaderOpen(true);
+        const sameWebDoc = activeDoc?.kind === 'web' && activeDoc.resourceId === targetDoc.resourceId;
+        if (sameWebDoc) {
+          void webHandle.current?.locateSource(source);
+        } else {
+          dismissPendingMenu(true);
+          setPendingWebJump({
+            docKey: studioDocKey(targetDoc),
+            jump: {
+              url: source.url,
+              timestampSec: source.timestampSec,
+              episode: source.episode,
+              quote: source.quote,
+              textPrefix: source.textPrefix,
+              textSuffix: source.textSuffix,
+              scrollY: source.scrollY,
+              nonce: Date.now(),
+            },
+          });
+          setActiveDoc(targetDoc);
+        }
+        return;
+      }
       if ((source.surface === 'markdown' || source.surface === 'pdf') && source.rootId && source.path) {
         setReaderOpen(true);
         const sameDoc = activeDoc && activeDoc.kind === source.surface && activeDoc.rootId === source.rootId && activeDoc.path === source.path;
         if (!sameDoc) {
-          setPendingMenu(null);
+          dismissPendingMenu(true);
           setActiveDoc({
             kind: source.surface,
             rootId: source.rootId,
@@ -809,7 +1105,7 @@ export default function StudyStudio({
         }
       }
     },
-    [activeDoc, focusAndOpenCard],
+    [activeDoc, courseDocs, focusAndOpenCard, dismissPendingMenu],
   );
 
   const arrangeCards = useCallback(() => {
@@ -865,6 +1161,20 @@ export default function StudyStudio({
   }
 
   const openCards = useMemo(() => studio.cards.filter((c) => c.frame.open), [studio.cards]);
+  const appendTargets = useMemo<AppendCardTarget[]>(() => {
+    const qaCards = openCards.filter(
+      (c) => c.kind === 'qa' && !(pendingMenu?.source.surface === 'card' && pendingMenu.source.parentCardId === c.id),
+    );
+    return qaCards
+      .slice()
+      .sort((a, b) => {
+        if (a.id === activeCardId) return -1;
+        if (b.id === activeCardId) return 1;
+        return b.frame.z - a.frame.z;
+      })
+      .map((c) => ({ id: c.id, title: c.title, color: c.color }));
+  }, [openCards, activeCardId, pendingMenu]);
+
   const filteredCards = useMemo(() => {
     const q = cardQuery.trim().toLowerCase();
     return studio.cards
@@ -878,8 +1188,19 @@ export default function StudyStudio({
     : 1;
 
   const activeDocKeyStr = activeDoc ? studioDocKey(activeDoc) : '';
-  const askMenuOverlapsWeb = Boolean(pendingMenu && rectsOverlap(pendingMenu.rect, webViewportRect));
+  const askMenuOverlapsWeb = Boolean(
+    pendingMenu
+      && (pendingMenu.source.surface === 'web'
+        || rectsOverlap(pendingMenu.rect, webViewportRect)
+        || rectsOverlap(askMenuRect, webViewportRect)),
+  );
   const webOccluded = Boolean(appOccluded || popoverOverlapsWeb || askMenuOverlapsWeb);
+
+  useEffect(() => {
+    if (pendingWebJump && pendingWebJump.docKey !== activeDocKeyStr) {
+      setPendingWebJump(null);
+    }
+  }, [activeDocKeyStr, pendingWebJump]);
 
   function handleRequestExit() {
     if (dirtyList.length > 0) {
@@ -905,8 +1226,12 @@ export default function StudyStudio({
             type="button"
             className="quiet-button"
             aria-pressed={dirOpen}
-            title="切换资料与卡片目录"
-            onClick={() => setDirOpen((v) => !v)}
+            title="切换资料与卡片目录（按阅读场景记住你的偏好）"
+            onClick={() => {
+              const next = !dirOpen;
+              setDirOpen(next);
+              persistUserSceneLayout({ dirOpen: next });
+            }}
           >
             {dirOpen ? <PanelLeftClose size={15} /> : <PanelLeftOpen size={15} />}
           </button>
@@ -1221,20 +1546,45 @@ export default function StudyStudio({
             <div
               className="studio-pane-resizer"
               role="separator"
+              tabIndex={0}
               aria-orientation="vertical"
               aria-label="调整资料目录宽度"
+              aria-valuenow={dirWidth}
+              aria-valuemin={180}
+              aria-valuemax={420}
+              onKeyDown={(e) => {
+                const step = e.shiftKey ? 40 : 16;
+                if (e.key === 'ArrowLeft') {
+                  e.preventDefault();
+                  const next = Math.max(180, dirWidth - step);
+                  setDirWidth(next);
+                  persistUserSceneLayout({ dirWidth: next });
+                } else if (e.key === 'ArrowRight') {
+                  e.preventDefault();
+                  const next = Math.min(420, dirWidth + step);
+                  setDirWidth(next);
+                  persistUserSceneLayout({ dirWidth: next });
+                }
+              }}
               onPointerDown={(e) => {
                 e.preventDefault();
                 e.currentTarget.setPointerCapture(e.pointerId);
                 const startX = e.clientX;
                 const startW = dirWidth;
-                const onMove = (me: PointerEvent) => setDirWidth(Math.max(180, Math.min(420, startW + (me.clientX - startX))));
+                let latestW = startW;
+                const onMove = (me: PointerEvent) => {
+                  latestW = Math.round(Math.max(180, Math.min(420, startW + (me.clientX - startX))));
+                  setDirWidth(latestW);
+                };
                 const onUp = () => {
                   window.removeEventListener('pointermove', onMove);
                   window.removeEventListener('pointerup', onUp);
+                  window.removeEventListener('pointercancel', onUp);
+                  if (latestW !== startW) persistUserSceneLayout({ dirWidth: latestW });
                 };
                 window.addEventListener('pointermove', onMove);
                 window.addEventListener('pointerup', onUp);
+                window.addEventListener('pointercancel', onUp);
               }}
             />
           </aside>
@@ -1255,11 +1605,25 @@ export default function StudyStudio({
                     <button type="button" className="quiet-button" title="放大字号" onClick={() => setReaderFontPx((v) => Math.min(24, v + 1))}>A+</button>
                   </>
                 )}
+                {activeDoc?.kind === 'web' && !readerMax && (
+                  <button
+                    type="button"
+                    className={videoFocus ? 'quiet-button is-active-toggle' : 'quiet-button'}
+                    aria-pressed={videoFocus}
+                    title={videoFocus ? '退出视频聚焦，恢复原分栏布局' : '视频聚焦：扩大播放器区域同时保留右侧思考画布（随时可恢复）'}
+                    onClick={toggleVideoFocus}
+                  >
+                    <Focus size={14} /> {videoFocus ? '退出聚焦' : '视频聚焦'}
+                  </button>
+                )}
                 <button
                   type="button"
                   className="quiet-button"
                   aria-label={readerMax ? '还原阅读区' : '最大化阅读区'}
-                  onClick={() => setReaderMax((v) => !v)}
+                  onClick={() => {
+                    if (videoFocus) exitVideoFocus(false);
+                    setReaderMax((v) => !v);
+                  }}
                 >
                   {readerMax ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
                 </button>
@@ -1313,15 +1677,20 @@ export default function StudyStudio({
                 <StudioWebPane
                   key={activeDocKeyStr}
                   viewKey={`${courseKey}:${activeDoc.resourceId}`}
+                  resourceId={activeDoc.resourceId}
                   url={activeDoc.url}
                   title={activeDoc.title}
                   layoutKey={`${dirOpen}:${dirWidth}:${readerWidth}:${readerMax}`}
                   sessionState={webSessionsRef.current.get(activeDocKeyStr)}
+                  initialJump={pendingWebJump && pendingWebJump.docKey === activeDocKeyStr ? pendingWebJump.jump : null}
                   occluded={webOccluded}
+                  handleRef={webHandle}
                   onSessionChange={(snap) => {
                     webSessionsRef.current.set(activeDocKeyStr, snap);
                   }}
                   onViewportRectChange={setWebViewportRect}
+                  onSelectAsk={(payload) => setPendingMenu(payload)}
+                  onDismissMenu={() => dismissPendingMenu(true)}
                 />
               )
             ) : (
@@ -1344,20 +1713,49 @@ export default function StudyStudio({
               <div
                 className="studio-pane-resizer"
                 role="separator"
+                tabIndex={0}
                 aria-orientation="vertical"
-                aria-label="调整原文阅读区宽度"
+                aria-label="调整原文阅读区宽度（双击恢复当前场景默认宽度）"
+                title="拖动调整宽度，双击恢复当前场景默认布局"
+                aria-valuenow={readerWidth}
+                aria-valuemin={300}
+                aria-valuemax={Math.max(400, (typeof window !== 'undefined' ? window.innerWidth : 1380) - 280)}
+                onDoubleClick={() => resetSceneLayoutToDefault()}
+                onKeyDown={(e) => {
+                  const maxW = Math.max(360, window.innerWidth - (dirOpen ? dirWidth : 0) - 280);
+                  const step = e.shiftKey ? 48 : 20;
+                  if (e.key === 'ArrowLeft') {
+                    e.preventDefault();
+                    const next = Math.max(300, readerWidth - step);
+                    setReaderWidth(next);
+                    persistUserSceneLayout({ readerWidth: next });
+                  } else if (e.key === 'ArrowRight') {
+                    e.preventDefault();
+                    const next = Math.min(maxW, readerWidth + step);
+                    setReaderWidth(next);
+                    persistUserSceneLayout({ readerWidth: next });
+                  }
+                }}
                 onPointerDown={(e) => {
                   e.preventDefault();
                   e.currentTarget.setPointerCapture(e.pointerId);
                   const startX = e.clientX;
                   const startW = readerWidth;
-                  const onMove = (me: PointerEvent) => setReaderWidth(Math.max(300, Math.min(window.innerWidth - 360, startW + (me.clientX - startX))));
+                  const maxW = Math.max(360, window.innerWidth - (dirOpen ? dirWidth : 0) - 280);
+                  let latestW = startW;
+                  const onMove = (me: PointerEvent) => {
+                    latestW = Math.round(Math.max(300, Math.min(maxW, startW + (me.clientX - startX))));
+                    setReaderWidth(latestW);
+                  };
                   const onUp = () => {
                     window.removeEventListener('pointermove', onMove);
                     window.removeEventListener('pointerup', onUp);
+                    window.removeEventListener('pointercancel', onUp);
+                    if (latestW !== startW) persistUserSceneLayout({ readerWidth: latestW });
                   };
                   window.addEventListener('pointermove', onMove);
                   window.addEventListener('pointerup', onUp);
+                  window.addEventListener('pointercancel', onUp);
                 }}
               />
             )}
@@ -1431,6 +1829,7 @@ export default function StudyStudio({
                   }));
                 };
                 const onFocus = () => {
+                  if (card.kind === 'qa') setActiveCardId(card.id);
                   setStudio((prev) => {
                     const maxZ = Math.max(1, ...prev.cards.map((c) => c.frame.z));
                     if (card.frame.z >= maxZ) return prev;
@@ -1452,6 +1851,24 @@ export default function StudyStudio({
                   }), true);
                 const onDelete = () => {
                   activeRuns.current.get(card.id)?.abort();
+                  setImageByCard((prev) => {
+                    if (!(card.id in prev)) return prev;
+                    const next = { ...prev };
+                    delete next[card.id];
+                    return next;
+                  });
+                  setStagedQuoteByCard((prev) => {
+                    if (!(card.id in prev)) return prev;
+                    const next = { ...prev };
+                    delete next[card.id];
+                    return next;
+                  });
+                  setStagedSourceByCard((prev) => {
+                    if (!(card.id in prev)) return prev;
+                    const next = { ...prev };
+                    delete next[card.id];
+                    return next;
+                  });
                   updateStudio((prev) => ({ ...prev, cards: prev.cards.filter((c) => c.id !== card.id) }), true);
                 };
                 const handleReviewCard = onAddAnchor
@@ -1507,6 +1924,8 @@ export default function StudyStudio({
                     streamingText={streamingByCard[card.id]}
                     errorText={errorByCard[card.id]}
                     pendingImage={imageByCard[card.id]}
+                    stagedContext={stagedQuoteByCard[card.id]}
+                    composerFocusTick={composerFocusTickByCard[card.id]}
                     canAppendNote={activeDoc?.kind === 'markdown' && Boolean(noteHandle.current?.canWrite())}
                     canSend={aiReady}
                     onFocus={onFocus}
@@ -1515,6 +1934,36 @@ export default function StudyStudio({
                     onToggleCollapse={onToggleCollapse}
                     onClose={onClose}
                     onDelete={onDelete}
+                    onClearPendingImage={() => {
+                      setImageByCard((prev) => {
+                        const next = { ...prev };
+                        delete next[card.id];
+                        return next;
+                      });
+                      if (!stagedQuoteByCard[card.id]) {
+                        setStagedSourceByCard((prev) => {
+                          if (!(card.id in prev)) return prev;
+                          const next = { ...prev };
+                          delete next[card.id];
+                          return next;
+                        });
+                      }
+                    }}
+                    onClearStagedContext={() => {
+                      setStagedQuoteByCard((prev) => {
+                        const next = { ...prev };
+                        delete next[card.id];
+                        return next;
+                      });
+                      if (!imageByCard[card.id]) {
+                        setStagedSourceByCard((prev) => {
+                          if (!(card.id in prev)) return prev;
+                          const next = { ...prev };
+                          delete next[card.id];
+                          return next;
+                        });
+                      }
+                    }}
                     onSelectAsk={(payload) => setPendingMenu(payload)}
                     onOpenCard={focusAndOpenCard}
                     onLocateSource={locateSource}
@@ -1524,17 +1973,46 @@ export default function StudyStudio({
                     onStop={() => activeRuns.current.get(card.id)?.abort()}
                     onSendFollowUp={(question) => {
                       const img = imageByCard[card.id];
-                      const userTurn = card.messages.length === 0 && card.source.quote && card.source.surface !== 'free'
-                        ? buildTemplatePrompt(
-                            { id: 'custom', title: '自定义提问', body: question, color: card.color, kind: 'custom', enabled: true },
-                            card.source,
-                            question,
-                          )
-                        : question;
+                      const staged = stagedQuoteByCard[card.id];
+                      const stagedSrc = staged?.source ?? stagedSourceByCard[card.id];
+                      if (staged) {
+                        setStagedQuoteByCard((prev) => {
+                          const next = { ...prev };
+                          delete next[card.id];
+                          return next;
+                        });
+                      }
+                      if (stagedSrc) {
+                        setStagedSourceByCard((prev) => {
+                          if (!(card.id in prev)) return prev;
+                          const next = { ...prev };
+                          delete next[card.id];
+                          return next;
+                        });
+                      }
+                      const userTurn = staged
+                        ? buildFollowUpWithStagedContext(question, staged)
+                        : card.messages.length === 0 && card.source.quote && card.source.surface !== 'free'
+                          ? buildTemplatePrompt(
+                              { id: 'custom', title: '自定义提问', body: question, color: card.color, kind: 'custom', enabled: true },
+                              card.source,
+                              question,
+                            )
+                          : question;
                       const nextMessages: StudioCard['messages'] = [...card.messages, { role: 'user', content: userTurn }];
+                      setActiveCardId(card.id);
                       updateStudio((prev) => ({
                         ...prev,
-                        cards: prev.cards.map((c) => (c.id === card.id ? { ...c, messages: nextMessages, updatedAt: Date.now() } : c)),
+                        cards: prev.cards.map((c) =>
+                          c.id === card.id
+                            ? {
+                                ...c,
+                                messages: nextMessages,
+                                ...(stagedSrc ? { extraSources: appendExtraSource(c, stagedSrc) } : {}),
+                                updatedAt: Date.now(),
+                              }
+                            : c,
+                        ),
                       }), true);
                       void runCardStream(card.id, nextMessages, img);
                     }}
@@ -1551,8 +2029,18 @@ export default function StudyStudio({
         <AskTemplateMenu
           rect={pendingMenu.rect}
           templates={studio.templates}
-          label={pendingMenu.image ? '已框选区域 · 选择提问模板' : `已选 ${pendingMenu.source.quote.length} 字 · 选择模板`}
+          label={
+            pendingMenu.image
+              ? (pendingMenu.source.surface === 'web'
+                  ? `${pendingMenu.source.quote} · 选择提问模板`
+                  : '已框选区域 · 选择提问模板')
+              : `已选 ${pendingMenu.source.quote.length} 字 · 选择模板`
+          }
+          appendTargets={appendTargets}
+          defaultAppendCardId={activeCardId}
           onPick={handlePickTemplate}
+          onAppendToCard={appendTargets.length > 0 ? handleAppendToCard : undefined}
+          onMenuRectChange={setAskMenuRect}
           onReview={
             onAddAnchor && (pendingMenu.source.surface === 'markdown' || pendingMenu.source.surface === 'pdf') && pendingMenu.source.rootId && pendingMenu.source.path
               ? () => {
@@ -1565,7 +2053,7 @@ export default function StudyStudio({
                     ...(s.heading ? { heading: s.heading } : {}),
                     ...(s.quote ? { excerpt: s.quote.slice(0, 220) } : {}),
                   });
-                  setPendingMenu(null);
+                  dismissPendingMenu(false);
                 }
               : undefined
           }
@@ -1581,7 +2069,7 @@ export default function StudyStudio({
                     ...(s.heading ? { heading: s.heading } : {}),
                     ...(s.quote ? { excerpt: s.quote.slice(0, 220) } : {}),
                   });
-                  setPendingMenu(null);
+                  dismissPendingMenu(false);
                 }
               : undefined
           }
@@ -1589,11 +2077,11 @@ export default function StudyStudio({
             pendingMenu.source.quote
               ? () => {
                   void navigator.clipboard.writeText(pendingMenu.source.quote).catch(() => {});
-                  setPendingMenu(null);
+                  dismissPendingMenu(false);
                 }
               : undefined
           }
-          onClose={() => setPendingMenu(null)}
+          onClose={() => dismissPendingMenu(true)}
         />
       )}
 

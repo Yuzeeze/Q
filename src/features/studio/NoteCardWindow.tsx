@@ -1,5 +1,5 @@
 import { BookmarkPlus, ChevronDown, ChevronUp, MapPin, Trash2, X } from 'lucide-react';
-import type { StudioCard, StudioFrame, StudioSource } from '../../../shared/studio.ts';
+import { formatMediaTimestamp, type StudioCard, type StudioFrame, type StudioSource } from '../../../shared/studio.ts';
 import { SpatialWindow } from './SpatialWindow.tsx';
 
 export function NoteCardWindow({
@@ -54,12 +54,15 @@ export function NoteCardWindow({
       }
     >
       <div className="studio-note-inner">
-        {card.source.quote && (
+        {(card.source.quote || card.source.surface === 'web') && (
           <div className="studio-note-quote">
-            <span>「{card.source.quote.slice(0, 72)}{card.source.quote.length > 72 ? '…' : ''}」</span>
-            {(card.source.rootId || card.source.parentCardId) && (
+            <span>「{(card.source.quote || card.source.title).slice(0, 72)}{(card.source.quote || card.source.title).length > 72 ? '…' : ''}」</span>
+            {(card.source.rootId || card.source.parentCardId || (card.source.surface === 'web' && (card.source.url || card.source.resourceId))) && (
               <button type="button" onClick={() => onLocateSource(card.source)}>
-                <MapPin size={11} /> 原文
+                <MapPin size={11} />{' '}
+                {card.source.surface === 'web' && typeof card.source.timestampSec === 'number'
+                  ? `${card.source.episode ? `${card.source.episode} ` : ''}${formatMediaTimestamp(card.source.timestampSec)}`
+                  : '原文'}
               </button>
             )}
           </div>
