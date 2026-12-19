@@ -2,6 +2,7 @@ import { studioWrites } from './studioWrites.ts';
 import { StudioSidebar } from './StudioSidebar.tsx';
 import { StudioPaneResizer } from './StudioPaneResizer.tsx';
 import { useStudioPersistence } from './useStudioPersistence.ts';
+import { createStudioSession, type StudioSession } from './studioSession.ts';
 import { StudioTemplateMenu } from './StudioTemplateMenu.tsx';
 import { StudioConnectionMenu, useStudioConnection } from './StudioConnectionMenu.tsx';
 import { useCardStreams } from './useCardStreams.ts';
@@ -22,7 +23,6 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { reviewAnchorFor, type ReviewAnchor, appendExtraSource, buildStagedLabel, studioDocKey, type StudioDocumentRef } from './studioDocuments.ts';
-export { studioDocKey, type StudioDocumentRef } from './studioDocuments.ts';
 import type { RootGrant } from '../../../shared/files.ts';
 import { StudioCanvas } from './StudioCanvas.tsx';
 import {
@@ -87,11 +87,17 @@ export default function StudyStudio({
   onExit: () => void;
 }) {
   const [loadedKey, setLoadedKey] = useState('');
+  const [courseSwitchAttempt, setCourseSwitchAttempt] = useState(0);
+  const loadedKeyRef = useRef(loadedKey);
+  loadedKeyRef.current = loadedKey;
   const courseKey = sanitizeCourseKey(course?.id ?? 'global');
+  const sessionRef = useRef<StudioSession | null>(null);
+  if (!sessionRef.current) sessionRef.current = createStudioSession(courseKey);
+  const session = sessionRef.current;
   const {
     studio, setStudio, studioRef, saveError, setSaveError, saveState, setSaveState, studioLoadBlocked, setStudioLoadBlocked,
-    activeCourseKeyRef, persistStudio, updateStudio, flushPendingSave,
-  } = useStudioPersistence(courseKey);
+    persistStudio, updateStudio, flushPendingSave,
+  } = useStudioPersistence(courseKey, session);
 
   // Active document & file browsing (web resources are first-class alongside Markdown & PDF in Desktop mode)
   const courseDocs = useMemo<StudioDocumentRef[]>(() => {
@@ -156,14 +162,13 @@ export default function StudyStudio({
   const [anchorOrderMap, setAnchorOrderMap] = useState<Record<string, number>>({});
   const {
     streamingByCard, errorByCard, imageByCard, setImageByCard, runCardStream, stopCardStream, abortAllStreams, resetStreams,
-  } = useCardStreams({ provider, model, reasoningEffort: connection.reasoning.effort, aiReady, activeCourseKeyRef, updateStudio, setAiMenuOpen });
+  } = useCardStreams({ provider, model, reasoningEffort: connection.reasoning.effort, aiReady, session, updateStudio, setAiMenuOpen });
   const [stagedQuoteByCard, setStagedQuoteByCard] = useState<Record<string, StagedFollowUpContext>>({});
   const [stagedSourceByCard, setStagedSourceByCard] = useState<Record<string, StudioSource>>({});
   const [activeCardId, setActiveCardId] = useState<string>('');
   const [expandedCardIds, setExpandedCardIds] = useState<Record<string, boolean>>({});
   const [composerFocusTickByCard, setComposerFocusTickByCard] = useState<Record<string, number>>({});
   const [pendingWebJump, setPendingWebJump] = useState<{ docKey: string; jump: PendingWebJump } | null>(null);
-  const prevCourseKeyRef = useRef(courseKey);
   const noteHandle = useRef<StudioNoteHandle>(null);
   const pdfHandle = useRef<StudioPdfHandle>(null);
   const webHandle = useRef<StudioWebHandle>(null);
@@ -187,68 +192,84 @@ export default function StudyStudio({
     }
   }, [initialDocKey]);
 
-  // Load DPAPI-encrypted studio state for this course & rigorously isolate state across courseKey changes
+  // The session belongs to this mounted component. Revive only replays StrictMode effect setup.
+  useEffect(() => {
+    session.revive();
+    return () => {
+      void flushPendingSave().catch(() => undefined);
+      session.dispose();
+      abortAllStreams();
+      void platform.studyWeb?.releaseAll().catch(() => undefined);
+    };
+  }, [session, flushPendingSave, abortAllStreams]);
+
+  // Load DPAPI-encrypted studio state through the single course-session boundary.
   useEffect(() => {
     let active = true;
-    const switchedCourse = prevCourseKeyRef.current !== courseKey;
-    prevCourseKeyRef.current = courseKey;
+    void session.switchTo(courseKey, { flush: flushPendingSave, abort: resetStreams }).then((result) => {
+      if (!active || result === 'superseded') return;
+      if (result === 'resumed' && (isPagesDemo || loadedKeyRef.current === courseKey)) return;
 
-    if (switchedCourse) {
-      // Flush any pending save belonging to the PREVIOUS course before switching context
-      flushPendingSave();
-      qaDrafts.current.clear();
-      setLastHiddenId('');
-      noteSessionsRef.current.clear();
-      pdfSessionsRef.current.clear();
-      webSessionsRef.current.clear();
-      setDirtyNoteTitles({});
-      setImageByCard({});
-      setStagedQuoteByCard({});
-      setStagedSourceByCard({});
-      setActiveCardId('');
-      setPendingWebJump(null);
-      setPendingMenu(null);
-      setAskMenuRect(null);
-      setHoverPreview(null);
-      void platform.studyWeb?.releaseAll().catch(() => undefined);
-      setStudio(defaultStudioState(courseKey));
-      setActiveDoc(initialDoc ?? courseDocs[0]);
-    }
-
-    activeCourseKeyRef.current = courseKey;
-    resetStreams();
-    setSaveError('');
-    setStudioLoadBlocked('');
-
-    if (isPagesDemo) {
-      setStudio(defaultStudioState(courseKey));
-      setSaveState('local-only');
-      return;
-    }
-    setLoadedKey('');
-    void Promise.resolve(studioWrites.pending(courseKey)).then(() =>
-      api<StudioState>('/api/studio/load', 'POST', { courseId: courseKey })).then(
-      (loaded) => {
-        if (!active || activeCourseKeyRef.current !== courseKey) return;
-        setStudio((prev) => {
-          if (prev.courseId !== courseKey || prev.cards.length === 0) return loaded;
-          const loadedIds = new Set(loaded.cards.map((c) => c.id));
-          const extra = prev.cards.filter((c) => !loadedIds.has(c.id));
-          return extra.length > 0 ? { ...loaded, cards: [...loaded.cards, ...extra] } : loaded;
-        });
-        setLoadedKey(courseKey);
-        setSaveState('saved');
-      },
-      (err) => {
-        if (!active || activeCourseKeyRef.current !== courseKey) return;
-        // Non-destructive guard: NEVER silently reset to empty and overwrite an incompatible/unreadable file!
+      const loadToken = session.capture();
+      if (loadToken.courseKey !== courseKey || !session.accepts(loadToken)) return;
+      if (result === 'switched') {
+        qaDrafts.current.clear();
+        setLastHiddenId('');
+        noteSessionsRef.current.clear();
+        pdfSessionsRef.current.clear();
+        webSessionsRef.current.clear();
+        setDirtyNoteTitles({});
+        setImageByCard({});
+        setStagedQuoteByCard({});
+        setStagedSourceByCard({});
+        setActiveCardId('');
+        setPendingWebJump(null);
+        setPendingMenu(null);
+        setAskMenuRect(null);
+        setHoverPreview(null);
+        void platform.studyWeb?.releaseAll().catch(() => undefined);
         setStudio(defaultStudioState(courseKey));
-        setStudioLoadBlocked(message(err));
-        setSaveState('blocked');
-      },
-    );
+        setActiveDoc(initialDoc ?? courseDocs[0]);
+      }
+
+      if (result !== 'resumed') {
+        setSaveError('');
+        setStudioLoadBlocked('');
+      }
+      if (isPagesDemo) {
+        setStudio(defaultStudioState(courseKey));
+        setSaveState('local-only');
+        return;
+      }
+      setLoadedKey('');
+      void Promise.resolve(studioWrites.pending(courseKey)).then(() =>
+        api<StudioState>('/api/studio/load', 'POST', { courseId: courseKey })).then(
+        (loaded) => {
+          if (!active || !session.accepts(loadToken)) return;
+          setStudio((prev) => {
+            if (prev.courseId !== courseKey || prev.cards.length === 0) return loaded;
+            const loadedIds = new Set(loaded.cards.map((c) => c.id));
+            const extra = prev.cards.filter((c) => !loadedIds.has(c.id));
+            return extra.length > 0 ? { ...loaded, cards: [...loaded.cards, ...extra] } : loaded;
+          });
+          setLoadedKey(courseKey);
+          setSaveState('saved');
+        },
+        (err) => {
+          if (!active || !session.accepts(loadToken)) return;
+          // Non-destructive guard: NEVER silently reset to empty and overwrite an incompatible/unreadable file!
+          setStudio(defaultStudioState(courseKey));
+          setStudioLoadBlocked(message(err));
+          setSaveState('blocked');
+        },
+      );
+    }, (err) => {
+      if (!active) return;
+      // The session remains on the old course and retains its drafts/images/cards for retry.
+      setSaveError(message(err));
+    });
     return () => { active = false; };
-  }, [courseKey, flushPendingSave, resetStreams]);
+  }, [courseKey, courseSwitchAttempt, session, flushPendingSave, resetStreams]);
 
   // Ensure initial fallback doc is selected on first mount if activeDoc is unset
   useEffect(() => {
@@ -256,13 +277,6 @@ export default function StudyStudio({
       setActiveDoc(courseDocs[0]);
     }
   }, [activeDoc, courseDocs]);
-
-  // Clean up live WebContentsViews, pending saves, and active streams on StudyStudio unmount
-  useEffect(() => () => {
-    flushPendingSave();
-    abortAllStreams();
-    void platform.studyWeb?.releaseAll().catch(() => undefined);
-  }, [flushPendingSave, abortAllStreams]);
 
   const dismissPendingMenu = useCallback((cancelled: boolean) => {
     setPendingMenu((prev) => {
@@ -693,8 +707,16 @@ export default function StudyStudio({
     onExit();
   }
 
-  if (!isPagesDemo && !studioLoadBlocked && loadedKey !== courseKey) {
-    return <div className="studio-shell"><p role="status">正在读取画布…</p>
+  const courseSwitchIncomplete = session.courseKey !== courseKey;
+  if (!isPagesDemo && (courseSwitchIncomplete || (!studioLoadBlocked && loadedKey !== courseKey))) {
+    return <div className="studio-shell">
+      {courseSwitchIncomplete && saveError
+        ? <p role="alert">画布保存失败，尚未切换课程。{saveError}</p>
+        : <p role="status">正在读取画布…</p>}
+      {courseSwitchIncomplete && saveError && <button type="button" onClick={() => {
+        setSaveError('');
+        setCourseSwitchAttempt((attempt) => attempt + 1);
+      }}>重试保存并继续</button>}
       <button type="button" onClick={handleRequestExit}>返回课程</button></div>;
   }
 

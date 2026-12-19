@@ -1,9 +1,10 @@
-import { useCallback, useRef, useState, type RefObject } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import type { Chat, Provider, ReasoningEffort } from '../../../shared/ai.ts';
 import { buildTitlePrompt, deriveCardTitle, type StudioState } from '../../../shared/studio.ts';
 import { message } from '../../services/api.ts';
 import { recordAiTiming } from '../ai/streamTiming.ts';
 import { readChatStream } from '../ai/readChatStream.ts';
+import type { StudioSession, StudioSessionToken } from './studioSession.ts';
 
 async function streamStudioChat(chat: Chat, signal: AbortSignal, onTextSoFar: (full: string) => void): Promise<string> {
   const started = performance.now();
@@ -21,12 +22,12 @@ async function streamStudioChat(chat: Chat, signal: AbortSignal, onTextSoFar: (f
   return readChatStream(response.body, onTextSoFar);
 }
 
-export function useCardStreams({ provider, model, reasoningEffort, aiReady, activeCourseKeyRef, updateStudio, setAiMenuOpen }: {
+export function useCardStreams({ provider, model, reasoningEffort, aiReady, session, updateStudio, setAiMenuOpen }: {
   provider: Provider;
   model: string;
   reasoningEffort?: ReasoningEffort;
   aiReady: boolean;
-  activeCourseKeyRef: RefObject<string>;
+  session: StudioSession;
   updateStudio: (update: (state: StudioState) => StudioState, immediate?: boolean) => void;
   setAiMenuOpen: (open: boolean) => void;
 }) {
@@ -51,7 +52,7 @@ export function useCardStreams({ provider, model, reasoningEffort, aiReady, acti
 
   // Model-written title for the first answer; a failed request keeps the locally derived title.
   const requestModelTitle = useCallback(
-    async (cardId: string, question: string, answer: string, runCourseKey: string) => {
+    async (cardId: string, question: string, answer: string, run: StudioSessionToken) => {
       const ctrl = new AbortController();
       titleRuns.current.add(ctrl);
       try {
@@ -60,11 +61,11 @@ export function useCardStreams({ provider, model, reasoningEffort, aiReady, acti
           ctrl.signal,
           () => {},
         );
-        if (ctrl.signal.aborted || activeCourseKeyRef.current !== runCourseKey) return;
+        if (ctrl.signal.aborted || !session.accepts(run)) return;
         const title = deriveCardTitle(raw);
         if (!title) return;
         updateStudio(
-          (prev) => (prev.courseId !== runCourseKey ? prev : {
+          (prev) => (prev.courseId !== run.courseKey ? prev : {
             ...prev,
             cards: prev.cards.map((c) => (c.id === cardId && !c.userTitled ? { ...c, title, updatedAt: Date.now() } : c)),
           }),
@@ -76,17 +77,19 @@ export function useCardStreams({ provider, model, reasoningEffort, aiReady, acti
         titleRuns.current.delete(ctrl);
       }
     },
-    [provider, model, updateStudio, activeCourseKeyRef],
+    [provider, model, updateStudio, session],
   );
 
   const runCardStream = useCallback(
     async (cardId: string, messagesToSend: Chat['input'], image?: string) => {
+      const run = session.capture();
+      if (!session.accepts(run)) return;
       if (!aiReady) {
         setErrorByCard((prev) => ({ ...prev, [cardId]: '请先在顶栏点击模型按钮连接 ChatGPT 套餐或 API 密钥。' }));
         setAiMenuOpen(true);
         return;
       }
-      const runCourseKey = activeCourseKeyRef.current;
+      const runCourseKey = run.courseKey;
       activeRuns.current.get(cardId)?.abort();
       const ctrl = new AbortController();
       activeRuns.current.set(cardId, ctrl);
@@ -107,11 +110,11 @@ export function useCardStreams({ provider, model, reasoningEffort, aiReady, acti
           },
           ctrl.signal,
           (partial) => {
-            if (activeCourseKeyRef.current !== runCourseKey) return;
+            if (ctrl.signal.aborted || activeRuns.current.get(cardId) !== ctrl || !session.accepts(run)) return;
             setStreamingByCard((prev) => ({ ...prev, [cardId]: partial }));
           },
         );
-        if (activeCourseKeyRef.current !== runCourseKey || ctrl.signal.aborted) return;
+        if (ctrl.signal.aborted || activeRuns.current.get(cardId) !== ctrl || !session.accepts(run)) return;
         updateStudio(
           (prev) => (prev.courseId !== runCourseKey ? prev : {
             ...prev,
@@ -133,7 +136,7 @@ export function useCardStreams({ provider, model, reasoningEffort, aiReady, acti
         );
         if (!messagesToSend.some((m) => m.role === 'assistant')) {
           const question = [...messagesToSend].reverse().find((m) => m.role === 'user')?.content ?? '';
-          void requestModelTitle(cardId, question, reply, runCourseKey);
+          void requestModelTitle(cardId, question, reply, run);
         }
         if (image) {
           setImageByCard((prev) => {
@@ -143,12 +146,12 @@ export function useCardStreams({ provider, model, reasoningEffort, aiReady, acti
           });
         }
       } catch (err) {
-        if (!ctrl.signal.aborted && activeCourseKeyRef.current === runCourseKey) {
+        if (!ctrl.signal.aborted && session.accepts(run)) {
           setErrorByCard((prev) => ({ ...prev, [cardId]: message(err) }));
         }
       } finally {
         if (activeRuns.current.get(cardId) === ctrl) activeRuns.current.delete(cardId);
-        if (activeCourseKeyRef.current === runCourseKey) {
+        if (session.accepts(run)) {
           setStreamingByCard((prev) => {
             const next = { ...prev };
             delete next[cardId];
@@ -157,7 +160,7 @@ export function useCardStreams({ provider, model, reasoningEffort, aiReady, acti
         }
       }
     },
-    [aiReady, provider, model, reasoningEffort, updateStudio, setAiMenuOpen, activeCourseKeyRef, requestModelTitle],
+    [aiReady, provider, model, reasoningEffort, updateStudio, setAiMenuOpen, session, requestModelTitle],
   );
 
   return {

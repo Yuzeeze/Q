@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { workspaceSchema } from '../../shared/workspace.ts';
 import type { Workspace } from '../../shared/workspace.ts';
 import { ApiError, loadWorkspace, message, saveWorkspace } from './api.ts';
-import type { WorkspaceSnapshot } from './api.ts';
+import type { ClientWorkspaceSnapshot } from './api.ts';
 import { useBeforeUnloadWarning } from './useBeforeUnloadWarning.ts';
 
 type SaveReason = 'changes' | 'course-navigation' | 'page-navigation';
@@ -13,12 +13,12 @@ type SaveJob = {
 };
 
 export function useWorkspace() {
-  const [snapshot, setSnapshot] = useState<WorkspaceSnapshot>();
+  const [snapshot, setSnapshot] = useState<ClientWorkspaceSnapshot>();
   const [draft, setDraft] = useState<Workspace>();
   const [error, setError] = useState('');
   const [conflict, setConflict] = useState(false);
   const [savingReason, setSavingReason] = useState<SaveReason>();
-  const savedSnapshotRef = useRef<WorkspaceSnapshot>(undefined);
+  const savedSnapshotRef = useRef<ClientWorkspaceSnapshot>(undefined);
   const busy = useRef(false);
   const failed = useRef(false);
   const conflicted = useRef(false);

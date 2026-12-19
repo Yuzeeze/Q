@@ -7,7 +7,7 @@ import test from 'node:test';
 import { chromium } from 'playwright-core';
 import { createApp } from '../server/app.ts';
 import type { SecurityAuditEvent } from '../server/app.ts';
-import { acquireInstanceLock, InstanceLockError } from '../server/instanceLock.ts';
+import { acquireDataDirectoryLock, DataDirectoryLockError } from '../server/dataDirectoryLock.ts';
 import { createStore } from '../server/store.ts';
 import { transformKey } from '../server/windowsSecrets.ts';
 import { createPlatformAdapter, sanitizeExternalUrl } from '../src/platform/adapter.ts';
@@ -40,13 +40,13 @@ test('single-writer instance lock prevents duplicate writers and recovers stale 
     const store = createStore(dir);
     await store.load();
 
-    const first = await acquireInstanceLock(dir, { mode: 'desktop', port: 5173, appVersion: '0.1.0', schemaVersion: 1 });
+    const first = await acquireDataDirectoryLock(dir, { mode: 'desktop', port: 5173, appVersion: '0.1.0', schemaVersion: 1 });
     await first.updatePort(55123);
 
     // Second live instance must be rejected
     await assert.rejects(
-      () => acquireInstanceLock(dir, { mode: 'web', port: 5173, appVersion: '0.1.0', schemaVersion: 1 }),
-      (error: unknown) => error instanceof InstanceLockError && error.code === 'instance_already_running' && error.holder?.port === 55123,
+      () => acquireDataDirectoryLock(dir, { mode: 'web', port: 5173, appVersion: '0.1.0', schemaVersion: 1 }),
+      (error: unknown) => error instanceof DataDirectoryLockError && error.code === 'instance_already_running' && error.holder?.port === 55123,
     );
 
     await first.release();
@@ -62,7 +62,7 @@ test('single-writer instance lock prevents duplicate writers and recovers stale 
       startedAt: new Date(Date.now() - 60_000).toISOString(),
     }));
 
-    const recovered = await acquireInstanceLock(dir, { mode: 'desktop', port: 55124, appVersion: '0.1.0', schemaVersion: 1 });
+    const recovered = await acquireDataDirectoryLock(dir, { mode: 'desktop', port: 55124, appVersion: '0.1.0', schemaVersion: 1 });
     assert.equal(recovered.recoveredStaleLock, true);
     assert.ok(recovered.backupPath, 'expected a pre-recovery workspace backup');
 

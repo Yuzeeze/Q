@@ -8,7 +8,7 @@ import type { Home } from '../../../shared/home.ts';
 import { Dialog } from '../../components/Dialog.tsx';
 import { isPagesDemo, message } from '../../services/api.ts';
 import { ReaderAssistant } from '../ai/ReaderAssistant.tsx';
-import type { AssistantJumpTarget, IncomingAiPayload } from '../ai/Assistant.tsx';
+import type { AssistantJumpTarget, IncomingAiPayload } from '../ai/contracts.ts';
 import { prepareImage } from '../ai/images.ts';
 import { SelectionMenu, type SelectionMenuAnchor } from '../ai/SelectionMenu.tsx';
 import { extractSelectionWithTex } from '../ai/selectionTex.ts';

@@ -3,8 +3,8 @@ import { fileURLToPath } from 'node:url';
 import { access, readFile } from 'node:fs/promises';
 import { SCHEMA_VERSION } from '../shared/workspace.ts';
 import { createApp } from './app.ts';
-import { acquireInstanceLock, InstanceLockError } from './instanceLock.ts';
-import type { RuntimeMode } from './instanceLock.ts';
+import { acquireDataDirectoryLock, DataDirectoryLockError } from './dataDirectoryLock.ts';
+import type { RuntimeMode } from './dataDirectoryLock.ts';
 
 const host = '127.0.0.1';
 const projectDirectory = fileURLToPath(new URL('..', import.meta.url));
@@ -34,12 +34,12 @@ if (!dev) {
   });
 }
 
-let instanceLock: Awaited<ReturnType<typeof acquireInstanceLock>>;
+let dataDirectoryLock: Awaited<ReturnType<typeof acquireDataDirectoryLock>>;
 const defaultDataDir = resolve(projectDirectory, 'data');
 const configuredLegacyPort = process.env.MLW_LEGACY_PROBE_PORT ? Number(process.env.MLW_LEGACY_PROBE_PORT) : undefined;
 const legacyProbePort = configuredLegacyPort ?? (dataDirectory === defaultDataDir ? 5173 : undefined);
 try {
-  instanceLock = await acquireInstanceLock(dataDirectory, {
+  dataDirectoryLock = await acquireDataDirectoryLock(dataDirectory, {
     mode: runtimeMode,
     port,
     appVersion,
@@ -47,7 +47,7 @@ try {
     legacyProbePort,
   });
 } catch (error) {
-  if (error instanceof InstanceLockError) {
+  if (error instanceof DataDirectoryLockError) {
     console.error(error.message);
     if (process.execArgv.some((flag) => flag.startsWith('--watch-'))) process.kill(process.ppid);
     process.exit(2);
@@ -55,8 +55,8 @@ try {
   throw error;
 }
 
-if (instanceLock.recoveredStaleLock) {
-  console.warn('检测到上次异常退出遗留的数据锁，已自动恢复' + (instanceLock.backupPath ? '并备份至 ' + instanceLock.backupPath : '') + '。');
+if (dataDirectoryLock.recoveredStaleLock) {
+  console.warn('检测到上次异常退出遗留的数据锁，已自动恢复' + (dataDirectoryLock.backupPath ? '并备份至 ' + dataDirectoryLock.backupPath : '') + '。');
 }
 
 const origin = 'http://' + host + ':' + port;
@@ -79,7 +79,7 @@ async function shutdown(exitCode = 0) {
     await viteServer?.close().catch(() => undefined);
     await app.close().catch(() => undefined);
   } finally {
-    await instanceLock.release().catch(() => undefined);
+    await dataDirectoryLock.release().catch(() => undefined);
   }
   process.exit(exitCode);
 }
@@ -92,7 +92,7 @@ try {
   apiAddress = await app.listen({ host, port: dev ? 0 : port });
   const bound = app.server.address();
   const actualPort = bound && typeof bound === 'object' ? bound.port : port;
-  await instanceLock.updatePort(dev ? port : actualPort);
+  await dataDirectoryLock.updatePort(dev ? port : actualPort);
 
   if (dev) {
     const { createServer: createProbe } = await import('node:net');
@@ -104,7 +104,7 @@ try {
     if (occupied) {
       console.log('My Learning Workspace · ' + origin + ' 已在运行，本次启动退出。');
       await app.close();
-      await instanceLock.release();
+      await dataDirectoryLock.release();
       if (process.execArgv.some((flag) => flag.startsWith('--watch-'))) process.kill(process.ppid);
       process.exit(0);
     }
@@ -131,7 +131,7 @@ try {
   }
 } catch (error) {
   await app.close().catch(() => undefined);
-  await instanceLock.release().catch(() => undefined);
+  await dataDirectoryLock.release().catch(() => undefined);
   throw error;
 }
 

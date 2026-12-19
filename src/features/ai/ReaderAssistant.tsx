@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { isPagesDemo } from '../../services/api.ts';
 import { SplitHandle, useSplitWidth } from './SplitHandle.tsx';
-import type { AssistantProps } from './Assistant.tsx';
+import type { AssistantProps } from './contracts.ts';
 
 const Assistant = lazy(() => import('./Assistant.tsx'));
 

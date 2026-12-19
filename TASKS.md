@@ -6,7 +6,9 @@
 
 ## Completed
 
-- 性能优化与复测见 docs/PERFORMANCE.md。保留本机加密与现有格式，按课程合并保存，优化导航、卡片首屏、AI 首段和阅读器。新增 npm run perf 和 npm run perf:soak。Electron 启动耗时仍超目标。
+- 建立架构清理前基线提交6b37216；拆分AI跨组件契约，明确ClientWorkspaceSnapshot、课程Studio session与数据目录锁命名，将桌面安全验收移出生产主入口，并按行为重命名Stage测试。当前入口和不变量见docs/ENGINEERING_HANDOFF.md。
+
+- 性能优化与复测见 docs/PERFORMANCE.md。保留本机加密与现有格式，按课程合并保存，优化导航、卡片首屏、AI 首段和阅读器。真实生产对照中关闭360后一次启动为2930 ms，但余量仅70 ms，仍需多轮复测。
 
 - 精读画布关闭与删除分离。放大窗 × 返回画布，问答和便签用闭眼图标隐藏并可撤销，侧栏和卡片共用删除确认。未发文字仅在当前课程画布会话内保留。构建和 Edge 交互回归通过。并发全测两轮各 164/166，进程互斥复测通过，两个 Electron 视频用例串行复测通过。
 

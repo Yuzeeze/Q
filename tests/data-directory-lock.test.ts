@@ -9,14 +9,14 @@ import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import {
-  acquireInstanceLock,
-  InstanceLockError,
+  acquireDataDirectoryLock,
+  DataDirectoryLockError,
   isProcessAlive,
   probeLegacyWebInstance,
-} from '../server/instanceLock.ts';
+} from '../server/dataDirectoryLock.ts';
 import { createStore } from '../server/store.ts';
 
-const lockModuleUrl = pathToFileURL(resolve('server', 'instanceLock.ts')).href;
+const lockModuleUrl = pathToFileURL(resolve('server', 'dataDirectoryLock.ts')).href;
 
 async function withTempDir(fn: (dir: string) => Promise<void>) {
   const dir = await mkdtemp(join(tmpdir(), 'mlw-lock-s11-'));
@@ -29,10 +29,10 @@ async function withTempDir(fn: (dir: string) => Promise<void>) {
 
 function spawnLockWorker(dataDir: string, mode: 'desktop' | 'web', holdMs: number) {
   const script = `
-    import { acquireInstanceLock, InstanceLockError } from ${JSON.stringify(lockModuleUrl)};
+    import { acquireDataDirectoryLock, DataDirectoryLockError } from ${JSON.stringify(lockModuleUrl)};
     import { setTimeout as delay } from 'node:timers/promises';
     try {
-      const lock = await acquireInstanceLock(${JSON.stringify(dataDir)}, {
+      const lock = await acquireDataDirectoryLock(${JSON.stringify(dataDir)}, {
         mode: ${JSON.stringify(mode)},
         port: 55100 + Math.floor(Math.random() * 1000),
         appVersion: '0.1.0',
@@ -43,7 +43,7 @@ function spawnLockWorker(dataDir: string, mode: 'desktop' | 'web', holdMs: numbe
       await lock.release();
       process.exit(0);
     } catch (err) {
-      if (err instanceof InstanceLockError) {
+      if (err instanceof DataDirectoryLockError) {
         console.log('REJECTED:' + JSON.stringify({ pid: process.pid, code: err.code, holderPid: err.holder?.pid ?? null }));
         process.exit(2);
       }
@@ -140,7 +140,7 @@ test('force-killing a live lock holder leaves stale lock that next instance reco
     assert.equal(orphaned.pid, victimPid);
 
     // Next instance MUST recover cleanly and take a pre-recovery workspace backup
-    const recovered = await acquireInstanceLock(dir, {
+    const recovered = await acquireDataDirectoryLock(dir, {
       mode: 'desktop',
       port: 55199,
       appVersion: '0.1.0',
@@ -256,7 +256,7 @@ test('PID reuse detection recovers lock when OS reassigns stale PID to a differe
       }), 'utf8');
 
       // Acquire using REAL OS inspection (no mock!) -> MUST detect PID reuse and recover!
-      const recovered = await acquireInstanceLock(dir, {
+      const recovered = await acquireDataDirectoryLock(dir, {
         mode: 'desktop',
         port: 55112,
         appVersion: '0.1.0',
@@ -289,7 +289,7 @@ test('PID reuse detection recovers lock when OS reassigns stale PID to a differe
         processName: 'node',
       }), 'utf8');
 
-      const recoveredNewer = await acquireInstanceLock(dir, {
+      const recoveredNewer = await acquireDataDirectoryLock(dir, {
         mode: 'desktop',
         port: 55114,
         appVersion: '0.1.0',
@@ -312,14 +312,14 @@ test('PID reuse detection recovers lock when OS reassigns stale PID to a differe
       }), 'utf8');
 
       await assert.rejects(
-        () => acquireInstanceLock(dir, {
+        () => acquireDataDirectoryLock(dir, {
           mode: 'desktop',
           port: 55116,
           appVersion: '0.1.0',
           schemaVersion: 1,
           inspectProcess: async () => undefined,
         }),
-        (err: unknown) => err instanceof InstanceLockError && err.holder?.pid === newerPid,
+        (err: unknown) => err instanceof DataDirectoryLockError && err.holder?.pid === newerPid,
       );
     } finally {
       newerNode.kill();
@@ -352,22 +352,22 @@ test('new desktop/web detects pre-Stage-1 legacy web server lacking server.lock 
       assert.equal(probe.detected, true);
       assert.equal(probe.revision, snap.revision);
 
-      // 2) acquireInstanceLock MUST refuse startup when legacyProbePort points to legacy Q backend on same data dir
+      // 2) acquireDataDirectoryLock MUST refuse startup when legacyProbePort points to legacy Q backend on same data dir
       await assert.rejects(
-        () => acquireInstanceLock(dir, {
+        () => acquireDataDirectoryLock(dir, {
           mode: 'desktop',
           port: 0,
           appVersion: '0.1.0',
           schemaVersion: 1,
           legacyProbePort: legacyPort,
         }),
-        (err: unknown) => err instanceof InstanceLockError && err.message.includes('旧版网页端'),
+        (err: unknown) => err instanceof DataDirectoryLockError && err.message.includes('旧版网页端'),
       );
 
       // 3) Different dataDirectory MUST NOT falsely trigger legacy conflict
       await withTempDir(async (otherDir) => {
         await createStore(otherDir).load();
-        const otherLock = await acquireInstanceLock(otherDir, {
+        const otherLock = await acquireDataDirectoryLock(otherDir, {
           mode: 'desktop',
           port: 0,
           appVersion: '0.1.0',
@@ -385,7 +385,7 @@ test('new desktop/web detects pre-Stage-1 legacy web server lacking server.lock 
       await new Promise<void>((r) => unrelatedServer.listen(0, '127.0.0.1', r));
       const unrelatedPort = (unrelatedServer.address() as { port: number }).port;
       try {
-        const lock = await acquireInstanceLock(dir, {
+        const lock = await acquireDataDirectoryLock(dir, {
           mode: 'desktop',
           port: 0,
           appVersion: '0.1.0',

@@ -1,7 +1,7 @@
 import { lazy, Suspense, useMemo, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { PanelLeftClose, PanelLeftOpen, Search, Volume2 } from 'lucide-react';
 import type { AiAnchor } from '../shared/ai.ts';
-import type { StudioDocumentRef } from './features/studio/StudyStudio.tsx';
+import type { StudioDocumentRef } from './features/studio/studioDocuments.ts';
 import { ambientAudio } from './services/ambientAudio.ts';
 import type { AmbientSoundId } from './services/ambientAudio.ts';
 import { defaultAppearance, resolveEffectiveAppearance } from '../shared/appearance.ts';

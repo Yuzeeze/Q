@@ -60,12 +60,12 @@ const extrasSchema = appearanceSchema.pick({ dialogTransparency: true, dialogTin
 type AppearanceExtras = Pick<Workspace['appearance'], 'dialogTransparency' | 'dialogTint' | 'liquidGlass'>;
 
 /** Client-only appearance capabilities and fallback status, outside the persisted Snapshot. */
-export type WorkspaceSnapshot = Snapshot & {
+export type ClientWorkspaceSnapshot = Snapshot & {
   supportsAppearanceExtras: boolean;
   appearanceExtrasTemporary?: boolean;
 };
 
-function readSnapshot(value: unknown): WorkspaceSnapshot {
+function readSnapshot(value: unknown): ClientWorkspaceSnapshot {
   const snapshot = snapshotSchema.parse(value);
   // The parsed schema fills in defaults, so capability detection uses the actual response.
   const appearance = (value as { workspace: { appearance?: object } }).workspace.appearance;
@@ -76,7 +76,7 @@ function readSnapshot(value: unknown): WorkspaceSnapshot {
   };
 }
 
-function withExtras(snapshot: WorkspaceSnapshot, extras: AppearanceExtras): WorkspaceSnapshot {
+function withExtras(snapshot: ClientWorkspaceSnapshot, extras: AppearanceExtras): ClientWorkspaceSnapshot {
   const { dialogTransparency, dialogTint, liquidGlass } = extras;
   return {
     ...snapshot,
@@ -87,7 +87,7 @@ function withExtras(snapshot: WorkspaceSnapshot, extras: AppearanceExtras): Work
   };
 }
 
-export async function loadWorkspace(): Promise<WorkspaceSnapshot> {
+export async function loadWorkspace(): Promise<ClientWorkspaceSnapshot> {
   const snapshot = readSnapshot(await api('/api/workspace'));
   const { dialogTransparency, dialogTint, liquidGlass } = snapshot.workspace.appearance;
   if (dialogTransparency !== null || dialogTint !== null || liquidGlass) return snapshot;
@@ -99,7 +99,7 @@ export async function loadWorkspace(): Promise<WorkspaceSnapshot> {
   return snapshot;
 }
 
-export async function saveWorkspace(workspace: Workspace, previous: WorkspaceSnapshot): Promise<WorkspaceSnapshot> {
+export async function saveWorkspace(workspace: Workspace, previous: ClientWorkspaceSnapshot): Promise<ClientWorkspaceSnapshot> {
   const { dialogTransparency, dialogTint, liquidGlass, ...legacyAppearance } = workspace.appearance;
   const payload = previous.supportsAppearanceExtras ? workspace : { ...workspace, appearance: legacyAppearance };
   const snapshot = readSnapshot(await api('/api/workspace', 'PUT', { workspace: payload, revision: previous.revision }));

@@ -11,7 +11,7 @@ const execFileAsync = promisify(execFile);
 
 export type RuntimeMode = 'web' | 'dev' | 'desktop';
 
-export type InstanceLockInfo = {
+export type DataDirectoryLockInfo = {
   token: string;
   pid: number;
   port: number;
@@ -34,26 +34,26 @@ export type ProcessIdentity = {
  */
 export type InspectProcessFn = (pid: number) => Promise<ProcessIdentity | null | undefined>;
 
-export class InstanceLockError extends AppError {
-  readonly holder: Partial<InstanceLockInfo> | null;
+export class DataDirectoryLockError extends AppError {
+  readonly holder: Partial<DataDirectoryLockInfo> | null;
 
-  constructor(message: string, holder: Partial<InstanceLockInfo> | null) {
+  constructor(message: string, holder: Partial<DataDirectoryLockInfo> | null) {
     super(409, 'instance_already_running', message);
     this.holder = holder;
   }
 }
 
-export type InstanceLockHandle = {
+export type DataDirectoryLockHandle = {
   readonly lockPath: string;
   readonly recoveredStaleLock: boolean;
   readonly staleRecoveryReason: string | null;
   readonly backupPath: string | null;
-  readonly info: InstanceLockInfo;
+  readonly info: DataDirectoryLockInfo;
   updatePort: (port: number) => Promise<void>;
   release: () => Promise<void>;
 };
 
-export type AcquireInstanceLockOptions = {
+export type AcquireDataDirectoryLockOptions = {
   mode: RuntimeMode;
   port: number;
   appVersion: string;
@@ -122,7 +122,7 @@ export async function inspectOsProcess(pid: number): Promise<ProcessIdentity | n
 }
 
 export async function checkLockHolderAlive(
-  existing: Partial<InstanceLockInfo>,
+  existing: Partial<DataDirectoryLockInfo>,
   inspectProcess: InspectProcessFn = inspectOsProcess,
 ): Promise<{ alive: boolean; reason: string }> {
   if (!isProcessAlive(existing.pid)) {
@@ -254,12 +254,12 @@ export async function createWorkspaceBackup(dataDirectory: string, reason: strin
   return target;
 }
 
-async function readLockInfo(lockPath: string): Promise<Partial<InstanceLockInfo> | null> {
+async function readLockInfo(lockPath: string): Promise<Partial<DataDirectoryLockInfo> | null> {
   const raw = await readFile(lockPath, 'utf8').catch(() => null);
   if (raw === null) return null;
   try {
     const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? (parsed as Partial<InstanceLockInfo>) : null;
+    return parsed && typeof parsed === 'object' ? (parsed as Partial<DataDirectoryLockInfo>) : null;
   } catch {
     return null;
   }
@@ -317,7 +317,7 @@ async function withRecoveryGate<T>(dataDirectory: string, fn: () => Promise<T>):
         continue;
       }
       if (Date.now() >= deadline) {
-        throw new InstanceLockError('另一实例正在恢复数据目录锁，请稍后重试。', null);
+        throw new DataDirectoryLockError('另一实例正在恢复数据目录锁，请稍后重试。', null);
       }
       await delay(20 + Math.floor(Math.random() * 35));
     }
@@ -331,26 +331,26 @@ async function withRecoveryGate<T>(dataDirectory: string, fn: () => Promise<T>):
   }
 }
 
-function buildAlreadyRunningError(existing: Partial<InstanceLockInfo>): InstanceLockError {
+function buildAlreadyRunningError(existing: Partial<DataDirectoryLockInfo>): DataDirectoryLockError {
   const portHint = typeof existing.port === 'number' && existing.port > 0 ? `（端口 ${existing.port}）` : '';
   const modeHint = existing.mode ? `[${existing.mode}]` : '';
-  return new InstanceLockError(
+  return new DataDirectoryLockError(
     `同一数据目录已有 Q 后端实例正在运行${modeHint} PID=${existing.pid}${portHint}。为防止并发写入覆盖数据，请先关闭已有实例再启动。`,
     existing,
   );
 }
 
-export async function acquireInstanceLock(
+export async function acquireDataDirectoryLock(
   dataDirectory: string,
-  meta: AcquireInstanceLockOptions,
-): Promise<InstanceLockHandle> {
+  meta: AcquireDataDirectoryLockOptions,
+): Promise<DataDirectoryLockHandle> {
   await mkdir(dataDirectory, { recursive: true });
 
   // Detect pre-Stage-1 legacy web server lacking server.lock support on the same dataDirectory
   if (typeof meta.legacyProbePort === 'number' && meta.legacyProbePort > 0) {
     const legacy = await probeLegacyWebInstance(meta.legacyProbePort, dataDirectory);
     if (legacy.detected) {
-      throw new InstanceLockError(
+      throw new DataDirectoryLockError(
         `检测到旧版网页端 Q 后端正在端口 ${legacy.port} 运行并使用同一数据目录（旧版不识别 server.lock）。为防止并发写入损坏数据，请先关闭旧版网页端再启动。`,
         { mode: 'web', port: legacy.port, pid: 0 },
       );
@@ -359,7 +359,7 @@ export async function acquireInstanceLock(
 
   const lockPath = join(dataDirectory, 'server.lock');
   const inspectProcess = meta.inspectProcess ?? inspectOsProcess;
-  const info: InstanceLockInfo = {
+  const info: DataDirectoryLockInfo = {
     token: randomUUID(),
     pid: process.pid,
     port: meta.port,
@@ -406,7 +406,7 @@ export async function acquireInstanceLock(
       } else {
         const lockStat = await stat(lockPath).catch(() => null);
         if (lockStat && Date.now() - lockStat.mtimeMs < CORRUPT_LOCK_GRACE_MS) {
-          throw new InstanceLockError('另一实例正在启动并锁定数据目录，请稍后重试。', null);
+          throw new DataDirectoryLockError('另一实例正在启动并锁定数据目录，请稍后重试。', null);
         }
         staleRecoveryReason = 'corrupt_or_empty_lock';
       }
@@ -417,7 +417,7 @@ export async function acquireInstanceLock(
       acquired = await tryAtomicCreateLock(lockPath, serialized);
       if (!acquired) {
         const winner = await readLockInfo(lockPath);
-        throw new InstanceLockError('数据目录已被另一个新启动的实例锁定。', winner);
+        throw new DataDirectoryLockError('数据目录已被另一个新启动的实例锁定。', winner);
       }
     });
   }

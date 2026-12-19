@@ -27,7 +27,7 @@ import {
   type Chat,
   type Provider,
 } from '../../../shared/ai.ts';
-import type { FileLocation } from '../../../shared/actions.ts';
+import type { AssistantProps } from './contracts.ts';
 import { platform } from '../../platform/adapter.ts';
 import { api, message, testAiConnection } from '../../services/api.ts';
 import {
@@ -46,35 +46,6 @@ const sites: Record<Provider, string> = {
   chatgpt: 'https://chatgpt.com/',
   deepseek: 'https://chat.deepseek.com/',
   gemini: 'https://gemini.google.com/',
-};
-
-export interface IncomingAiPayload {
-  id: number;
-  text?: string;
-  image?: string;
-  anchor?: AiAnchor;
-}
-
-export interface AssistantJumpTarget {
-  id: number;
-  provider?: Provider;
-  threadId?: string;
-  turnIndex?: number;
-}
-
-export type AssistantProps = {
-  close: () => void;
-  quote?: () => Promise<string | { text: string; anchor?: AiAnchor }>;
-  insert?: (text: string) => void;
-  pageImage?: () => HTMLCanvasElement | null;
-  onStartCrop?: () => void;
-  cropping?: boolean;
-  incoming?: IncomingAiPayload;
-  courseContext?: { id: string; name: string };
-  sourceLocation?: FileLocation;
-  onJumpAnchor?: (anchor: AiAnchor) => void;
-  jumpTarget?: AssistantJumpTarget;
-  onAnchorsChanged?: (anchors: AiAnchor[]) => void;
 };
 
 type Props = AssistantProps;
