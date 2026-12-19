@@ -5,6 +5,44 @@ export interface InlineHighlightSpec {
   preview?: string;
 }
 
+const ANCHOR_BADGE_STYLE_ID = 'q-studio-anchor-badge-style';
+
+const ANCHOR_BADGE_CSS = `
+mark.studio-mark[data-anchor-num]::after,
+.katex.studio-mark-katex[data-anchor-num]::after {
+  content: attr(data-anchor-num);
+  display: inline-block;
+  margin-left: 2px;
+  padding: 0 3.5px;
+  min-width: 13px;
+  height: 13px;
+  line-height: 13px;
+  border-radius: 999px;
+  background: #556B2F;
+  color: #ffffff;
+  font-size: 9px;
+  font-weight: 700;
+  font-style: normal;
+  text-align: center;
+  vertical-align: super;
+  letter-spacing: 0;
+  pointer-events: none;
+  user-select: none;
+}
+.katex.studio-mark-katex[data-anchor-num]::after {
+  margin-left: 1px;
+}
+`;
+
+function ensureAnchorBadgeStyle() {
+  if (typeof document === 'undefined' || !document.head) return;
+  if (document.getElementById(ANCHOR_BADGE_STYLE_ID)) return;
+  const style = document.createElement('style');
+  style.id = ANCHOR_BADGE_STYLE_ID;
+  style.textContent = ANCHOR_BADGE_CSS;
+  document.head.appendChild(style);
+}
+
 function unwrapExistingMarks(container: HTMLElement) {
   const existing = Array.from(container.querySelectorAll('mark.studio-mark'));
   for (const mark of existing) {
@@ -14,13 +52,38 @@ function unwrapExistingMarks(container: HTMLElement) {
     parent.removeChild(mark);
     parent.normalize();
   }
-  const katexMarked = Array.from(container.querySelectorAll<HTMLElement>('.katex[data-card-id]'));
+  const katexMarked = Array.from(container.querySelectorAll<HTMLElement>('.katex[data-card-id], .katex.studio-mark-katex'));
   for (const el of katexMarked) {
     el.removeAttribute('data-card-id');
     el.removeAttribute('data-preview');
+    el.removeAttribute('data-anchor-num');
     el.classList.remove('studio-mark-katex');
     el.style.removeProperty('--mark-color');
   }
+}
+
+function assignDocumentAnchorOrder(container: HTMLElement): Record<string, number> {
+  const mounted = Array.from(container.querySelectorAll<HTMLElement>('[data-card-id]'));
+  mounted.sort((a, b) => {
+    if (a === b) return 0;
+    const pos = a.compareDocumentPosition(b);
+    if (pos & Node.DOCUMENT_POSITION_FOLLOWING) return -1;
+    if (pos & Node.DOCUMENT_POSITION_PRECEDING) return 1;
+    return 0;
+  });
+  const orderMap: Record<string, number> = {};
+  let nextNumber = 1;
+  for (const el of mounted) {
+    const cardId = el.dataset.cardId;
+    if (!cardId) continue;
+    let num = orderMap[cardId];
+    if (!num) {
+      num = nextNumber++;
+      orderMap[cardId] = num;
+    }
+    el.dataset.anchorNum = String(num);
+  }
+  return orderMap;
 }
 
 function cleanTexQuery(raw: string): string {
@@ -36,11 +99,13 @@ function cleanTexQuery(raw: string): string {
 /**
  * Apply non-destructive colored inline highlights inside rendered Markdown / QA answer DOM.
  * Supports both normal prose text nodes and rendered KaTeX formulas via `<annotation>`.
+ * Returns a map of cardId -> 1-based document reading-order anchor number.
  */
-export function applyDomHighlights(container: HTMLElement | null, specs: InlineHighlightSpec[]) {
-  if (!container) return;
+export function applyDomHighlights(container: HTMLElement | null, specs: InlineHighlightSpec[]): Record<string, number> {
+  if (!container) return {};
   unwrapExistingMarks(container);
-  if (!specs.length) return;
+  if (!specs.length) return {};
+  ensureAnchorBadgeStyle();
 
   for (const spec of specs) {
     const rawQuote = spec.quote.trim();
@@ -136,6 +201,8 @@ export function applyDomHighlights(container: HTMLElement | null, specs: InlineH
       }
     }
   }
+
+  return assignDocumentAnchorOrder(container);
 }
 
 export function findMarkedCard(target: EventTarget | null): { cardId: string; preview?: string } | null {

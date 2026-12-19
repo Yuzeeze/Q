@@ -58,14 +58,21 @@ function getRunner() {
       else job.resolve(parsed.data);
     }
 
-    const timeout = window.setTimeout(() => {
+    function fail(message: string) {
       window.removeEventListener('message', receive);
       frame.remove();
       runner = undefined;
-      reject(new Error('无法连接插件沙箱。'));
-    }, 3000);
+      reject(new Error(message));
+    }
+    // Electron can take over 3s just to load a cold sandbox. Start the
+    // handshake deadline only once the document can receive messages.
+    let timeout = window.setTimeout(() => fail('插件沙箱加载超时。'), 15000);
     window.addEventListener('message', receive);
-    frame.addEventListener('load', () => frame.contentWindow?.postMessage({ type: 'hello' }, '*'));
+    frame.addEventListener('load', () => {
+      window.clearTimeout(timeout);
+      timeout = window.setTimeout(() => fail('无法连接插件沙箱。'), 3000);
+      frame.contentWindow?.postMessage({ type: 'hello' }, '*');
+    }, { once: true });
     document.body.append(frame);
   });
   return runner;

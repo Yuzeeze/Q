@@ -53,6 +53,8 @@ export const studioCardSchema = z.strictObject({
   model: z.string().max(200),
   templateId: z.string().min(1).max(80),
   title: z.string().trim().min(1).max(120),
+  /** Set once the user renames the card; auto-titling after an answer must never overwrite it. */
+  userTitled: z.boolean().optional(),
   color: z.string().regex(/^#[0-9a-fA-F]{6}$/),
   source: studioSourceSchema,
   extraSources: z.array(studioSourceSchema).max(8).optional(),
@@ -215,6 +217,55 @@ export function formatMediaTimestamp(sec?: number | null): string {
   const s = total % 60;
   const pad = (n: number) => String(n).padStart(2, '0');
   return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+}
+
+const AUTO_TITLE_MAX = 30;
+const TITLE_QUESTION_MAX = 600;
+const TITLE_ANSWER_MAX = 2000;
+
+function clipAutoTitle(text: string): string {
+  const clean = text
+    .replace(/^\s*(?:[-*+]\s+|\d+[.)]\s+|>\s*)/, '')
+    .replace(/[*_`~]+/g, '')
+    .replace(/\s+#+\s*$/, '')
+    .replace(/^["“「『](.*)["”」』]$/, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return clean.length > AUTO_TITLE_MAX ? `${clean.slice(0, AUTO_TITLE_MAX).trim()}…` : clean;
+}
+
+/**
+ * Normalizes a title candidate (model reply or local fallback): the first Markdown heading, else
+ * the first meaningful line outside code fences, stripped of markers, quotes and length.
+ */
+export function deriveCardTitle(reply: string): string {
+  let inFence = false;
+  let fallback = '';
+  for (const raw of reply.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (/^(```|~~~)/.test(line)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    const heading = /^#{1,6}\s+(.+)$/.exec(line);
+    if (heading) return clipAutoTitle(heading[1]);
+    if (!fallback) fallback = line;
+  }
+  return clipAutoTitle(fallback);
+}
+
+/**
+ * Prompt for model-generated card titles. Sends only the visible question/answer text (already free
+ * of local paths and URLs by construction) and asks for a bare title.
+ */
+export function buildTitlePrompt(question: string, answer: string): string {
+  return [
+    '请为下面这段问答拟一个简短标题：不超过 16 个字，只输出标题本身，不要引号、句号或任何解释。',
+    `【问题】\n${question.trim().slice(0, TITLE_QUESTION_MAX)}`,
+    `【回答】\n${answer.trim().slice(0, TITLE_ANSWER_MAX)}`,
+  ].join('\n\n');
 }
 
 /**

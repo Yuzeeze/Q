@@ -155,6 +155,7 @@ export default function PdfViewer({
   // Render PDF Canvas + Official PDF.js TextLayer
   useEffect(() => {
     let done = false;
+    let prefetch: number | undefined;
     let renderTask: RenderTask | undefined;
     let textLayerTask: TextLayer | undefined;
     const host = canvasHost.current;
@@ -213,6 +214,15 @@ export default function PdfViewer({
         await textLayerTask.render();
         if (done) return;
         textHost.replaceChildren(layerEl);
+        // Ask PDF.js for metadata only. Never allocate offscreen page canvases.
+        if (typeof window.requestIdleCallback === 'function' && !document.hidden) {
+          prefetch = requestIdleCallback(() => {
+            if (done || document.hidden) return;
+            for (const n of [number + 1, number - 1]) {
+              if (n >= 1 && n <= pdf.numPages) void pdf.getPage(n).catch(() => undefined);
+            }
+          });
+        }
       } finally {
         if (displayedCanvas.current !== canvas) releaseCanvas(canvas);
         entry.cleanup();
@@ -221,6 +231,7 @@ export default function PdfViewer({
 
     return () => {
       done = true;
+      if (prefetch !== undefined) cancelIdleCallback(prefetch);
       renderTask?.cancel();
       textLayerTask?.cancel();
     };

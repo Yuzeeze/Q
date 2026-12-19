@@ -18,7 +18,7 @@ export function useWorkspace() {
   const [error, setError] = useState('');
   const [conflict, setConflict] = useState(false);
   const [savingReason, setSavingReason] = useState<SaveReason>();
-  const current = useRef<WorkspaceSnapshot>(undefined);
+  const savedSnapshotRef = useRef<WorkspaceSnapshot>(undefined);
   const busy = useRef(false);
   const failed = useRef(false);
   const conflicted = useRef(false);
@@ -30,8 +30,8 @@ export function useWorkspace() {
     setSavingReason('changes');
     setError('');
     try {
-      current.current = await loadWorkspace();
-      setSnapshot(current.current);
+      savedSnapshotRef.current = await loadWorkspace();
+      setSnapshot(savedSnapshotRef.current);
       setDraft(undefined);
       failed.current = false;
       conflicted.current = false;
@@ -52,27 +52,32 @@ export function useWorkspace() {
     busy.current = true;
     try {
       for (let job = queue.current.shift(); job; job = queue.current.shift()) {
-        const base = current.current!;
+        const base = savedSnapshotRef.current!;
         setSavingReason(job.reason);
         setError('');
         let attemptedSave = false;
+        let attempted: Workspace | undefined;
         try {
           const next = job.update(base.workspace);
           if (next !== base.workspace) {
-            const checked = workspaceSchema.safeParse(next);
+            // Only navigation transforms change an existing identifier. The server
+            // still validates and version-checks every write.
+            const checked = job.reason === 'changes' ? workspaceSchema.safeParse(next) : { success: true as const, data: next };
             if (!checked.success) {
               const issue = checked.error.issues[0];
               throw new Error(issue.path.join('.') + ' · ' + issue.message);
             }
-            setDraft(checked.data);
+            if (job.reason === 'changes') setDraft(checked.data);
+            attempted = checked.data;
             attemptedSave = true;
-            current.current = await saveWorkspace(checked.data, base);
-            setSnapshot(current.current);
-            if (current.current.appearanceExtrasTemporary) setError('浏览器无法保存外观设置。本次外观调整仅在当前页面有效。');
+            savedSnapshotRef.current = await saveWorkspace(checked.data, base);
+            setSnapshot(savedSnapshotRef.current);
+            if (savedSnapshotRef.current.appearanceExtrasTemporary) setError('浏览器无法保存外观设置。本次外观调整仅在当前页面有效。');
           }
           setDraft(undefined);
           job.resolve(true);
         } catch (failure) {
+          if (attempted) setDraft(attempted);
           conflicted.current = failure instanceof ApiError && failure.code === 'stale_revision';
           failed.current = attemptedSave || conflicted.current;
           setConflict(conflicted.current);
@@ -88,7 +93,7 @@ export function useWorkspace() {
   }, []);
 
   const commitTransform = useCallback((update: SaveJob['update'], reason: SaveReason = 'changes') => {
-    if (!current.current || conflicted.current || failed.current) return Promise.resolve(false);
+    if (!savedSnapshotRef.current || conflicted.current || failed.current) return Promise.resolve(false);
     return new Promise<boolean>((resolve) => {
       if (reason !== 'changes') {
         const previous = queue.current.findIndex((job) => job.reason === reason);

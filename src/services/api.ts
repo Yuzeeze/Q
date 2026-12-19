@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { AiModel, Provider } from '../../shared/ai.ts';
 import { appearanceSchema } from '../../shared/appearance.ts';
 import { rootSchema } from '../../shared/files.ts';
 import type { RootGrant } from '../../shared/files.ts';
@@ -58,6 +59,7 @@ const extrasKey = 'mlw-appearance-extras';
 const extrasSchema = appearanceSchema.pick({ dialogTransparency: true, dialogTint: true, liquidGlass: true }).extend({ revision: z.uuid() });
 type AppearanceExtras = Pick<Workspace['appearance'], 'dialogTransparency' | 'dialogTint' | 'liquidGlass'>;
 
+/** Client-only appearance capabilities and fallback status, outside the persisted Snapshot. */
 export type WorkspaceSnapshot = Snapshot & {
   supportsAppearanceExtras: boolean;
   appearanceExtrasTemporary?: boolean;
@@ -116,6 +118,13 @@ export async function saveWorkspace(workspace: Workspace, previous: WorkspaceSna
     // The server already saved other changes. Keep its new revision even if the browser blocks local storage.
     return { ...merged, appearanceExtrasTemporary: true };
   }
+}
+
+export async function testAiConnection(
+  provider: Provider,
+  key?: string,
+): Promise<{ ok: boolean; latencyMs: number; models: AiModel[] }> {
+  return await api('/api/ai/test', 'POST', key ? { provider, key } : { provider });
 }
 
 export function message(error: unknown): string {

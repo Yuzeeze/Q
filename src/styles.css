@@ -1103,6 +1103,9 @@ dialog .panel { margin-bottom: 0; box-shadow: none; background: color-mix(in srg
 .note-editor .cm-editor .cm-activeLine, .note-editor .cm-editor .cm-activeLineGutter { background: var(--accent-soft); }
 .note-editor .cm-editor .cm-content, .note-editor .cm-editor .cm-gutterElement { caret-color: var(--text); }
 .markdown-preview { padding: 14px; overflow-wrap: anywhere; }
+/* Task-list checkboxes must not inherit the global full-width input rule, or they stretch and force a horizontal scrollbar */
+.markdown-preview input[type="checkbox"],
+.markdown-preview input[type="radio"] { width: auto; min-width: 0; vertical-align: middle; }
 .comparison { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .comparison pre { padding: 8px; max-height: 19rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 .pdf-viewport { position: relative; }
@@ -1132,7 +1135,7 @@ dialog .panel { margin-bottom: 0; box-shadow: none; background: color-mix(in srg
 @media (max-width: 490px) {
   .app-header { column-gap: 7px; padding-inline: 10px; }
   .brand { gap: 6px; }
-  .brand-mark { display: none; }
+  .brand-mark { flex-basis: 24px; width: 24px; height: 24px; }
   .appearance-presets { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .appearance-fields { grid-template-columns: minmax(0, 1fr); }
 }

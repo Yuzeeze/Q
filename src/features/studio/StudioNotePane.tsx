@@ -36,24 +36,112 @@ function cardPreviewText(card: StudioCard): string {
   return lastAssistant?.content.replace(/[#*`$>]/g, '').trim() || card.title;
 }
 
+const CONTEXT_BLOCK_SELECTOR = 'p, li, blockquote, pre, td, th, h1, h2, h3, h4, h5, h6, .katex-display';
+const STEM_BLOCK_RE = /^(?:例\s*\d|例题|定理|引理|命题|推论|定义|证明|习题|解\s*[（(]|Example\b|Theorem\b|Lemma\b|Proposition\b|Definition\b|Proof\b|Problem\b|Exercise\b)/i;
+const CONTEXT_BLOCK_TAGS = new Set([
+  'P', 'DIV', 'LI', 'UL', 'OL', 'BLOCKQUOTE', 'PRE', 'TABLE', 'THEAD', 'TBODY', 'TR', 'TD', 'TH',
+  'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'SECTION', 'ARTICLE', 'FIGCAPTION', 'DT', 'DD',
+]);
+
+/**
+ * Extracts clean plain text from a rendered Markdown block, replacing KaTeX nodes with their
+ * original TeX annotation (`$...$` / `$$...$$`) and skipping MathML/HTML duplicates.
+ */
+export function extractCleanBlockText(el: Element): string {
+  const readAnnotation = (katex: Element) =>
+    katex.querySelector('annotation[encoding="application/x-tex"]')?.textContent?.trim() ?? '';
+
+  const walk = (node: Node): string => {
+    if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? '';
+    if (node.nodeType !== Node.ELEMENT_NODE) return '';
+    const element = node as Element;
+    const tag = element.tagName;
+    if (tag === 'SCRIPT' || tag === 'STYLE') return '';
+    if (element.classList.contains('katex-html') || element.classList.contains('studio-anchor-badge')) return '';
+    if (element.classList.contains('katex-display')) {
+      const tex = readAnnotation(element);
+      if (tex) return `$$${tex}$$`;
+    } else if (element.classList.contains('katex')) {
+      const tex = readAnnotation(element);
+      if (tex) return `$${tex}$`;
+    } else if (element.classList.contains('katex-mathml')) {
+      return '';
+    }
+    if (tag === 'BR') return '\n';
+    const inner = Array.from(element.childNodes).map(walk).join('');
+    return CONTEXT_BLOCK_TAGS.has(tag) ? `\n${inner}\n` : inner;
+  };
+
+  const raw = walk(el).replace(/\r\n?/g, '\n');
+  if (el.tagName === 'PRE') return raw.trim();
+  return raw
+    .replace(/[ \t]+/g, ' ')
+    .replace(/ *\n */g, '\n')
+    .replace(/\n{2,}/g, '\n')
+    .trim();
+}
+
 function surroundingContextFromSelection(selection: Selection, container: HTMLElement): { context: string; heading?: string } {
-  const startNode = selection.rangeCount ? selection.getRangeAt(0).startContainer : selection.anchorNode;
+  const range = selection.rangeCount ? selection.getRangeAt(0) : null;
+  const startNode = range ? range.startContainer : selection.anchorNode;
   const startEl = startNode instanceof Element ? startNode : startNode?.parentElement;
-  const block = startEl?.closest('p, li, blockquote, pre, td, th, h1, h2, h3, h4, h5, h6');
-  const parts: string[] = [];
-  if (block?.previousElementSibling?.textContent?.trim()) {
-    parts.push(block.previousElementSibling.textContent.trim());
+  const block = startEl?.closest<Element>(CONTEXT_BLOCK_SELECTOR) ?? null;
+
+  // Smart backtrack: collect up to 10 preceding sibling blocks (<= 1500 chars), stopping right after
+  // including a heading or a stem/theorem/example block so the full problem statement enters context.
+  const before: string[] = [];
+  if (block) {
+    let prev: Element | null = block.previousElementSibling;
+    let prevBudget = 1500;
+    let prevCount = 0;
+    while (prev && prevCount < 10 && prevBudget > 0) {
+      const text = extractCleanBlockText(prev);
+      prevCount++;
+      if (text) {
+        const isHeading = /^H[1-6]$/.test(prev.tagName);
+        const isStem = STEM_BLOCK_RE.test(text.replace(/\s+/g, ' ').trim());
+        if (text.length > prevBudget) {
+          before.unshift(text.slice(-prevBudget));
+          prevBudget = 0;
+        } else {
+          before.unshift(text);
+          prevBudget -= text.length;
+        }
+        if (isHeading || isStem) break;
+      }
+      prev = prev.previousElementSibling;
+    }
   }
-  if (block?.textContent?.trim()) {
-    parts.push(block.textContent.trim());
+
+  const current = block ? extractCleanBlockText(block) : '';
+
+  // Forward fill: up to 2 adjacent sibling blocks (<= 500 chars) so trailing sub-questions are not cut mid-sentence.
+  const after: string[] = [];
+  if (block) {
+    let next: Element | null = block.nextElementSibling;
+    let nextBudget = 500;
+    let nextCount = 0;
+    while (next && nextCount < 2 && nextBudget > 0) {
+      const text = extractCleanBlockText(next);
+      nextCount++;
+      if (text) {
+        if (text.length > nextBudget) {
+          after.push(text.slice(0, nextBudget));
+          nextBudget = 0;
+        } else {
+          after.push(text);
+          nextBudget -= text.length;
+        }
+      }
+      next = next.nextElementSibling;
+    }
   }
-  if (block?.nextElementSibling?.textContent?.trim()) {
-    parts.push(block.nextElementSibling.textContent.trim());
-  }
+
   const headings = Array.from(container.querySelectorAll('h1, h2, h3, h4, h5, h6'));
   const heading = startNode
     ? headings.findLast((h) => h.contains(startNode) || !!(h.compareDocumentPosition(startNode) & Node.DOCUMENT_POSITION_FOLLOWING))?.textContent?.trim().slice(0, 160)
     : undefined;
+  const parts = [...before, current, ...after].filter(Boolean);
   return {
     context: parts.join('\n\n').slice(0, 2600),
     heading,
@@ -71,6 +159,7 @@ export function StudioNotePane({
   onSelectAsk,
   onOpenCard,
   onHoverPreview,
+  onAnchorOrderChange,
 }: {
   location: FileLocation;
   title: string;
@@ -82,6 +171,7 @@ export function StudioNotePane({
   onSelectAsk: (payload: { rect: DOMRect; source: StudioSource }) => void;
   onOpenCard: (cardId: string) => void;
   onHoverPreview: (info: { text: string; x: number; y: number } | null) => void;
+  onAnchorOrderChange?: (orderMap: Record<string, number>) => void;
 }) {
   const [loaded, setLoaded] = useState<NoteDocument>();
   const [draft, setDraft] = useState(sessionState?.draft ?? '');
@@ -100,8 +190,16 @@ export function StudioNotePane({
   initialSessionRef.current = sessionState;
   const onSessionRef = useRef(onSessionChange);
   onSessionRef.current = onSessionChange;
+  const onAnchorOrderChangeRef = useRef(onAnchorOrderChange);
+  onAnchorOrderChangeRef.current = onAnchorOrderChange;
   const dirty = !!loaded && draft !== loaded.text;
 
+  const locateTimer = useRef<number | undefined>(undefined);
+  const flashTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => {
+    window.clearTimeout(locateTimer.current);
+    window.clearTimeout(flashTimer.current);
+  }, []);
   const docHighlights = useMemo<InlineHighlightSpec[]>(
     () =>
       cards
@@ -118,6 +216,7 @@ export function StudioNotePane({
   // Load Markdown note while preserving any unsaved session draft & scroll position
   useEffect(() => {
     let active = true;
+    const abort = new AbortController();
     const saved = initialSessionRef.current;
     setError('');
     setFeedback('');
@@ -125,7 +224,7 @@ export function StudioNotePane({
     setEditing(saved?.editing ?? false);
     scrollTopRef.current = saved?.scrollTop ?? 0;
     restoredScrollRef.current = false;
-    void loadNote(location).then(
+    void loadNote(location, abort.signal).then(
       (doc) => {
         if (!active) return;
         setLoaded(doc);
@@ -143,7 +242,7 @@ export function StudioNotePane({
         if (active) setError(message(err));
       },
     );
-    return () => { active = false; };
+    return () => { active = false; abort.abort(); };
   }, [location.rootId, location.path]);
 
   // Restore reading scroll position AFTER loaded Markdown DOM has actually committed
@@ -205,11 +304,17 @@ export function StudioNotePane({
 
   // Apply non-destructive inline highlights in reading view
   useEffect(() => {
-    if (editing || !previewRef.current) return;
+    if (editing || !previewRef.current) {
+      if (editing) onAnchorOrderChangeRef.current?.({});
+      return;
+    }
     const article = previewRef.current.querySelector<HTMLElement>('.markdown-preview');
-    const raf = window.requestAnimationFrame(() => applyDomHighlights(article, docHighlights));
+    const raf = window.requestAnimationFrame(() => {
+      const orderMap = applyDomHighlights(article, docHighlights);
+      onAnchorOrderChangeRef.current?.(orderMap);
+    });
     return () => window.cancelAnimationFrame(raf);
-  }, [editing, draft, docHighlights]);
+  }, [editing, loaded, draft, docHighlights]);
 
   async function handleSave() {
     if (!loaded || !dirty || !loaded.writable || conflicted) return;
@@ -259,7 +364,8 @@ export function StudioNotePane({
     },
     locateSource: (source: StudioSource) => {
       setEditing(false);
-      window.setTimeout(() => {
+      window.clearTimeout(locateTimer.current);
+      locateTimer.current = window.setTimeout(() => {
         const container = previewRef.current;
         if (!container) return;
         const mark = container.querySelector<HTMLElement>(`[data-card-id="${CSS.escape(source.parentCardId ?? '')}"]`);
@@ -272,11 +378,13 @@ export function StudioNotePane({
         const hit = (needle && blocks.find((b) => (b.textContent ?? '').replace(/\s+/g, ' ').toLowerCase().includes(needle)))
           || (source.heading ? blocks.find((b) => b.textContent?.trim() === source.heading) : undefined);
         if (hit) {
+          container.querySelector('.q-anchor-flash')?.classList.remove('q-anchor-flash');
           hit.scrollIntoView({ behavior: 'smooth', block: 'center' });
           hit.classList.remove('q-anchor-flash');
           void hit.offsetWidth;
           hit.classList.add('q-anchor-flash');
-          window.setTimeout(() => hit.classList.remove('q-anchor-flash'), 2400);
+          window.clearTimeout(flashTimer.current);
+          flashTimer.current = window.setTimeout(() => hit.classList.remove('q-anchor-flash'), 2400);
         }
       }, 60);
     },

@@ -1,21 +1,16 @@
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { memo, useMemo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties } from 'react';
-import {
-  ArrowRight, BookOpen, CalendarDays, CheckCircle2, ChevronDown, ChevronUp, Cloud, CloudDrizzle, CloudFog,
-  CloudLightning, CloudMoon, CloudRain, CloudSnow, CloudSun, LayoutGrid, ListTodo,
-  MoonStar, PencilLine, RefreshCw, Settings2, Sun, Sunrise, Sunset, Volume2, VolumeX, Wind,
-} from 'lucide-react';
+import { ArrowRight, BookOpen, CalendarDays, CheckCircle2, Cloud, CloudDrizzle, CloudFog, CloudLightning, CloudMoon, CloudRain, CloudSnow, CloudSun, LayoutGrid, ListTodo, MoonStar, PencilLine, RefreshCw, Settings2, Sun, Sunrise, Sunset, Volume2, VolumeX, Wind } from 'lucide-react';
 import { ambientAudio, ambientSoundIds } from '../../services/ambientAudio.ts';
 import type { AmbientSoundId } from '../../services/ambientAudio.ts';
-import { defaultHomeGrid, defaultWelcomeWeather, getHomeLayout, getHomePages, isHomeWidgetId, learningAge, localDay, MAX_HABITS, MAX_HOME_PAGE_CARDS, pluginHomeId, weatherConditions } from '../../../shared/home.ts';
-import type { Home, HomeCardId, HomeCardInstance, HomeGridSettings, HomeInstanceId, HomePageConfig, WeatherCondition, WelcomeWeather } from '../../../shared/home.ts';
+import { defaultHomeGrid, getHomeLayout, getHomePages, isHomeWidgetId, learningAge, localDay, MAX_HOME_PAGE_CARDS, pluginHomeId } from '../../../shared/home.ts';
+import type { Home, HomeCardId, HomeCardInstance, HomeGridSettings, HomeInstanceId, HomePageConfig, WeatherCondition } from '../../../shared/home.ts';
 import { HomePageTabs } from './HomePageTabs.tsx';
 import { useHomeHistory } from './useHomeHistory.ts';
 import { builtinPlugins, pluginIntentAllowed, pluginMissingBuiltins, pluginSupportsSlot } from '../../../shared/plugins.ts';
 import type { InstalledPlugin, PluginBannerChip, PluginIntent, PluginLibrary } from '../../../shared/plugins.ts';
 import type { Course, Workspace } from '../../../shared/workspace.ts';
 import { Dialog } from '../../components/Dialog.tsx';
-import { useSlidingPill } from '../../components/useSlidingPill.ts';
 import { isPagesDemo, message } from '../../services/api.ts';
 import { onCardSpotlightMove } from '../../services/useCardSpotlight.ts';
 import { FocusCard } from './FocusCard.tsx';
@@ -31,11 +26,12 @@ import type { HomeWidgetConfigs } from '../../../shared/homeWidgets.ts';
 import { extraHomeCards } from './homeWidgetRegistry.tsx';
 import { applyWeatherToSky, formatMinuteClock, getWelcomeSky, localMinuteOfDay, resolveSkyBoundaries } from './welcomeSky.ts';
 import type { SkyPhase, SkyTimeOptions, SolarSchedule } from './welcomeSky.ts';
-import { fetchExtendedWeather, formatTemperature, useWelcomeWeather, weatherConditionMeta } from './welcomeWeather.ts';
-import { WeatherSourceFields } from './WeatherSourceFields.tsx';
+import { formatTemperature, useWelcomeWeather, weatherConditionMeta } from './welcomeWeather.ts';
 import { WeatherPopover } from './WeatherPopover.tsx';
-import { WelcomeWallpaperFields } from './WelcomeWallpaperFields.tsx';
 import { wallpaperImageUrl } from '../../services/fileApi.ts';
+import { WeatherSkyEffects as WeatherLayer } from './WeatherSkyEffects.tsx';
+import { HomeForm, type SettingsTarget, type BannerPluginChanges } from './HomeForm.tsx';
+export type { BannerPluginChanges } from './HomeForm.tsx';
 import './home.css';
 
 const skyIcons: Record<SkyPhase, typeof Sunrise> = {
@@ -68,126 +64,7 @@ const weatherIcons: Record<WeatherCondition, typeof Sun> = {
   wind: Wind,
 };
 
-const rainDrops = [
-  { left: 5, delay: -0.4, duration: 2.1, height: 34, width: 1.15, opacity: 0.56 },
-  { left: 11, delay: -1.5, duration: 1.65, height: 46, width: 1.5, opacity: 0.78 },
-  { left: 17, delay: -0.9, duration: 2.25, height: 28, width: 1.1, opacity: 0.48 },
-  { left: 23, delay: -1.8, duration: 1.75, height: 42, width: 1.45, opacity: 0.72 },
-  { left: 29, delay: -0.2, duration: 2.05, height: 32, width: 1.15, opacity: 0.54 },
-  { left: 36, delay: -1.2, duration: 1.6, height: 48, width: 1.5, opacity: 0.8 },
-  { left: 42, delay: -2.0, duration: 2.2, height: 30, width: 1.1, opacity: 0.5 },
-  { left: 49, delay: -0.6, duration: 1.7, height: 44, width: 1.45, opacity: 0.74 },
-  { left: 55, delay: -1.6, duration: 2.15, height: 34, width: 1.15, opacity: 0.56 },
-  { left: 62, delay: -0.3, duration: 1.55, height: 50, width: 1.55, opacity: 0.82 },
-  { left: 68, delay: -1.3, duration: 2.1, height: 30, width: 1.1, opacity: 0.52 },
-  { left: 74, delay: -0.8, duration: 1.7, height: 44, width: 1.45, opacity: 0.76 },
-  { left: 80, delay: -1.9, duration: 2.2, height: 32, width: 1.15, opacity: 0.54 },
-  { left: 86, delay: -0.5, duration: 1.6, height: 46, width: 1.5, opacity: 0.78 },
-  { left: 91, delay: -1.4, duration: 2.0, height: 36, width: 1.2, opacity: 0.6 },
-  { left: 96, delay: -1.0, duration: 1.8, height: 40, width: 1.35, opacity: 0.68 },
-  // Extra layer shown for heavyRain and storm
-  { left: 8, delay: -0.7, duration: 1.25, height: 52, width: 1.6, opacity: 0.82 },
-  { left: 20, delay: -1.1, duration: 1.15, height: 54, width: 1.55, opacity: 0.8 },
-  { left: 33, delay: -0.35, duration: 1.3, height: 48, width: 1.5, opacity: 0.76 },
-  { left: 45, delay: -0.95, duration: 1.1, height: 56, width: 1.65, opacity: 0.86 },
-  { left: 58, delay: -0.15, duration: 1.25, height: 50, width: 1.55, opacity: 0.8 },
-  { left: 71, delay: -0.8, duration: 1.15, height: 54, width: 1.6, opacity: 0.84 },
-  { left: 83, delay: -0.5, duration: 1.2, height: 52, width: 1.55, opacity: 0.8 },
-  { left: 94, delay: -1.05, duration: 1.3, height: 46, width: 1.45, opacity: 0.74 },
-] as const;
-
-const snowFlakes = [
-  { left: 6, delay: -1.2, duration: 8.6, size: 5.2, drift: 16, opacity: 0.84 },
-  { left: 13, delay: -4.8, duration: 9.8, size: 3.8, drift: -12, opacity: 0.68 },
-  { left: 20, delay: -2.5, duration: 7.9, size: 6.0, drift: 18, opacity: 0.9 },
-  { left: 27, delay: -6.1, duration: 10.4, size: 4.0, drift: -14, opacity: 0.7 },
-  { left: 34, delay: -0.9, duration: 8.2, size: 5.4, drift: 14, opacity: 0.84 },
-  { left: 41, delay: -3.7, duration: 9.4, size: 3.6, drift: -10, opacity: 0.64 },
-  { left: 48, delay: -5.4, duration: 7.6, size: 6.4, drift: 20, opacity: 0.92 },
-  { left: 55, delay: -1.8, duration: 10.2, size: 4.4, drift: -16, opacity: 0.76 },
-  { left: 62, delay: -4.2, duration: 8.8, size: 5.5, drift: 14, opacity: 0.86 },
-  { left: 69, delay: -2.9, duration: 9.1, size: 4.2, drift: -12, opacity: 0.72 },
-  { left: 76, delay: -6.6, duration: 8.4, size: 5.8, drift: -15, opacity: 0.88 },
-  { left: 82, delay: -0.5, duration: 9.6, size: 4.0, drift: 12, opacity: 0.7 },
-  { left: 88, delay: -3.3, duration: 7.8, size: 6.2, drift: -18, opacity: 0.9 },
-  { left: 94, delay: -7.1, duration: 10.6, size: 3.8, drift: 10, opacity: 0.68 },
-  { left: 38, delay: -7.8, duration: 8.9, size: 4.8, drift: 14, opacity: 0.78 },
-  { left: 66, delay: -1.4, duration: 9.3, size: 4.6, drift: -14, opacity: 0.76 },
-] as const;
-
-const starPoints = [
-  { left: 46, top: 20, delay: -1.1, duration: 4.1, size: 3.2, glint: false },
-  { left: 54, top: 34, delay: -0.6, duration: 3.8, size: 4.0, glint: true },
-  { left: 61, top: 18, delay: -2.1, duration: 4.6, size: 2.8, glint: false },
-  { left: 67, top: 44, delay: -3.2, duration: 4.3, size: 3.0, glint: false },
-  { left: 72, top: 24, delay: -1.4, duration: 3.4, size: 4.4, glint: true },
-  { left: 78, top: 38, delay: -3.0, duration: 5.0, size: 3.0, glint: false },
-  { left: 83, top: 17, delay: -0.9, duration: 4.1, size: 3.6, glint: false },
-  { left: 88, top: 32, delay: -2.5, duration: 4.4, size: 4.2, glint: true },
-  { left: 93, top: 22, delay: -1.7, duration: 3.9, size: 2.8, glint: false },
-  { left: 95, top: 48, delay: -0.3, duration: 4.8, size: 3.2, glint: false },
-] as const;
-
-function WeatherSkyEffects({ condition, phase }: { condition: WeatherCondition; phase: SkyPhase }) {
-  const { atmosphere } = weatherConditionMeta[condition];
-  if (atmosphere === 'rain' || atmosphere === 'storm') {
-    const heavy = condition !== 'rain';
-    const drops = heavy ? rainDrops : rainDrops.slice(0, 16);
-    return <div className="welcome-weather-layer welcome-weather-rain" data-intensity={heavy ? 'heavy' : 'light'}>
-      {atmosphere === 'storm' && <span className="welcome-weather-flash" />}
-      {drops.map((drop, index) => <i key={index} style={{
-        left: `${drop.left}%`,
-        width: `${drop.width}px`,
-        height: `${drop.height}px`,
-        opacity: drop.opacity,
-        animationDelay: `${drop.delay}s`,
-        animationDuration: `${heavy ? (drop.duration * 0.78).toFixed(2) : drop.duration}s`,
-      }} />)}
-    </div>;
-  }
-  if (atmosphere === 'snow') {
-    return <div className="welcome-weather-layer welcome-weather-snow">
-      {snowFlakes.map((flake, index) => <i key={index} style={{
-        left: `${flake.left}%`,
-        width: `${flake.size}px`,
-        height: `${flake.size}px`,
-        opacity: flake.opacity,
-        animationDelay: `${flake.delay}s`,
-        animationDuration: `${flake.duration}s`,
-        '--snow-drift': `${flake.drift}px`,
-      } as CSSProperties} />)}
-    </div>;
-  }
-  if (atmosphere === 'cloudy' || atmosphere === 'fog') {
-    return <div className="welcome-weather-layer welcome-weather-mist" data-density={atmosphere}>
-      <span className="welcome-mist-band welcome-mist-a" />
-      <span className="welcome-mist-band welcome-mist-b" />
-      <span className="welcome-mist-band welcome-mist-c" />
-    </div>;
-  }
-  if (atmosphere === 'wind') {
-    return <div className="welcome-weather-layer welcome-weather-wind">
-      <i className="welcome-wind-a" />
-      <i className="welcome-wind-b" />
-      <i className="welcome-wind-c" />
-      <i className="welcome-wind-d" />
-    </div>;
-  }
-  if (condition === 'clear' && (phase === 'evening' || phase === 'night')) {
-    return <div className="welcome-weather-layer welcome-weather-stars">
-      {starPoints.map((star, index) => <i key={index} data-glint={star.glint ? 'true' : undefined} style={{
-        left: `${star.left}%`,
-        top: `${star.top}%`,
-        width: `${star.size}px`,
-        height: `${star.size}px`,
-        animationDelay: `${star.delay}s`,
-        animationDuration: `${star.duration}s`,
-      }} />)}
-    </div>;
-  }
-  return null;
-}
-
+const WeatherSkyEffects = memo(WeatherLayer);
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' });
 const timeFormat = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 
@@ -207,366 +84,6 @@ function greeting(now: Date, solar?: SolarSchedule) {
   return '晚上好';
 }
 
-type SettingsTarget = 'all' | 'welcome' | 'habits';
-
-export type BannerPluginChanges = {
-  builtinToggles: Partial<Record<'sky' | 'weather' | 'ambient', boolean>>;
-  packageUpdates: { id: string; enabled: boolean; showOnBanner: boolean }[];
-  bannerOrder: string[];
-};
-
-function HomeForm({ home, target, plugins, bannerChips, managePlugins, inspectPlugin, close, submit, roots }: {
-  home: Home; target: SettingsTarget;
-  plugins: PluginLibrary;
-  bannerChips: Record<string, PluginBannerChip | null>;
-  managePlugins: () => void;
-  inspectPlugin: (id: string, tab: 'panel' | 'settings') => void;
-  close: () => void;
-  submit: (next: Home, pluginChanges?: BannerPluginChanges) => Promise<boolean>;
-  roots: HomeWidgetContext['roots'];
-}) {
-  const [name, setName] = useState(home.name);
-  const [clock, setClock] = useState(home.welcome?.clock ?? true);
-  const [courseCount, setCourseCount] = useState(home.welcome?.courseCount ?? true);
-  const [showSeconds, setShowSeconds] = useState(home.welcome?.showSeconds ?? false);
-  const [showGoal, setShowGoal] = useState(home.welcome?.showGoal ?? false);
-  const [showLearningAge, setShowLearningAge] = useState(home.welcome?.showLearningAge ?? false);
-  const [learningSince, setLearningSince] = useState(home.welcome?.learningSince ?? '');
-  const [draftSkyEnabled, setDraftSkyEnabled] = useState(() => !plugins.disabledBuiltins.includes('sky'));
-  const [draftWeatherPluginEnabled, setDraftWeatherPluginEnabled] = useState(() => !plugins.disabledBuiltins.includes('weather'));
-  const [draftAmbientEnabled, setDraftAmbientEnabled] = useState(() => !plugins.disabledBuiltins.includes('ambient'));
-  const bannerPackages = plugins.packages.filter((pkg) => pluginSupportsSlot(pkg.manifest, 'banner'));
-  const packageById = new Map(bannerPackages.map((pkg) => [pkg.manifest.id, pkg]));
-  const [bannerState, setBannerState] = useState(() => bannerPackages.map((pkg) => ({
-    id: pkg.manifest.id,
-    enabled: pkg.enabled,
-    showOnBanner: pkg.showOnBanner ?? true,
-  })));
-  const effectiveDisabledBuiltins = Array.from(new Set([
-    ...plugins.disabledBuiltins.filter((id) => id !== 'sky' && id !== 'weather' && id !== 'ambient'),
-    ...(draftSkyEnabled ? [] : ['sky' as const]),
-    ...(draftWeatherPluginEnabled ? [] : ['weather' as const]),
-    ...(draftAmbientEnabled ? [] : ['ambient' as const]),
-  ]));
-  const activeBannerRows = bannerState.filter((item) => {
-    const pkg = packageById.get(item.id);
-    return !!pkg && item.enabled && pluginMissingBuiltins(pkg.manifest, effectiveDisabledBuiltins).length === 0;
-  });
-  const enabledBannerCount = activeBannerRows.length;
-  const shownBannerCount = activeBannerRows.filter((item) => item.showOnBanner).length;
-  const [wallpaper, setWallpaper] = useState({
-    wallpaper: home.welcome?.wallpaper, wallpaperOpacity: home.welcome?.wallpaperOpacity, wallpaperTint: home.welcome?.wallpaperTint,
-  });
-  const [weather, setWeather] = useState<WelcomeWeather>(() => ({
-    ...defaultWelcomeWeather,
-    mode: isPagesDemo ? 'manual' : defaultWelcomeWeather.mode,
-    ...home.welcome?.weather,
-  }));
-  const [probe, setProbe] = useState<{ kind: 'idle' | 'loading' | 'ok' | 'error'; text: string }>({ kind: 'idle', text: '' });
-  const probeAbort = useRef<AbortController | null>(null);
-  const cityInputRef = useRef<HTMLInputElement>(null);
-  const modePill = useSlidingPill<HTMLDivElement>("[aria-pressed='true']", `${weather.enabled}:${weather.mode}`);
-  const [habits, setHabits] = useState(home.habits);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  useEffect(() => () => { probeAbort.current?.abort(); }, []);
-
-  async function testWeather() {
-    if (!weather.city.trim()) {
-      setProbe({ kind: 'error', text: '请先在左侧输入城市名称或经纬度（例如 南京、上海）。' });
-      cityInputRef.current?.focus();
-      return;
-    }
-    probeAbort.current?.abort();
-    const controller = new AbortController();
-    probeAbort.current = controller;
-    setProbe({ kind: 'loading', text: '正在查询…' });
-    try {
-      const live = await fetchExtendedWeather(weather, true, controller.signal);
-      if (controller.signal.aborted) return;
-      const unitLabel = live.unit === 'f' ? '°F' : '°C';
-      const sunNote = live.sunrise && live.sunset ? `（日出 ${live.sunrise} · 日落 ${live.sunset}）` : '';
-      setProbe({ kind: 'ok', text: `已获取：${live.city} · ${live.label} ${live.temperature}${unitLabel}${sunNote}` });
-    } catch (failure) {
-      if (controller.signal.aborted) return;
-      setProbe({ kind: 'error', text: message(failure) });
-    }
-  }
-
-  const title = target === 'all' ? '首页设置' : target === 'welcome' ? '欢迎横幅设置' : '习惯打卡设置';
-  return <Dialog title={title} onClose={() => { if (!busy) close(); }}>
-    <form className="form" onSubmit={async (event) => {
-      event.preventDefault();
-      if (target !== 'habits' && draftWeatherPluginEnabled && weather.enabled && weather.mode === 'auto' && !weather.city.trim()) {
-        return setError('请填写城市名称或经纬度，或切换为「手动自定义」。');
-      }
-      const titles = habits.map(({ title }) => title.trim());
-      if (titles.some((title) => !title)) return setError('请填写每项习惯的名称。');
-      const ids = new Set(habits.map(({ id }) => id));
-      const checkIns = Object.fromEntries(Object.entries(home.checkIns)
-        .map(([date, values]) => [date, values.filter((id) => ids.has(id))] as const)
-        .filter(([, values]) => values.length > 0));
-      const cleanedWeather: WelcomeWeather = {
-        ...weather,
-        city: weather.city.trim(),
-        temperature: weather.temperature.trim(),
-        note: weather.note.trim(),
-      };
-      const keepWeather = cleanedWeather.enabled || Boolean(home.welcome?.weather);
-      const nextWelcome = home.welcome || !clock || !courseCount || keepWeather || showSeconds || showGoal || showLearningAge || wallpaper.wallpaper
-        ? { clock, courseCount, ...(showSeconds ? { showSeconds } : {}), ...(showGoal ? { showGoal } : {}),
-          ...(showLearningAge ? { showLearningAge } : {}), ...(learningSince ? { learningSince } : {}),
-          ...(wallpaper.wallpaper ? wallpaper : {}),
-          ...(keepWeather ? { weather: cleanedWeather } : {}) }
-        : undefined;
-      setBusy(true);
-      setError('');
-      try {
-        const pluginChanges: BannerPluginChanges | undefined = target === 'habits' ? undefined : {
-          builtinToggles: {
-            sky: draftSkyEnabled,
-            weather: draftWeatherPluginEnabled,
-            ambient: draftAmbientEnabled,
-          },
-          packageUpdates: bannerState.map(({ id, enabled, showOnBanner }) => ({ id, enabled, showOnBanner })),
-          bannerOrder: bannerState.map(({ id }) => id),
-        };
-        if (await submit({
-          ...home, name: name.trim(), welcome: nextWelcome,
-          habits: habits.map((habit, index) => ({ ...habit, title: titles[index] })), checkIns,
-        }, pluginChanges)) {
-          close();
-        } else setError('首页设置保存失败。');
-      } catch (failure) {
-        setError(message(failure));
-      } finally {
-        setBusy(false);
-      }
-    }}>
-      {target !== 'habits' && <>
-        <label>称呼（选填）<input value={name} maxLength={40} onChange={(event) => setName(event.target.value)} /></label>
-        <div className="welcome-basic-checks">
-          <label className="check"><input type="checkbox" checked={clock} onChange={(event) => setClock(event.target.checked)} />显示时钟</label>
-          {clock && <label className="check"><input type="checkbox" checked={showSeconds} onChange={(event) => setShowSeconds(event.target.checked)} />显示秒数</label>}
-          <label className="check"><input type="checkbox" checked={courseCount} onChange={(event) => setCourseCount(event.target.checked)} />显示课程数量</label>
-          <label className="check"><input type="checkbox" checked={showGoal} onChange={(event) => setShowGoal(event.target.checked)} />显示学习目标倒计时</label>
-          <label className="check"><input type="checkbox" checked={showLearningAge}
-            onChange={(event) => setShowLearningAge(event.target.checked)} />显示学习龄</label>
-        </div>
-        {showLearningAge && <label>学习起始日（选填）<input type="date" value={learningSince} max={localDay(new Date())}
-          onChange={(event) => setLearningSince(event.target.value)} /><small>留空时使用已有的课程创建、专注或打卡记录。</small></label>}
-        <fieldset className="resource-form welcome-banner-controls">
-          <legend>横幅胶囊与全局插件</legend>
-          <div className="row welcome-banner-controls-head">
-            <small className="muted">全局生效，与「设置 → 插件」和微内核同步，作用于所有首页标签页。</small>
-            <button type="button" className="quiet-button" disabled={busy} onClick={() => {
-              close();
-              managePlugins();
-            }}>打开插件中心</button>
-          </div>
-          <div className="welcome-banner-builtins">
-            <label className="check">
-              <input type="checkbox" checked={draftSkyEnabled} disabled={busy}
-                onChange={(event) => setDraftSkyEnabled(event.target.checked)} />
-              <span>昼夜流动天光</span>
-            </label>
-            <label className="check">
-              <input type="checkbox" checked={draftWeatherPluginEnabled} disabled={busy}
-                onChange={(event) => {
-                  setDraftWeatherPluginEnabled(event.target.checked);
-                  setError('');
-                }} />
-              <span>实时与手动天气</span>
-            </label>
-            <label className="check">
-              <input type="checkbox" checked={draftAmbientEnabled} disabled={busy}
-                onChange={(event) => setDraftAmbientEnabled(event.target.checked)} />
-              <span>专注环境音</span>
-            </label>
-          </div>
-          {bannerPackages.length > 0 ? <>
-            <div className="row welcome-banner-plugin-bar">
-              <small className="muted">已安装插件胶囊（显示 {shownBannerCount} / {bannerPackages.length}）</small>
-              <div className="row welcome-banner-plugin-bulk">
-                <button type="button" className="quiet-button" disabled={busy || shownBannerCount === enabledBannerCount}
-                  onClick={() => setBannerState((prev) => prev.map((item) => {
-                    const pkg = packageById.get(item.id);
-                    const usable = !!pkg && item.enabled && pluginMissingBuiltins(pkg.manifest, effectiveDisabledBuiltins).length === 0;
-                    return usable ? { ...item, showOnBanner: true } : item;
-                  }))}>全部显示</button>
-                <button type="button" className="quiet-button" disabled={busy || shownBannerCount === 0}
-                  onClick={() => setBannerState((prev) => prev.map((item) => ({ ...item, showOnBanner: false })))}>
-                  全部隐藏
-                </button>
-              </div>
-            </div>
-            <ul className="plain-list welcome-banner-plugin-list">
-              {bannerState.map((item, index) => {
-                const pkg = packageById.get(item.id);
-                if (!pkg) return null;
-                const Icon = resolvePluginIcon(pkg.manifest.icon);
-                const chip = bannerChips[item.id];
-                const missing = pluginMissingBuiltins(pkg.manifest, effectiveDisabledBuiltins);
-                const canShow = item.enabled && missing.length === 0;
-                return <li key={item.id} className="welcome-banner-plugin-item" data-disabled={!canShow ? 'true' : undefined}>
-                  <div className="welcome-banner-plugin-main">
-                    <label className="check">
-                      <input type="checkbox" checked={item.showOnBanner} disabled={busy || !canShow}
-                        onChange={(event) => setBannerState((prev) => prev.map((entry) =>
-                          entry.id === item.id ? { ...entry, showOnBanner: event.target.checked } : entry))} />
-                      <Icon className="tool-icon plugin-entry-icon" aria-hidden="true" />
-                      <span>{pkg.manifest.name}</span>
-                    </label>
-                    {chip && canShow && item.showOnBanner && <span className="plugin-badge" data-tone="muted">{chip.text}</span>}
-                    {!item.enabled && <span className="plugin-badge" data-tone="muted">已停用</span>}
-                    {item.enabled && missing.length > 0 && <span className="plugin-badge" data-tone="muted">休眠 · 缺{missing.map((dep) => builtinPlugins[dep]).join('、')}</span>}
-                  </div>
-                  <div className="row welcome-banner-plugin-actions">
-                    <button type="button" className="quiet-button" disabled={busy || index === 0}
-                      aria-label={`上移 ${pkg.manifest.name}`} title="上移"
-                      onClick={() => setBannerState((prev) => {
-                        const next = [...prev];
-                        [next[index - 1], next[index]] = [next[index], next[index - 1]];
-                        return next;
-                      })}><ChevronUp className="tool-icon" aria-hidden="true" /></button>
-                    <button type="button" className="quiet-button" disabled={busy || index === bannerState.length - 1}
-                      aria-label={`下移 ${pkg.manifest.name}`} title="下移"
-                      onClick={() => setBannerState((prev) => {
-                        const next = [...prev];
-                        [next[index], next[index + 1]] = [next[index + 1], next[index]];
-                        return next;
-                      })}><ChevronDown className="tool-icon" aria-hidden="true" /></button>
-                    <button type="button" className="quiet-button" disabled={busy || (!pkg.manifest.fields.length && (!pkg.enabled || pluginMissingBuiltins(pkg.manifest, plugins.disabledBuiltins).length > 0))}
-                      aria-label={`调节 ${pkg.manifest.name}`} title="打开插件交互面板与参数设置"
-                      onClick={() => inspectPlugin(item.id, pkg.enabled && pluginMissingBuiltins(pkg.manifest, plugins.disabledBuiltins).length === 0 ? 'panel' : 'settings')}>
-                      调节
-                    </button>
-                    <button type="button" className="quiet-button" disabled={busy}
-                      aria-label={`${item.enabled ? '停用' : '启用'} ${pkg.manifest.name}`}
-                      onClick={() => setBannerState((prev) => prev.map((entry) =>
-                        entry.id === item.id ? { ...entry, enabled: !entry.enabled } : entry))}>
-                      {item.enabled ? '停用' : '启用'}
-                    </button>
-                  </div>
-                </li>;
-              })}
-            </ul>
-          </> : <p className="muted welcome-banner-empty">暂无已安装的横幅胶囊插件，可在「插件中心」按需安装。</p>}
-        </fieldset>
-        <WelcomeWallpaperFields value={wallpaper} change={(next) => setWallpaper({
-          wallpaper: next.wallpaper, wallpaperOpacity: next.wallpaperOpacity, wallpaperTint: next.wallpaperTint,
-        })} roots={roots} />
-        {draftWeatherPluginEnabled && <label className="check"><input type="checkbox" checked={weather.enabled} onChange={(event) => {
-          setWeather({ ...weather, enabled: event.target.checked });
-          setError('');
-        }} />显示天气</label>}
-        {draftWeatherPluginEnabled && <div className="welcome-weather-collapse" data-open={weather.enabled ? 'true' : 'false'}
-          inert={!weather.enabled} aria-hidden={!weather.enabled}>
-          <div>
-            <fieldset className="resource-form welcome-weather-fieldset">
-              <legend>天气设置</legend>
-              <div className="row welcome-weather-mode-row">
-                <div className="segmented" role="group" aria-label="天气来源" ref={modePill.containerRef}
-                  data-pill={modePill.ready ? 'ready' : undefined}>
-                  {modePill.ready && <span className="sliding-pill" aria-hidden="true"
-                    data-animated={modePill.animated || undefined} style={modePill.pillStyle} />}
-                  <button type="button" aria-pressed={weather.mode === 'auto'} onClick={() => {
-                    probeAbort.current?.abort();
-                    setWeather({ ...weather, mode: 'auto' });
-                    setProbe({ kind: 'idle', text: '' });
-                    setError('');
-                  }}>自动联网</button>
-                  <button type="button" aria-pressed={weather.mode === 'manual'} onClick={() => {
-                    probeAbort.current?.abort();
-                    setWeather({ ...weather, mode: 'manual' });
-                    setProbe({ kind: 'idle', text: '' });
-                    setError('');
-                  }}>手动自定义</button>
-                </div>
-                <label className="inline welcome-weather-unit">单位
-                  <select aria-label="温度单位" value={weather.unit} onChange={(event) => {
-                    probeAbort.current?.abort();
-                    setWeather({ ...weather, unit: event.target.value as 'c' | 'f' });
-                    setProbe({ kind: 'idle', text: '' });
-                  }}>
-                    <option value="c">°C</option>
-                    <option value="f">°F</option>
-                  </select>
-                </label>
-              </div>
-              {weather.mode === 'auto' ? <>
-                <div className="welcome-weather-city-row">
-                  <label>城市或经纬度
-                    <input ref={cityInputRef} value={weather.city} maxLength={40} placeholder="例如 南京、上海 或 31.23, 121.47"
-                      onChange={(event) => {
-                        probeAbort.current?.abort();
-                        setWeather({ ...weather, city: event.target.value, resolved: undefined });
-                        setProbe({ kind: 'idle', text: '' });
-                        setError('');
-                      }} />
-                  </label>
-                  <button type="button" disabled={busy || probe.kind === 'loading'}
-                    onClick={() => { void testWeather(); }}>{probe.kind === 'loading' ? '查询中…' : '测试获取'}</button>
-                </div>
-                {probe.text && <p className={probe.kind === 'error' ? 'error welcome-weather-probe' : 'muted welcome-weather-probe'}
-                  role={probe.kind === 'error' ? 'alert' : 'status'}>{probe.text}</p>}
-                {!isPagesDemo && <WeatherSourceFields weather={weather} disabled={busy}
-                  active={weather.enabled && weather.mode === 'auto'} change={(next) => {
-                    probeAbort.current?.abort();
-                    setWeather(next);
-                    setProbe({ kind: 'idle', text: '' });
-                    setError('');
-                  }} />}
-                <small className="muted">实时天气每 15 分钟更新。</small>
-              </> : <>
-                <div className="welcome-weather-manual-grid">
-                  <label>天气状态
-                    <select value={weather.condition} onChange={(event) =>
-                      setWeather({ ...weather, condition: event.target.value as WeatherCondition })}>
-                      {weatherConditions.map((code) => <option key={code} value={code}>{weatherConditionMeta[code].label}</option>)}
-                    </select>
-                  </label>
-                  <label>温度（选填）
-                    <input value={weather.temperature} maxLength={12} placeholder="例如 18 或 12~19"
-                      onChange={(event) => setWeather({ ...weather, temperature: event.target.value })} />
-                  </label>
-                </div>
-                <label>城市或短句（选填）
-                  <input value={weather.note} maxLength={30} placeholder="例如 上海 或 窗外微雨"
-                    onChange={(event) => setWeather({ ...weather, note: event.target.value })} />
-                </label>
-              </>}
-              {draftSkyEnabled && <label className="check"><input type="checkbox" checked={weather.linkSky} onChange={(event) =>
-                setWeather({ ...weather, linkSky: event.target.checked })} />柔和联动横幅天光氛围（含微雨 / 微雪 / 雾霭细节）</label>}
-            </fieldset>
-          </div>
-        </div>}
-      </>}
-      {target !== 'welcome' && <fieldset className="resource-form">
-        <legend>打卡习惯</legend>
-        {habits.map((habit, index) => <div className="habit-form-row" key={habit.id}>
-          <label>习惯 {index + 1}<input maxLength={25} required value={habit.title} onChange={(event) =>
-            setHabits(habits.map((entry) => entry.id === habit.id ? { ...entry, title: event.target.value } : entry))} /></label>
-          <label>每周目标<select value={habit.weeklyTarget ?? ''} onChange={(event) =>
-            setHabits(habits.map((entry) => entry.id === habit.id
-              ? { ...entry, weeklyTarget: event.target.value ? Number(event.target.value) : undefined } : entry))}>
-            <option value="">不设目标</option>
-            {[1, 2, 3, 4, 5, 6, 7].map((count) => <option key={count} value={count}>{count} 天</option>)}
-          </select></label>
-          <button type="button" onClick={() => {
-            if (Object.values(home.checkIns).some((entry) => entry.includes(habit.id))
-              && !window.confirm('保存后会同时移除这项习惯的历史记录。继续移除？')) return;
-            setHabits(habits.filter((entry) => entry.id !== habit.id));
-          }}>移除</button>
-        </div>)}
-        <button type="button" disabled={habits.length >= MAX_HABITS} onClick={() => setHabits([...habits, { id: crypto.randomUUID(), title: '' }])}>添加习惯</button>
-      </fieldset>}
-      {error && <p role="alert" className="error">{error}</p>}
-      <button type="submit" className="primary" disabled={busy}>保存首页设置</button>
-    </form>
-  </Dialog>;
-}
-
 export function HomePage({ workspace, home, courses, current, disabled, select, save, saveSettings, updateHome, changePages, plugins, savePlugin, onPluginIntent, onToast, managePlugins, draft, layoutChanged, setDraft, saveLayout, roots, updateRoots, openFile, saveCourse }: {
   workspace: Workspace; home: Home; courses: Course[]; current?: Course; disabled: boolean;
   select: (id: string) => void; save: (data: Home) => Promise<boolean>;
@@ -582,6 +99,17 @@ export function HomePage({ workspace, home, courses, current, disabled, select, 
   roots: HomeWidgetContext['roots']; updateRoots: HomeWidgetContext['updateRoots'];
   openFile: HomeWidgetContext['openFile']; saveCourse: HomeWidgetContext['saveCourse'];
 }) {
+  const skyRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const sky = skyRef.current;
+    if (!sky) return;
+    let visible = true;
+    const update = () => { sky.toggleAttribute('data-paused', document.hidden || !visible); };
+    const observer = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; update(); });
+    observer.observe(sky);
+    document.addEventListener('visibilitychange', update);
+    return () => { observer.disconnect(); document.removeEventListener('visibilitychange', update); };
+  }, [home.activePageId, plugins.disabledBuiltins, home.welcome]);
   const [now, setNow] = useState(() => new Date());
   const [settings, setSettings] = useState<SettingsTarget>();
   const [weatherOpen, setWeatherOpen] = useState(false);
@@ -610,7 +138,7 @@ export function HomePage({ workspace, home, courses, current, disabled, select, 
     };
   }, []);
   useEffect(() => {
-    const update = () => setNow(new Date());
+    const update = () => { if (!document.hidden) setNow(new Date()); };
     const interval = window.setInterval(update, 1000);
     document.addEventListener('visibilitychange', update);
     return () => {
@@ -618,9 +146,9 @@ export function HomePage({ workspace, home, courses, current, disabled, select, 
       document.removeEventListener('visibilitychange', update);
     };
   }, []);
-  const upcoming = courses.flatMap((course) => course.tasks.filter((task) => task.status !== 'done').map((task) => ({ course, task })))
-    .sort((a, b) => (a.task.dueAt || '9999-12-31').localeCompare(b.task.dueAt || '9999-12-31'));
-  const pages = getHomePages(home, plugins);
+  const upcoming = useMemo(() => courses.flatMap((course) => course.tasks.filter((task) => task.status !== 'done').map((task) => ({ course, task })))
+    .sort((a, b) => (a.task.dueAt || '9999-12-31').localeCompare(b.task.dueAt || '9999-12-31')), [courses]);
+  const pages = useMemo(() => getHomePages(home, plugins), [home, plugins]);
   const page = pages.find(({ id }) => id === home.activePageId) ?? pages[0];
   const savedCards = page.cards;
   const cards = draft
@@ -909,7 +437,7 @@ export function HomePage({ workspace, home, courses, current, disabled, select, 
     ['welcome', { title: '欢迎横幅', render: () => <section className="home-card home-welcome"
       data-sky={skyPluginEnabled ? sky.phase : 'static'}
       data-weather={linkedCondition} style={welcomeSkyStyle} aria-labelledby="home-welcome-title" onPointerMove={onCardSpotlightMove}>
-      {(skyPluginEnabled || wallpaper) && <div className="welcome-sky" aria-hidden="true">
+      {(skyPluginEnabled || wallpaper) && <div ref={skyRef} className="welcome-sky" aria-hidden="true">
         {skyPluginEnabled && <>
           <span className="welcome-sky-orb welcome-sky-orb-a" />
           <span className="welcome-sky-orb welcome-sky-orb-b" />

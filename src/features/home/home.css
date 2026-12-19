@@ -543,6 +543,11 @@
     radial-gradient(ellipse 64% 110% at 92% 8%, color-mix(in srgb, var(--accent) 12%, transparent), transparent 68%),
     var(--accent-soft);
 }
+.welcome-sky[data-paused],
+.welcome-sky[data-paused] *,
+.welcome-sky[data-paused] *::before,
+.welcome-sky[data-paused] *::after { animation-play-state: paused !important; }
+
 .home-welcome > .welcome-sky {
   position: absolute;
   inset: 0;
@@ -1330,7 +1335,7 @@ dialog .plugin-quick-tabs .segmented[data-pill='ready'] button[aria-pressed='tru
 .habit-scroll {
   position: relative;
   --habit-cell-gap: 3px;
-  --habit-cell-height: clamp(9px, calc((100cqw - 1rem - 8px) / 53 - var(--habit-cell-gap)), 15px);
+  --habit-cell-height: clamp(11px, calc((100cqw - 1rem - 8px) / 53 - var(--habit-cell-gap)), 15px);
   block-size: calc(7 * var(--habit-cell-height) + 6 * var(--habit-cell-gap) + 1.1rem + 4px + 22px);
   overflow-x: auto;
   overflow-y: hidden;
@@ -1356,7 +1361,8 @@ dialog .plugin-quick-tabs .segmented[data-pill='ready'] button[aria-pressed='tru
 }
 .habit-calendar-year {
   max-width: none;
-  min-width: 635px;
+  /* 53 weeks + gaps must stay wide enough for clickable day cells; the wrapper scrolls instead */
+  min-width: 780px;
 }
 .habit-months, .habit-grid {
   display: grid;

@@ -1,3 +1,7 @@
+import { ReasoningControl, useReasoning } from './ReasoningControl.tsx';
+import { ConversationHistory, useHistoryControls } from './ConversationHistory.tsx';
+import { recordAiTiming } from '../ai/streamTiming.ts';
+import { readChatStream } from './readChatStream.ts';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUp,
@@ -6,12 +10,9 @@ import {
   ExternalLink,
   ImagePlus,
   MapPin,
-  Pencil,
-  Search,
   Sparkles,
   Square,
   SquarePen,
-  Trash2,
   X,
 } from 'lucide-react';
 import { prepareImage } from './images.ts';
@@ -28,9 +29,17 @@ import {
 } from '../../../shared/ai.ts';
 import type { FileLocation } from '../../../shared/actions.ts';
 import { platform } from '../../platform/adapter.ts';
-import { api, message } from '../../services/api.ts';
+import { api, message, testAiConnection } from '../../services/api.ts';
+import {
+  addCustomModels,
+  loadCustomModels,
+  mergeModels,
+  pickDefaultModel,
+  removeCustomModel,
+} from './modelPreferences.ts';
 import './assistant.css';
 
+const StreamPreview = lazy(() => import('../notes/MarkdownPreview.tsx').then(m => ({default:m.StreamingPreview})));
 const Preview = lazy(() => import('../notes/MarkdownPreview.tsx'));
 const names: Record<Provider, string> = { chatgpt: 'ChatGPT', deepseek: 'DeepSeek', gemini: 'Gemini' };
 const sites: Record<Provider, string> = {
@@ -97,47 +106,16 @@ function sameAnchor(a: AiAnchor, b: AiAnchor): boolean {
 }
 
 async function generate(chat: Chat, signal: AbortSignal, update: (s: string) => void) {
+  const started = performance.now();
   const response = await fetch('/api/ai/chat', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(chat),
     signal,
   });
+  recordAiTiming('responseHeaders', performance.now() - started);
   if (!response.ok || !response.body) throw Error((await response.json()).message);
-  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-  let buffer = '', text = '', pendingTimer: number | undefined;
-  const flush = () => {
-    if (pendingTimer !== undefined) {
-      window.clearTimeout(pendingTimer);
-      pendingTimer = undefined;
-    }
-    update(text);
-  };
-  const scheduleUpdate = () => {
-    if (pendingTimer === undefined) pendingTimer = window.setTimeout(flush, 50);
-  };
-  try {
-    while (true) {
-      const chunk = await reader.read();
-      if (chunk.done) throw Error('回答中断，请重试。');
-      buffer += chunk.value;
-      const lines = buffer.split('\n');
-      buffer = lines.pop()!;
-      for (const line of lines) {
-        if (!line.trim()) continue;
-        const data = JSON.parse(line);
-        if (data.error) throw Error(data.error + ' (' + data.code + ')');
-        if (data.done && data.text) return String(data.text);
-        if (data.delta) {
-          text += data.delta;
-          scheduleUpdate();
-        }
-      }
-    }
-  } finally {
-    if (pendingTimer !== undefined) window.clearTimeout(pendingTimer);
-    await reader.cancel().catch(() => {});
-  }
+  return readChatStream(response.body, update);
 }
 
 export default function Assistant(props: Props) {
@@ -213,6 +191,11 @@ function Conversation({
   const [loading, setLoading] = useState(false);
   const [login, setLogin] = useState('');
   const [version, reload] = useState(0);
+  const [testing, setTesting] = useState(false);
+  const [testMessage, setTestMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  const [customModels, setCustomModels] = useState<string[]>(() => loadCustomModels(provider));
+  const [customModelDraft, setCustomModelDraft] = useState('');
+  const allModels = useMemo(() => mergeModels(models, customModels), [models, customModels]);
 
   const [input, setInput] = useState<Chat['input']>([]);
   const [anchors, setAnchors] = useState<AiThreadAnchors>({});
@@ -230,13 +213,12 @@ function Conversation({
   const [notice, setNotice] = useState('');
 
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [historyScope, setHistoryScope] = useState<'course' | 'all' | 'source'>(courseContext ? 'course' : 'all');
-  const [historyQuery, setHistoryQuery] = useState('');
+  const historyControls = useHistoryControls(Boolean(courseContext));
+  const { historyScope, historyQuery, renameDraft, setRenamingId } = historyControls;
   const [summaries, setSummaries] = useState<AiThreadSummary[]>([]);
-  const [renamingId, setRenamingId] = useState<string>();
-  const [renameDraft, setRenameDraft] = useState('');
   const [archiving, setArchiving] = useState(false);
 
+  const reasoning = useReasoning(provider, model, allModels);
   const gpt = provider === 'chatgpt';
   const connected = account?.status === 'connected';
   const ready = connected && (!gpt || account.sharing);
@@ -249,6 +231,12 @@ function Conversation({
   );
 
   useEffect(() => () => controller.current?.abort(), []);
+
+  useEffect(() => {
+    setCustomModels(loadCustomModels(provider));
+    setCustomModelDraft('');
+    setTestMessage(null);
+  }, [provider]);
 
   // Notify parent of all local anchors present in this live thread (for bidirectional discovery)
   useEffect(() => {
@@ -314,13 +302,14 @@ function Conversation({
         if (state.status === 'connected' && (!gpt || state.sharing)) {
           const list = await post<AiModel[]>('models', { provider }, stop.signal);
           if (stop.signal.aborted) return;
+          const merged = mergeModels(list, loadCustomModels(provider));
           setModels(list);
           setModel((old) =>
-            list.some((m) => m.slug === old)
+            merged.some((m) => m.slug === old)
               ? old
-              : (list.find((m) => m.slug === 'deepseek-flash' || m.slug === 'gpt-6-luna' || m.slug.includes('flash')) ?? list[0])?.slug ?? '',
+              : pickDefaultModel(merged),
           );
-          if (!list.length) setError('账号没有返回可用模型。');
+          if (!merged.length) setError('账号没有返回可用模型。');
         } else {
           setModels([]);
           setModel('');
@@ -332,6 +321,7 @@ function Conversation({
       }
     }
     setError('');
+    setTestMessage(null);
     void check();
     return () => {
       stop.abort();
@@ -407,7 +397,7 @@ function Conversation({
       setPendingAnchors([]);
       setLastPicture(undefined);
       setHistoryOpen(false);
-      if (models.some((m) => m.slug === chat.model)) setModel(chat.model);
+      if (allModels.some((m) => m.slug === chat.model)) setModel(chat.model);
       const mismatch = account?.accountId && chat.accountId && chat.accountId !== account.accountId;
       setNotice(
         mismatch
@@ -420,7 +410,7 @@ function Conversation({
     } finally {
       setArchiving(false);
     }
-  }, [input.length, draft, images.length, threadId, provider, models, account?.accountId, scrollToTurn]);
+  }, [input.length, draft, images.length, threadId, provider, allModels, account?.accountId, scrollToTurn]);
 
   // Handle bidirectional jump from reader document to a specific saved thread or live turn
   useEffect(() => {
@@ -557,9 +547,51 @@ function Conversation({
     }
   }
 
+  async function testConnection(useDraftKey = false) {
+    if (useDraftKey && !key.trim()) return;
+    setTesting(true);
+    setError('');
+    setTestMessage(null);
+    try {
+      const result = await testAiConnection(provider, useDraftKey ? key.trim() : undefined);
+      if (useDraftKey) {
+        setTestMessage({ ok: true, text: `连接成功 · ${result.latencyMs} ms · 发现 ${result.models.length} 个模型` });
+      } else {
+        const merged = mergeModels(result.models, customModels);
+        setModels(result.models);
+        setModel((old) => (merged.some((m) => m.slug === old) ? old : pickDefaultModel(merged)));
+        setTestMessage({ ok: true, text: `连接正常 · ${result.latencyMs} ms · 发现 ${result.models.length} 个模型` });
+      }
+    } catch (e) {
+      setTestMessage({ ok: false, text: message(e) });
+    } finally {
+      setTesting(false);
+    }
+  }
+
+  function handleAddCustomModels() {
+    const { customModels: next, added, invalid } = addCustomModels(provider, customModelDraft);
+    setCustomModels(next);
+    setCustomModelDraft(invalid.length ? invalid.join(', ') : '');
+    setTestMessage(invalid.length ? { ok: false, text: '已忽略格式无效的模型 ID。' } : null);
+    if (added.length) {
+      const merged = mergeModels(models, next);
+      setModel((old) => (old && merged.some((m) => m.slug === old) ? old : added[0]));
+    }
+  }
+
+  function handleRemoveCustomModel(id: string) {
+    const next = removeCustomModel(provider, id);
+    setCustomModels(next);
+    const merged = mergeModels(models, next);
+    setModel((old) => (merged.some((m) => m.slug === old) ? old : pickDefaultModel(merged)));
+    setTestMessage(null);
+  }
+
   async function connect(path: string) {
     if (path === 'disconnect' && !confirm('断开 ' + names[provider] + ' 并清除此面板中的对话？')) return;
     setError('');
+    setTestMessage(null);
     setLoading(true);
     const tab = path === 'login' && !platform.isDesktop ? window.open('about:blank', '_blank') : null;
     if (tab) {
@@ -622,7 +654,7 @@ function Conversation({
     setNotice('');
     try {
       const text = await generate(
-        { provider, model, input: next, ...(images.length ? { images } : {}) },
+        { provider, model, reasoningEffort: reasoning.effort, input: next, ...(images.length ? { images } : {}) },
         current.signal,
         setAnswer,
       );
@@ -701,117 +733,12 @@ function Conversation({
       </div>
 
       {historyOpen && (
-        <div className="q-thread q-history-panel">
-          <h3>本机记录 · {names[provider]}</h3>
-          <p>仅手动保存的对话会加密留在本机，按课程与账号隔离。</p>
-          <div className="q-history-filters">
-            {courseContext && (
-              <button
-                type="button"
-                aria-pressed={historyScope === 'course'}
-                onClick={() => setHistoryScope('course')}
-              >
-                当前课程
-              </button>
-            )}
-            <button
-              type="button"
-              aria-pressed={historyScope === 'all'}
-              onClick={() => setHistoryScope('all')}
-            >
-              全部
-            </button>
-            {sourceLocation && (
-              <button
-                type="button"
-                aria-pressed={historyScope === 'source'}
-                onClick={() => setHistoryScope('source')}
-              >
-                本资料
-              </button>
-            )}
-          </div>
-          <label className="q-history-search">
-            <Search size={13} aria-hidden="true" />
-            <input
-              type="search"
-              aria-label="搜索对话记录"
-              placeholder="搜索标题、课程或来源…"
-              value={historyQuery}
-              onChange={(e) => setHistoryQuery(e.target.value)}
-            />
-          </label>
-          {!summaries.length && !archiving && (
-            <small>{historyQuery ? '没有匹配的本机对话。' : '还没有保存对话。'}</small>
-          )}
-          {summaries.map((item) => {
-            const isOtherAccount = Boolean(account?.accountId && item.accountId && item.accountId !== account.accountId);
-            const anchorCount = item.anchors ? Object.values(item.anchors).reduce((sum, list) => sum + list.length, 0) : 0;
-            return (
-              <div key={item.id} className="q-history-item">
-                {renamingId === item.id ? (
-                  <form
-                    className="q-history-rename"
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      void commitRename(item.id);
-                    }}
-                  >
-                    <input
-                      aria-label="重命名对话"
-                      maxLength={120}
-                      autoFocus
-                      value={renameDraft}
-                      onChange={(e) => setRenameDraft(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Escape') setRenamingId(undefined);
-                      }}
-                    />
-                    <button type="submit" disabled={archiving}>保存</button>
-                    <button type="button" onClick={() => setRenamingId(undefined)}>取消</button>
-                  </form>
-                ) : (
-                  <div className="q-options q-history-row">
-                    <button
-                      className="q-history-open"
-                      disabled={archiving}
-                      onClick={() => void readThread(item.id)}
-                    >
-                      <span className="q-history-title">{item.title}</span>
-                      <span className="q-history-meta">
-                        {new Date(item.updatedAt).toLocaleString()} · {item.turnCount} 轮
-                        {item.courseName ? ` · ${item.courseName}` : ''}
-                        {anchorCount > 0 ? ` · ${anchorCount} 处定位` : ''}
-                        {isOtherAccount ? ' · 其他账号' : item.legacy ? ' · 旧版记录' : ''}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="重命名记录"
-                      title="重命名"
-                      disabled={archiving}
-                      onClick={() => {
-                        setRenamingId(item.id);
-                        setRenameDraft(item.title);
-                      }}
-                    >
-                      <Pencil size={13} />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="删除记录"
-                      title="删除"
-                      disabled={archiving}
-                      onClick={() => void deleteThread(item.id)}
-                    >
-                      <Trash2 size={13} />
-                    </button>
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
+        <ConversationHistory
+          controls={historyControls} providerName={names[provider]} accountId={account?.accountId}
+          courseContext={Boolean(courseContext)} sourceLocation={Boolean(sourceLocation)}
+          summaries={summaries} archiving={archiving}
+          commitRename={commitRename} readThread={readThread} deleteThread={deleteThread}
+        />
       )}
 
       <div className="q-thread" hidden={historyOpen} ref={scroll}>
@@ -872,9 +799,28 @@ function Conversation({
                   value={key}
                   onChange={(e) => setKey(e.target.value)}
                 />
-                <button className="q-primary" disabled={loading || !key.trim()} onClick={() => void connect('key')}>
-                  加密保存并获取模型
-                </button>
+                <div className="q-options">
+                  <button
+                    type="button"
+                    disabled={loading || testing || !key.trim()}
+                    onClick={() => void testConnection(true)}
+                  >
+                    测试连接
+                  </button>
+                  <button
+                    className="q-primary"
+                    disabled={loading || testing || !key.trim()}
+                    onClick={() => void connect('key')}
+                  >
+                    加密保存并连接
+                  </button>
+                </div>
+                {gpt && <ReasoningControl settings={reasoning} disabled={busy || loading} />}
+          {testMessage && (
+                  <small role="status" style={testMessage.ok ? { color: '#16a34a' } : { color: 'var(--danger)' }}>
+                    {testMessage.text}
+                  </small>
+                )}
               </>
             )}
           </div>
@@ -1001,7 +947,7 @@ function Conversation({
             <p className="q-question">{sent}</p>
             <div className="q-answer">
               <Suspense fallback="正在排版…">
-                <Preview text={answer || '正在思考…'} />
+                <StreamPreview text={answer || '正在思考…'} />
               </Suspense>
             </div>
           </>
@@ -1047,18 +993,69 @@ function Conversation({
         >
           <div className="q-options">
             <select aria-label="AI 模型" disabled={busy || loading} value={model} onChange={(e) => setModel(e.target.value)}>
-              {!models.length && <option value="">{loading ? '正在获取模型' : '模型列表不可用'}</option>}
-              {models.map((m) => (
+              {!allModels.length && <option value="">{loading ? '正在获取模型' : '模型列表不可用'}</option>}
+              {allModels.map((m) => (
                 <option value={m.slug} key={m.slug}>
                   {m.displayName}
                 </option>
               ))}
             </select>
+            <button type="button" disabled={busy || loading || testing} onClick={() => void testConnection()}>
+              测试连接
+            </button>
             <button title="新对话" aria-label="新对话" disabled={busy || preparing} onClick={resetThread}>
               <SquarePen size={15} />
               新对话
             </button>
           </div>
+          {testMessage && (
+            <small role="status" style={testMessage.ok ? { color: '#16a34a' } : { color: 'var(--danger)' }}>
+              {testMessage.text}
+            </small>
+          )}
+          {!gpt && (
+            <>
+              <div className="q-options">
+                <input
+                  aria-label="自定义模型 ID"
+                  placeholder="deepseek-chat, deepseek-reasoner 或自定义模型ID"
+                  value={customModelDraft}
+                  onChange={(e) => setCustomModelDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      if (customModelDraft.trim()) handleAddCustomModels();
+                    }
+                  }}
+                  style={{ flex: 1, minWidth: 0 }}
+                />
+                <button type="button" disabled={!customModelDraft.trim()} onClick={handleAddCustomModels}>
+                  添加
+                </button>
+              </div>
+              {customModels.length > 0 && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                  {customModels.map((id) => (
+                    <span
+                      key={id}
+                      title={id}
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '2px 4px 2px 8px', borderRadius: 99, background: 'var(--accent-soft)', fontSize: 11.5, maxWidth: '100%' }}
+                    >
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 180 }}>{id}</span>
+                      <button
+                        type="button"
+                        aria-label={`删除自定义模型 ${id}`}
+                        onClick={() => handleRemoveCustomModel(id)}
+                        style={{ padding: 0, minHeight: 18, width: 18, height: 18, borderRadius: '50%', border: 0, background: 'transparent', color: 'var(--muted)', boxShadow: 'none' }}
+                      >
+                        <X size={11} />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
           {pendingAnchors.length > 0 && (
             <div className="q-pending-anchors" aria-label="本轮来源定位（仅留在本机）">
               {pendingAnchors.map((anchor, idx) => (

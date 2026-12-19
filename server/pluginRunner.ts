@@ -2,14 +2,18 @@ import { createHash } from 'node:crypto';
 
 // The sandbox receives only structured messages. User code is executed in a disposable worker.
 const bridge = String.raw`
-const origin = location.origin;
+let parentOrigin = '';
+const isLoopback = (o) => typeof o === 'string' && /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(o);
 addEventListener('message', (event) => {
-  if (parent === window || event.source !== parent || event.origin !== origin) return;
+  if (parent === window || event.source !== parent) return;
   const message = event.data;
   if (message?.type === 'hello') {
-    parent.postMessage({ type: 'mlw-ready' }, origin);
+    if (!isLoopback(event.origin)) return;
+    parentOrigin = event.origin;
+    parent.postMessage({ type: 'mlw-ready' }, parentOrigin);
     return;
   }
+  if (!parentOrigin || event.origin !== parentOrigin) return;
   if (message?.type !== 'run' || typeof message.id !== 'string'
     || typeof message.code !== 'string' || message.code.length > 48000) return;
 
@@ -23,7 +27,7 @@ addEventListener('message', (event) => {
     clearTimeout(timer);
     worker?.terminate();
     if (url) URL.revokeObjectURL(url);
-    parent.postMessage({ type: 'mlw-result', id: message.id, ...result }, origin);
+    parent.postMessage({ type: 'mlw-result', id: message.id, ...result }, parentOrigin);
   }
 
   try {

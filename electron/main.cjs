@@ -1,12 +1,16 @@
 'use strict';
 
+const firstLineWallMs = Date.now();
+const firstLineProcessMs = process.uptime() * 1000;
+const firstLinePerfMs = globalThis.performance.now();
+
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { performance } = require('node:perf_hooks');
-const { app, BaseWindow, WebContentsView, dialog, ipcMain, session, shell } = require('electron');
+const { app, BaseWindow, WebContentsView, clipboard, dialog, ipcMain, session, shell } = require('electron');
 const {
   LOOPBACK_PROXY_BYPASS_RULES,
   assertTrustedIpcSender,
@@ -18,13 +22,16 @@ const {
   isTrustedShellSubframeUrl,
   stripHeaderCaseInsensitive,
 } = require('./security.cjs');
+const { registerStudyWebIpc } = require('./studyWebIpc.cjs');
 const { createStudyWebManager } = require('./studyWebManager.cjs');
 
-const startEpoch = performance.now();
-const mainEntryWallMs = Date.now();
+const startEpoch = firstLinePerfMs;
+const mainEntryWallMs = firstLineWallMs;
 const spawnEpochWallMs = process.env.MLW_SPAWN_EPOCH_MS ? Number(process.env.MLW_SPAWN_EPOCH_MS) : null;
 const bootTimings = {
   spawnToMainEntryMs: Number.isFinite(spawnEpochWallMs) ? Math.max(0, mainEntryWallMs - spawnEpochWallMs) : null,
+  nodeProcessToMainEntryMs: Math.round(firstLineProcessMs),
+  mainRequireGraphMs: Math.round(performance.now() - firstLinePerfMs),
 };
 
 const projectRoot = path.resolve(__dirname, '..');
@@ -32,6 +39,7 @@ const pkg = JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'), '
 const appVersion = pkg.version || '0.1.0';
 const verifyStage1 = process.argv.includes('--verify-stage1');
 const measureBootOnly = process.argv.includes('--measure-boot');
+const profileBoot = process.env.MLW_BOOT_PROFILE === '1';
 
 // Ensure local Fastify loopback ALWAYS connects DIRECT even when system proxy is enabled
 app.commandLine.appendSwitch('proxy-bypass-list', LOOPBACK_PROXY_BYPASS_RULES);
@@ -91,6 +99,26 @@ app.on('second-instance', () => {
 async function shutdownGracefully(exitCode) {
   if (shuttingDown) return;
   shuttingDown = true;
+  if (exitCode === 0 && shellView && !shellView.webContents.isDestroyed() && !shellView.webContents.isCrashed()) {
+    try {
+      let timeout;
+      const flush = shellView.webContents.executeJavaScript(`(async()=>{
+        const detail=[];
+        window.dispatchEvent(new CustomEvent('q-before-close',{detail}));
+        await Promise.all(detail);
+      })()`);
+      try {
+        await Promise.race([flush, new Promise((_, reject) => {
+          timeout = setTimeout(() => reject(new Error('Canvas flush timed out')), 20000);
+        })]);
+      } finally { clearTimeout(timeout); }
+    } catch {
+      if (dialog.showMessageBoxSync({type:'warning',message:'画布保存未完成，仍要退出吗？',buttons:['返回','退出'],defaultId:0,cancelId:0}) !== 1) {
+        shuttingDown=false;
+        return;
+      }
+    }
+  }
   try {
     if (studyWebManager) {
       await studyWebManager.releaseAll({ clearCheckpoints: true }).catch(() => undefined);
@@ -198,6 +226,8 @@ function configureTrustedSession() {
 function ensureThirdPartyWebSession() {
   if (webSessionRef) return webSessionRef;
   const webSession = session.fromPartition('persist:q-study-web');
+  const cleanUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/' + process.versions.chrome + ' Safari/537.36';
+  webSession.setUserAgent(cleanUa);
   const ALLOWED_THIRD_PARTY_PERMISSIONS = new Set(['fullscreen']);
   webSession.setPermissionRequestHandler((_wc, permission, callback) => {
     callback(ALLOWED_THIRD_PARTY_PERMISSIONS.has(permission));
@@ -233,6 +263,13 @@ function registerTrustedIpc() {
     return true;
   });
 
+  ipcMain.handle('q:copy-text', async (event, text) => {
+    assertTrustedIpcSender(event, shellView?.webContents, trustedOrigin);
+    if (typeof text !== 'string' || text.length > 65536) return false;
+    clipboard.writeText(text);
+    return true;
+  });
+
   ipcMain.handle('q:runtime-info', (event) => {
     assertTrustedIpcSender(event, shellView?.webContents, trustedOrigin);
     return {
@@ -255,62 +292,7 @@ function registerTrustedIpc() {
     },
   });
 
-  ipcMain.handle('q:study-web-attach', async (event, payload) => {
-    assertTrustedIpcSender(event, shellView?.webContents, trustedOrigin);
-    return studyWebManager.attach(payload);
-  });
-  ipcMain.handle('q:study-web-bounds', (event, bounds) => {
-    assertTrustedIpcSender(event, shellView?.webContents, trustedOrigin);
-    return studyWebManager.updateBounds(bounds);
-  });
-  ipcMain.handle('q:study-web-hide', async (event, opts) => {
-    assertTrustedIpcSender(event, shellView?.webContents, trustedOrigin);
-    return studyWebManager.hide(opts || {});
-  });
-  ipcMain.handle('q:study-web-freeze', async (event) => {
-    assertTrustedIpcSender(event, shellView?.webContents, trustedOrigin);
-    return studyWebManager.freezeFrame();
-  });
-  ipcMain.handle('q:study-web-unfreeze', (event) => {
-    assertTrustedIpcSender(event, shellView?.webContents, trustedOrigin);
-    return studyWebManager.unfreeze();
-  });
-  ipcMain.handle('q:study-web-begin-crop', async (event) => {
-    assertTrustedIpcSender(event, shellView?.webContents, trustedOrigin);
-    return studyWebManager.beginCrop();
-  });
-  ipcMain.handle('q:study-web-end-crop', async (event, opts) => {
-    assertTrustedIpcSender(event, shellView?.webContents, trustedOrigin);
-    return studyWebManager.endCrop(opts || {});
-  });
-  ipcMain.handle('q:study-web-locate', async (event, opts) => {
-    assertTrustedIpcSender(event, shellView?.webContents, trustedOrigin);
-    return studyWebManager.locate(opts || {});
-  });
-  ipcMain.handle('q:study-web-clean-mode', async (event, enabled) => {
-    assertTrustedIpcSender(event, shellView?.webContents, trustedOrigin);
-    return studyWebManager.setCleanMode(Boolean(enabled));
-  });
-  ipcMain.handle('q:study-web-selection', async (event) => {
-    assertTrustedIpcSender(event, shellView?.webContents, trustedOrigin);
-    return studyWebManager.getSelection();
-  });
-  ipcMain.handle('q:study-web-clear-selection', async (event) => {
-    assertTrustedIpcSender(event, shellView?.webContents, trustedOrigin);
-    return studyWebManager.clearSelection();
-  });
-  ipcMain.handle('q:study-web-navigate', async (event, action, url) => {
-    assertTrustedIpcSender(event, shellView?.webContents, trustedOrigin);
-    return studyWebManager.navigate(action, url);
-  });
-  ipcMain.handle('q:study-web-state', async (event, key) => {
-    assertTrustedIpcSender(event, shellView?.webContents, trustedOrigin);
-    return studyWebManager.getState(key);
-  });
-  ipcMain.handle('q:study-web-release-all', async (event, opts) => {
-    assertTrustedIpcSender(event, shellView?.webContents, trustedOrigin);
-    return studyWebManager.releaseAll(opts || {});
-  });
+  registerStudyWebIpc(ipcMain, studyWebManager, () => shellView?.webContents, () => trustedOrigin);
 }
 
 function prepareShellWindow(trustedSession) {
@@ -347,6 +329,10 @@ function prepareShellWindow(trustedSession) {
     shellView.setBounds({ x: 0, y: 0, width: b.width, height: b.height });
   };
   resizeShell();
+  mainWindow.on('close', (event) => {
+    event.preventDefault();
+    void shutdownGracefully(0);
+  });
   mainWindow.on('resize', () => {
     resizeShell();
     studyWebManager?.handleWindowResize();
@@ -424,6 +410,7 @@ async function bootBackend() {
 
   const tListen0 = performance.now();
   desktopToken = crypto.randomBytes(32).toString('hex');
+  const tCreateApp0 = performance.now();
   fastifyApp = createApp({
     dataDirectory,
     staticDirectory,
@@ -452,10 +439,15 @@ async function bootBackend() {
     });
   }
 
+  bootTimings.createAppMs = Math.round(performance.now() - tCreateApp0);
+  const tFastifyListen0 = performance.now();
   const address = await fastifyApp.listen({ host: '127.0.0.1', port: 0 });
+  bootTimings.fastifyListenMs = Math.round(performance.now() - tFastifyListen0);
   const bound = fastifyApp.server.address();
   const actualPort = bound && typeof bound === 'object' ? bound.port : 0;
+  const tUpdatePort0 = performance.now();
   await instanceLock.updatePort(actualPort);
+  bootTimings.updatePortMs = Math.round(performance.now() - tUpdatePort0);
   bootTimings.listenMs = Math.round(performance.now() - tListen0);
   trustedOrigin = `http://127.0.0.1:${actualPort}`;
   bootTimings.securityAndCoreReadyMs = Math.round(performance.now() - startEpoch);
@@ -474,13 +466,20 @@ async function waitForWorkbenchInteractive() {
       const loadingBanner = document.body && document.body.innerText.includes('正在加载工作区');
       if (main && sidebar && bodyLen > 50 && navLinks >= 2 && !loadingBanner) {
         const nav = performance.getEntriesByType('navigation')[0];
+        const fcp = performance.getEntriesByName('first-contentful-paint')[0];
+        const workspaceRequest = performance.getEntriesByType('resource').find((entry) => entry.name.endsWith('/api/workspace'));
         resolve({
           ready: true,
           pollWaitMs: Math.round(performance.now() - start),
           bodyTextLen: bodyLen,
           navControlsCount: navLinks,
+          requestStartMs: nav ? Math.round(nav.requestStart) : null,
+          responseEndMs: nav ? Math.round(nav.responseEnd) : null,
           domInteractiveMs: nav ? Math.round(nav.domInteractive) : null,
           domContentLoadedMs: nav ? Math.round(nav.domContentLoadedEventEnd) : null,
+          firstContentfulPaintMs: fcp ? Math.round(fcp.startTime) : null,
+          workspaceRequestStartMs: workspaceRequest ? Math.round(workspaceRequest.startTime) : null,
+          workspaceResponseEndMs: workspaceRequest ? Math.round(workspaceRequest.responseEnd) : null,
         });
         return;
       }
@@ -822,7 +821,18 @@ app.whenReady().then(async () => {
         bootTimings.windowFirstPaintMs = Math.round(performance.now() - startEpoch);
       }
     };
-    shellView.webContents.once('dom-ready', showWindowOnce);
+    shellView.webContents.on('did-start-navigation', (details) => {
+      if (details.isMainFrame && bootTimings.didStartNavigationMs === undefined) {
+        bootTimings.didStartNavigationMs = Math.round(performance.now() - startEpoch);
+      }
+    });
+    shellView.webContents.once('dom-ready', () => {
+      bootTimings.domReadyMs = Math.round(performance.now() - startEpoch);
+      showWindowOnce();
+    });
+    shellView.webContents.once('did-finish-load', () => {
+      bootTimings.didFinishLoadMs = Math.round(performance.now() - startEpoch);
+    });
 
     const tLoad0 = performance.now();
     await shellView.webContents.loadURL(trustedOrigin + '/');
@@ -831,6 +841,15 @@ app.whenReady().then(async () => {
 
     // Wait for real React workbench hydration & interactive controls
     const interactiveDomMetrics = await waitForWorkbenchInteractive();
+    if (profileBoot && !measureBootOnly && !verifyStage1) {
+      console.log('BOOT_TIMINGS:', JSON.stringify({
+        ...bootTimings,
+        totalWallToWorkbenchInteractiveMs: bootTimings.spawnToMainEntryMs !== null
+          ? bootTimings.spawnToMainEntryMs + (bootTimings.workbenchInteractiveMs ?? 0)
+          : null,
+        interactiveDomMetrics,
+      }));
+    }
 
     // Progressive Phase 2: Start background directory watchers & lazy third-party partition
     // AFTER the workbench is already interactive for the user.

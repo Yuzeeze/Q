@@ -70,9 +70,11 @@ html, body {
 `;
 
 const YOUTUBE_CLEAN_CSS = `
-/* Q StudyStudio · Reversible YouTube Clean Mode (hides recommendations & Shorts, preserves Playlists) */
+/* Q StudyStudio · Reversible YouTube Clean Mode (hides home feed, recommendations & Shorts; preserves search & Playlists) */
 #related,
-ytd-watch-next-secondary-results-renderer #items,
+ytd-watch-next-secondary-results-renderer,
+ytd-playlist-panel-renderer:not([has-items]),
+ytd-playlist-panel-renderer[hidden],
 ytd-reel-shelf-renderer,
 ytd-rich-shelf-renderer[is-shorts],
 ytd-shorts,
@@ -81,29 +83,62 @@ ytd-companion-slot-renderer,
 #panels ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-ads"],
 #chat-container,
 #donation-shelf,
-ytd-popup-container tp-yt-paper-dialog ytd-mealbar-promo-renderer {
+ytd-popup-container tp-yt-paper-dialog ytd-mealbar-promo-renderer,
+ytd-browse[page-subtype="home"] ytd-rich-grid-renderer,
+ytd-browse[page-subtype="home"] #chips-wrapper,
+ytd-mini-guide-entry-renderer[aria-label*="Shorts"],
+a#endpoint[title="Shorts"] {
   display: none !important;
 }
-/* Explicitly keep course playlists visible and usable */
-ytd-playlist-panel-renderer,
-#playlist {
+/* Explicitly keep the top masthead and search box usable so learners can search for courses */
+#masthead,
+#search,
+ytd-searchbox {
+  visibility: visible !important;
+  pointer-events: auto !important;
+}
+/* Home page distraction-free hint */
+ytd-browse[page-subtype="home"] #primary::before {
+  content: "纯净模式已隐藏首页推荐流 · 请使用上方搜索框查找课程";
+  display: block;
+  margin: 72px auto 24px;
+  padding: 14px 20px;
+  max-width: 560px;
+  text-align: center;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.6;
+  color: #f8fafc;
+  background: rgba(15, 23, 42, 0.82);
+  border-radius: 14px;
+}
+/* Explicitly keep real course playlists visible and usable */
+ytd-playlist-panel-renderer[has-items]:not([hidden]),
+#playlist:not([hidden]) {
   display: block !important;
 }
-/* Narrow-pane adaptation: when no playlist is present, let primary player fill cleanly */
-@media (max-width: 1080px) {
-  ytd-watch-flexy[flexy] #columns.ytd-watch-flexy {
-    flex-direction: column !important;
-  }
-  ytd-watch-flexy #primary.ytd-watch-flexy {
-    min-width: 0 !important;
-    max-width: 100% !important;
-    padding-right: 12px !important;
-  }
-  ytd-watch-flexy #secondary.ytd-watch-flexy {
-    width: 100% !important;
-    min-width: 0 !important;
-    padding-right: 12px !important;
-  }
+/* Watch page: video fills the whole reading pane, real playlists stack cleanly right below it */
+ytd-watch-flexy[flexy] #columns.ytd-watch-flexy {
+  flex-direction: column !important;
+  max-width: 100% !important;
+}
+ytd-watch-flexy #primary.ytd-watch-flexy {
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  padding-right: 12px !important;
+}
+ytd-watch-flexy #player-container-outer,
+ytd-watch-flexy #player-container-inner,
+ytd-watch-flexy .html5-video-player {
+  max-width: 100% !important;
+  width: 100% !important;
+}
+ytd-watch-flexy #secondary.ytd-watch-flexy {
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  padding-right: 12px !important;
 }
 `;
 

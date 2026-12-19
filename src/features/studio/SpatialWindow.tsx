@@ -1,3 +1,4 @@
+import { useFrameUpdate } from './useFrameUpdate.ts';
 import { useRef, type ReactNode } from 'react';
 import type { StudioFrame } from '../../../shared/studio.ts';
 
@@ -28,6 +29,7 @@ export function computeResizedFrame(
 
 export function SpatialWindow({
   frame,
+  cardId,
   color,
   title,
   badge,
@@ -39,6 +41,7 @@ export function SpatialWindow({
   children,
 }: {
   frame: StudioFrame;
+  cardId: string;
   color: string;
   title: ReactNode;
   badge?: ReactNode;
@@ -49,6 +52,7 @@ export function SpatialWindow({
   onCommit?: () => void;
   children: ReactNode;
 }) {
+  const motion = useFrameUpdate(onFrameChange);
   const dragOrigin = useRef<{ sx: number; sy: number; ox: number; oy: number; id: number } | null>(null);
   const resizeOrigin = useRef<{
     dir: ResizeDir;
@@ -60,6 +64,7 @@ export function SpatialWindow({
 
   return (
     <section
+      data-studio-card={cardId}
       className={`studio-window ${className} ${frame.collapsed ? 'is-collapsed' : ''}`.trim()}
       style={{
         left: `${frame.x}px`,
@@ -74,7 +79,7 @@ export function SpatialWindow({
       <header
         className="studio-window-bar"
         onPointerDown={(event) => {
-          if (event.button !== 0) return;
+          if (event.button !== 0 || event.currentTarget.closest('.is-stacked')) return;
           if ((event.target as HTMLElement).closest('button, input, textarea, a, select')) return;
           onFocus();
           event.preventDefault();
@@ -91,7 +96,7 @@ export function SpatialWindow({
         onPointerMove={(event) => {
           const drag = dragOrigin.current;
           if (!drag || drag.id !== event.pointerId) return;
-          onFrameChange({
+          motion.schedule({
             x: Math.round(drag.ox + (event.clientX - drag.sx)),
             y: Math.round(drag.oy + (event.clientY - drag.sy)),
           });
@@ -100,9 +105,12 @@ export function SpatialWindow({
           const drag = dragOrigin.current;
           if (!drag || drag.id !== event.pointerId) return;
           dragOrigin.current = null;
+          motion.flush();
           onCommit?.();
         }}
         onPointerCancel={() => {
+          motion.flush();
+          onCommit?.();
           dragOrigin.current = null;
         }}
       >
@@ -135,15 +143,18 @@ export function SpatialWindow({
             onPointerMove={(event) => {
               const r = resizeOrigin.current;
               if (!r || r.id !== event.pointerId) return;
-              onFrameChange(computeResizedFrame(r.dir, r.origin, event.clientX - r.sx, event.clientY - r.sy));
+              motion.schedule(computeResizedFrame(r.dir, r.origin, event.clientX - r.sx, event.clientY - r.sy));
             }}
             onPointerUp={(event) => {
               const r = resizeOrigin.current;
               if (!r || r.id !== event.pointerId) return;
               resizeOrigin.current = null;
+              motion.flush();
               onCommit?.();
             }}
             onPointerCancel={() => {
+              motion.flush();
+              onCommit?.();
               resizeOrigin.current = null;
             }}
           />

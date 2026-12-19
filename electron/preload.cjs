@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld('qDesktop', Object.freeze({
     node: process.versions.node,
   }),
   openExternal: (url) => ipcRenderer.invoke('q:open-external', url),
+  copyText: (text) => ipcRenderer.invoke('q:copy-text', text),
   getRuntimeInfo: () => ipcRenderer.invoke('q:runtime-info'),
   studyWeb: Object.freeze({
     attach: (payload) => ipcRenderer.invoke('q:study-web-attach', payload),
@@ -23,6 +24,7 @@ contextBridge.exposeInMainWorld('qDesktop', Object.freeze({
     setCleanMode: (enabled) => ipcRenderer.invoke('q:study-web-clean-mode', enabled),
     getSelection: () => ipcRenderer.invoke('q:study-web-selection'),
     clearSelection: () => ipcRenderer.invoke('q:study-web-clear-selection'),
+    syncAnchors: (key, anchors) => ipcRenderer.invoke('q:study-web-sync-anchors', key, anchors),
     navigate: (action, url) => ipcRenderer.invoke('q:study-web-navigate', action, url),
     getState: (key) => ipcRenderer.invoke('q:study-web-state', key),
     releaseAll: (opts) => ipcRenderer.invoke('q:study-web-release-all', opts),

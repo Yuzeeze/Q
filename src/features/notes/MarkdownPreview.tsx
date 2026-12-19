@@ -54,4 +54,19 @@ const MarkdownPreview = memo(function MarkdownPreview({ text, enableMath = true,
   </article>;
 });
 
+// Keep large, complete paragraphs stable while the last paragraph streams.
+// Final answers always pass through the full-document renderer above.
+export function StreamingPreview({text}: {text:string}) {
+  const split = useMemo(() => {
+    if (text.length < 1024) return 0;
+    const boundary = text.lastIndexOf('\n\n', text.length - 128);
+    if (boundary < 512) return 0;
+    const prefix = text.slice(0, boundary);
+    if (/^[ ]{0,3}(?:```|~~~)|\$\$|\\\[|\\begin\{/m.test(prefix)) return 0;
+    return boundary + 2;
+  }, [text]);
+  return split ? <><MarkdownPreview text={text.slice(0, split)} /><MarkdownPreview text={text.slice(split)} /></>
+    : <MarkdownPreview text={text} />;
+}
+
 export default MarkdownPreview;

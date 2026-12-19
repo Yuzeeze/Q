@@ -1,16 +1,19 @@
-import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react';
 import { ArrowLeft, ArrowRight, Crop, ExternalLink, EyeOff, Globe, MessageSquareQuote, RefreshCw } from 'lucide-react';
 import {
   extractEpisodeFromUrl,
   formatMediaTimestamp,
   sanitizeWebUrlForStorage,
+  type StudioCard,
   type StudioSource,
 } from '../../../shared/studio.ts';
 import {
   platform,
+  type StudyWebAnchorInput,
   type StudyWebBounds,
   type StudyWebMediaCapability,
   type StudyWebMediaSource,
+  type StudyWebNormRect,
   type StudyWebSelectionPayload,
 } from '../../platform/adapter.ts';
 import { message } from '../../services/api.ts';
@@ -34,6 +37,7 @@ export interface PendingWebJump {
   textPrefix?: string;
   textSuffix?: string;
   scrollY?: number;
+  rect?: StudyWebNormRect;
   nonce: number;
 }
 
@@ -105,11 +109,13 @@ export function StudioWebPane({
   sessionState,
   initialJump,
   occluded,
+  cards,
   handleRef,
   onSessionChange,
   onViewportRectChange,
   onSelectAsk,
   onDismissMenu,
+  onAnchorOrderChange,
 }: {
   viewKey: string;
   resourceId: string;
@@ -122,11 +128,13 @@ export function StudioWebPane({
   initialJump?: PendingWebJump | null;
   /** True ONLY when an actual DOM modal/popover physically overlaps this web viewport (Strategy A fallback). */
   occluded: boolean;
+  cards?: StudioCard[];
   handleRef?: Ref<StudioWebHandle>;
   onSessionChange?: (snapshot: WebSessionSnapshot) => void;
   onViewportRectChange?: (rect: DOMRect | null) => void;
   onSelectAsk?: (payload: { rect: DOMRect; source: StudioSource; image?: string; fromWebCrop?: boolean }) => void;
   onDismissMenu?: () => void;
+  onAnchorOrderChange?: (orderMap: Record<string, number>) => void;
 }) {
   const stageRef = useRef<HTMLDivElement>(null);
   const onSessionRef = useRef(onSessionChange);
@@ -137,6 +145,8 @@ export function StudioWebPane({
   onSelectAskRef.current = onSelectAsk;
   const onDismissMenuRef = useRef(onDismissMenu);
   onDismissMenuRef.current = onDismissMenu;
+  const onAnchorOrderRef = useRef(onAnchorOrderChange);
+  onAnchorOrderRef.current = onAnchorOrderChange;
   const initialSessionRef = useRef(sessionState);
   initialSessionRef.current = sessionState;
   const initialJumpRef = useRef(initialJump);
@@ -168,6 +178,48 @@ export function StudioWebPane({
   const cropPendingMenuRef = useRef(false);
 
   const studyWeb = platform.studyWeb;
+
+  const webAnchors = useMemo<StudyWebAnchorInput[]>(() => {
+    const list = cards ?? [];
+    const out: StudyWebAnchorInput[] = [];
+    for (const card of list) {
+      const src = card.source;
+      if (src.surface !== 'web') continue;
+      const quote = src.quote.trim().slice(0, 500);
+      if (quote.length < 2) continue;
+      const matchesResource = Boolean(src.resourceId && src.resourceId === resourceId);
+      const matchesUrl = Boolean(src.url && (src.url === url || src.url === currentUrl));
+      if (!matchesResource && !matchesUrl) continue;
+      out.push({
+        id: card.id,
+        quote,
+        ...(src.textPrefix ? { textPrefix: src.textPrefix.slice(0, 64) } : {}),
+        ...(src.textSuffix ? { textSuffix: src.textSuffix.slice(0, 64) } : {}),
+        color: card.color,
+      });
+    }
+    return out;
+  }, [cards, resourceId, url, currentUrl]);
+
+  const anchorSignature = JSON.stringify(webAnchors);
+  // Sync numbered reading-order anchors into the visible web page after it loads / cards change
+  useEffect(() => {
+    if (!studyWeb || !viewKey || loading || occluded) return;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      void studyWeb
+        .syncAnchors(viewKey, webAnchors)
+        .then((res) => {
+          if (!active) return;
+          onAnchorOrderRef.current?.(res?.orderMap ?? {});
+        })
+        .catch(() => undefined);
+    }, 80);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [studyWeb, viewKey, loading, occluded, anchorSignature]);
 
   const cleanupCropCanvas = useCallback(() => {
     releaseCanvas(cropCanvasRef.current);
@@ -201,9 +253,10 @@ export function StudioWebPane({
     },
     [resourceId, currentUrl, url, pageTitle, title],
   );
+  const emitSelectionAsAskRef = useRef(emitSelectionAsAsk);
+  emitSelectionAsAskRef.current = emitSelectionAsAsk;
 
-  const cancelCrop = useCallback(async () => {
-    const wasPlaying = Boolean(cropCapture?.wasPlaying);
+  const resetCropUi = useCallback(() => {
     cropDragRef.current = null;
     cropPendingMenuRef.current = false;
     setCropBox(null);
@@ -211,24 +264,12 @@ export function StudioWebPane({
     setCropCapture(null);
     setFrozenImage(null);
     cleanupCropCanvas();
-    if (studyWeb) {
-      const res = await studyWeb.endCrop({ resumeIfWasPlaying: true }).catch(() => undefined);
-      if (wasPlaying && res && !res.resumed) {
-        setNotice('已取消框选；未能自动恢复视频播放，请手动点击播放。');
-      }
-    }
-  }, [studyWeb, cleanupCropCanvas, cropCapture]);
+  }, [cleanupCropCanvas]);
 
   const finishCrop = useCallback(
     async (cancelled: boolean) => {
       const wasPlaying = Boolean(cropCapture?.wasPlaying);
-      cropPendingMenuRef.current = false;
-      cropDragRef.current = null;
-      setCropBox(null);
-      setCropping(false);
-      setCropCapture(null);
-      setFrozenImage(null);
-      cleanupCropCanvas();
+      resetCropUi();
       if (studyWeb) {
         const res = await studyWeb.endCrop({ resumeIfWasPlaying: cancelled }).catch(() => undefined);
         if (cancelled && wasPlaying && res && !res.resumed) {
@@ -236,8 +277,10 @@ export function StudioWebPane({
         }
       }
     },
-    [studyWeb, cleanupCropCanvas, cropCapture],
+    [studyWeb, resetCropUi, cropCapture],
   );
+
+  const cancelCrop = useCallback(() => finishCrop(true), [finishCrop]);
 
   const startCrop = useCallback(async () => {
     if (!studyWeb || cropBusy) return;
@@ -309,6 +352,7 @@ export function StudioWebPane({
           textPrefix: source.textPrefix,
           textSuffix: source.textSuffix,
           scrollY: source.scrollY,
+          rect: source.rect,
         });
         if (res?.state) {
           if (res.state.url) setCurrentUrl(res.state.url);
@@ -351,12 +395,7 @@ export function StudioWebPane({
     let active = true;
     setLoadError('');
     setNotice('');
-    setFrozenImage(null);
-    setCropping(false);
-    setCropCapture(null);
-    setCropBox(null);
-    cropPendingMenuRef.current = false;
-    cleanupCropCanvas();
+    resetCropUi();
 
     const saved = initialSessionRef.current;
     const jump = initialJumpRef.current;
@@ -375,13 +414,14 @@ export function StudioWebPane({
         restoreTimeSec: saved?.timestampSec ?? null,
         ...(jump?.url ? { forceUrl: jump.url } : {}),
         ...(typeof jump?.timestampSec === 'number' ? { forceSeekSec: jump.timestampSec } : {}),
-        ...(jump && (jump.quote || typeof jump.scrollY === 'number')
+        ...(jump && (jump.quote || typeof jump.scrollY === 'number' || jump.rect)
           ? {
               pendingLocate: {
                 quote: jump.quote,
                 textPrefix: jump.textPrefix,
                 textSuffix: jump.textSuffix,
                 scrollY: jump.scrollY,
+                rect: jump.rect,
               },
             }
           : {}),
@@ -432,7 +472,7 @@ export function StudioWebPane({
         setLoading(false);
         setLoadError(`网页加载失败（${evt.errorDescription || evt.errorCode}），可点击刷新或用外部浏览器打开。`);
       } else if (evt.type === 'selection' && evt.key === viewKey) {
-        emitSelectionAsAsk(evt);
+        emitSelectionAsAskRef.current(evt);
       } else if (evt.type === 'selection-cleared' && evt.key === viewKey) {
         onDismissMenuRef.current?.();
       }
@@ -457,7 +497,7 @@ export function StudioWebPane({
         }
       }).catch(() => undefined);
     };
-  }, [studyWeb, viewKey, url, title, cleanupCropCanvas, emitSelectionAsAsk]);
+  }, [studyWeb, viewKey, url, title, cleanupCropCanvas, resetCropUi]);
 
   // Live bounds sync via useLayoutEffect (synchronous on splitter drag/sidebar toggle) + ResizeObserver/window resize
   const lastBoundsKeyRef = useRef('');

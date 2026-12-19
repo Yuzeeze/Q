@@ -2,8 +2,8 @@ export async function prepareImage(source: File | HTMLCanvasElement) {
   if (source instanceof File && (!/^image\/(png|jpeg|webp)$/i.test(source.type) || source.size > 20*1024*1024))
     throw Error('请选择 20 MB 以内的 PNG、JPEG 或 WebP 图片。');
   const bitmap = source instanceof File ? await createImageBitmap(source) : source;
+  const canvas = document.createElement('canvas');
   try {
-    const canvas = document.createElement('canvas');
     const scale = Math.min(1, 2400 / Math.max(bitmap.width,bitmap.height));
     canvas.width = Math.max(1, Math.round(bitmap.width * scale));
     canvas.height = Math.max(1, Math.round(bitmap.height * scale));
@@ -16,5 +16,8 @@ export async function prepareImage(source: File | HTMLCanvasElement) {
       if (data.startsWith('data:image/') && data.length <= 2800000) return data;
     }
     throw Error('图片过大，请裁剪后重试。');
-  } finally { if (bitmap instanceof ImageBitmap) bitmap.close(); }
+  } finally {
+    canvas.width = canvas.height = 0;
+    if (bitmap instanceof ImageBitmap) bitmap.close();
+  }
 }

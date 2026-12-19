@@ -11,8 +11,10 @@ import { createApp } from '../server/app.ts';
 import {
   buildFollowUpWithStagedContext,
   buildTemplatePrompt,
+  buildTitlePrompt,
   DEFAULT_STUDIO_TEMPLATES,
   defaultStudioState,
+  deriveCardTitle,
   extractEpisodeFromUrl,
   formatMediaTimestamp,
   sanitizeWebUrlForStorage,
@@ -131,6 +133,25 @@ test('URL sanitization, episode extraction, schema compatibility, and AI prompt 
   assert.match(followUp, /A pointer stores the memory address/);
   assert.match(followUp, /这和指针有什么关系？/);
 
+  // Auto-title derivation: first heading wins, else first meaningful line outside code fences
+  assert.equal(deriveCardTitle('# fread 和 fwrite 的用法\n\n这两个是 C 标准库 <stdio.h> 里的函数。'), 'fread 和 fwrite 的用法');
+  assert.equal(deriveCardTitle('根据你提供的片段，矩阵的秩等于列空间的维数。\n\n| 代码 | 含义 |'), '根据你提供的片段，矩阵的秩等于列空间的维数。');
+  assert.equal(deriveCardTitle('```c\nint main(){}\n```\n\n- **要点**：先检查参数'), '要点：先检查参数');
+  assert.equal(deriveCardTitle(''), '');
+  assert.equal(deriveCardTitle('   \n\n'), '');
+  const clippedTitle = deriveCardTitle('这是一段非常长的回答开头用来验证标题会被截断到固定长度以内避免撑破卡片头部布局');
+  assert.ok(clippedTitle.length <= 31 && clippedTitle.endsWith('…'), `long answer must be clipped, got ${clippedTitle}`);
+  assert.equal(deriveCardTitle('「矩阵的秩与列空间」'), '矩阵的秩与列空间', 'quoted model replies must normalize to a bare title');
+
+  // Model title prompt carries only visible Q&A text, truncated, and asks for a bare title
+  const titlePrompt = buildTitlePrompt('先解释一下矩阵的秩', '矩阵的秩等于列空间的维数。');
+  assert.match(titlePrompt, /不超过 16 个字/);
+  assert.match(titlePrompt, /先解释一下矩阵的秩/);
+  assert.match(titlePrompt, /列空间的维数/);
+  const clippedPrompt = buildTitlePrompt('q'.repeat(2000), 'a'.repeat(5000));
+  assert.ok(!clippedPrompt.includes('q'.repeat(601)), 'question must be truncated before sending');
+  assert.ok(!clippedPrompt.includes('a'.repeat(2001)), 'answer must be truncated before sending');
+
   // Backward-compatible v1 studioStateSchema accepts web/video cards while still rejecting version 2
   const validState = {
     ...defaultStudioState('cs50x'),
@@ -153,6 +174,11 @@ test('URL sanitization, episode extraction, schema compatibility, and AI prompt 
   };
   assert.equal(studioStateSchema.safeParse(validState).success, true);
   assert.equal(studioStateSchema.safeParse({ ...validState, version: 2 }).success, false);
+  // Manual rename marker must survive strict validation so it can be persisted
+  assert.equal(
+    studioStateSchema.safeParse({ ...validState, cards: [{ ...validState.cards[0], userTitled: true }] }).success,
+    true,
+  );
 });
 
 test('Electron studyWebManager Stage 2.2: LRU episode/time/URL recovery, CDP boundaries, web selection, crop pause/restore, and source jump-back', { timeout: 120_000 }, async () => {
@@ -402,6 +428,32 @@ app.whenReady().then(async () => {
   });
   const articleAfterLocate = await articleView.webContents.executeJavaScript('({ scrollY: window.scrollY, hasOverlay: Boolean(document.getElementById("__q_locate_overlay")) })');
 
+  // Crop-region card jump-back: placeholder quote + normalized rect must flash the captured area
+  const locateCropRect = await mgr.locate({
+    key: 'cs50x:articleB',
+    url: baseUrl + '/article',
+    quote: '网页框选区域',
+    rect: { x: 0.25, y: 0.2, w: 0.4, h: 0.3 },
+  });
+  const articleAfterCropRect = await articleView.webContents.executeJavaScript('({ hasOverlay: Boolean(document.getElementById("__q_locate_overlay")) })');
+
+  // Already at the recorded position -> located by verified state, never by requiring movement
+  const currentScrollY = await articleView.webContents.executeJavaScript('window.scrollY');
+  const locateAlreadyThere = await mgr.locate({
+    key: 'cs50x:articleB',
+    url: baseUrl + '/article',
+    quote: '网页框选区域',
+    scrollY: currentScrollY,
+  });
+
+  // Target the page cannot reach -> must honestly report failure instead of claiming success
+  const locateUnreachable = await mgr.locate({
+    key: 'cs50x:articleB',
+    url: baseUrl + '/article',
+    quote: '网页框选区域',
+    scrollY: 999999,
+  });
+
   await mgr.releaseAll({ clearCheckpoints: true });
   const finalDebug = mgr.getDebugInfo();
 
@@ -440,6 +492,10 @@ app.whenReady().then(async () => {
     statusAfterLocateSameEp,
     locateArticle,
     articleAfterLocate,
+    locateCropRect,
+    articleAfterCropRect,
+    locateAlreadyThere,
+    locateUnreachable,
     finalDebug,
   }) + '\\n');
 
@@ -528,6 +584,15 @@ app.whenReady().then(async () => {
       assert.ok(result.articleAfterLocate.scrollY > 300, 'article jump-back must scroll to matched text');
       assert.equal(result.articleAfterLocate.hasOverlay, true, 'article jump-back must render transient highlight overlay');
 
+      // Crop-region cards carry no page text: jump-back must flash the captured rect instead of silently doing nothing
+      assert.equal(result.locateCropRect.located, true, 'crop-region card must locate through its normalized rect');
+      assert.equal(result.articleAfterCropRect.hasOverlay, true, 'crop-region jump-back must flash the captured area');
+
+      // Success is verified against the target state, not against movement: already there counts, unreachable fails
+      assert.equal(result.locateAlreadyThere.located, true, 'already at the recorded position must count as located without moving');
+      assert.equal(result.locateUnreachable.located, false, 'a position the page cannot reach must not claim located');
+      assert.ok(typeof result.locateUnreachable.degradedReason === 'string' && result.locateUnreachable.degradedReason.length > 0, 'unreachable target must report a degraded reason');
+
       assert.equal(result.finalDebug.instanceCount, 0);
       assert.equal(result.finalDebug.ownedDebuggerCount, 0);
     } finally {
@@ -550,6 +615,7 @@ test('StudyStudio E2E: minimal append-to-existing-card flow, privacy-clean AI pa
 
       // Mock AI status, models, and chat streaming so we can inspect exact outbound AI payloads without network calls
       const capturedAiRequests: Array<Record<string, any>> = [];
+      const capturedTitleRequests: Array<Record<string, any>> = [];
       await page.route('**/api/ai/status', async (route) => {
         await route.fulfill({
           status: 200,
@@ -561,15 +627,29 @@ test('StudyStudio E2E: minimal append-to-existing-card flow, privacy-clean AI pa
         await route.fulfill({
           status: 200,
           contentType: 'application/json',
-          body: JSON.stringify([{ slug: 'gpt-6-luna', displayName: 'GPT-6 Luna (Mock)' }]),
+          body: JSON.stringify([{ slug: 'gpt-6-luna', displayName: 'GPT-6 Luna (Mock)', reasoningEfforts: ['low','high'] }]),
         });
       });
       await page.route('**/api/ai/chat', async (route) => {
         const body = route.request().postDataJSON();
+        const firstContent = String(body?.input?.[0]?.content ?? '');
+        if (firstContent.includes('拟一个简短标题')) {
+          capturedTitleRequests.push(body);
+          if (firstContent.includes('TITLE_FAIL')) {
+            await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ message: '标题请求失败' }) });
+            return;
+          }
+          const titleNdjson = [
+            JSON.stringify({ delta: '矩阵的秩' }),
+            JSON.stringify({ done: true, text: '「矩阵的秩与列空间」' }),
+          ].join('\n') + '\n';
+          await route.fulfill({ status: 200, contentType: 'application/x-ndjson', body: titleNdjson });
+          return;
+        }
         capturedAiRequests.push(body);
         const ndjson = [
           JSON.stringify({ delta: '根据你提供的片段，' }),
-          JSON.stringify({ done: true, text: '根据你提供的片段，矩阵的秩等于列空间的维数。' }),
+          JSON.stringify({ done: true, text: '根据你提供的片段，矩阵的秩等于列空间的维数。\n\n| 代码 | 含义 | 示例 |\n| --- | --- | --- |\n| `float factor = atof(argv[3]);` | 将字符串转换为浮点数 | 缩放系数 |\n\n调用 `atof(argv[3])` 前先检查参数个数。' }),
         ].join('\n') + '\n';
         await route.fulfill({ status: 200, contentType: 'application/x-ndjson', body: ndjson });
       });
@@ -597,10 +677,58 @@ test('StudyStudio E2E: minimal append-to-existing-card flow, privacy-clean AI pa
       await page.getByRole('button', { name: '自由问答' }).click();
       await page.locator('.studio-qa-window').first().waitFor({ timeout: 5000 });
       const composer = page.locator('.studio-qa-window').first().getByLabel('卡片追问输入');
+      const qaWindow = page.locator('.studio-qa-window').first();
+      const sheet = page.locator('.studio-qa-expanded-sheet');
+      await composer.fill('未发送的问题');
+      for (let round = 0; round < 2; round++) {
+        await qaWindow.getByLabel('展开精读').click();
+        await sheet.getByLabel('关闭精读，返回画布').click();
+        assert.equal(await composer.inputValue({ timeout: 3000 }), '未发送的问题');
+      }
+      await qaWindow.getByLabel('展开精读').click();
+      await sheet.getByLabel('修改标题').click();
+      await sheet.getByLabel('卡片标题').press('Escape');
+      await sheet.getByLabel('修改标题').waitFor({ timeout: 3000 });
+      await page.keyboard.press('Escape');
+      assert.equal(await composer.inputValue({ timeout: 3000 }), '未发送的问题');
+      await qaWindow.getByLabel('隐藏卡片').click();
+      await page.getByRole('button', { name: '撤销隐藏' }).click();
+      assert.equal(await composer.inputValue(), '未发送的问题');
+      await qaWindow.getByLabel('隐藏卡片').click();
+      await page.getByRole('tab', { name: /卡片/ }).click();
+      const hiddenRow = page.locator('.studio-card-list-row').filter({ hasText: '已隐藏' }).first();
+      await hiddenRow.locator('.studio-dir-item').click();
+      assert.equal(await composer.inputValue(), '未发送的问题');
+      await page.getByRole('tab', { name: '资料' }).click();
       await composer.fill('先解释一下矩阵的秩');
       await composer.press('Enter');
       await page.locator('.studio-qa-answer').getByText(/列空间的维数/).waitFor({ timeout: 5000 });
       assert.equal(capturedAiRequests.length, 1);
+      assert.equal(capturedAiRequests[0].reasoningEffort, undefined);
+
+      // First answer: a model-written title replaces the template title
+      await page.waitForFunction(
+        () => document.querySelector('.studio-qa-window .studio-window-title')?.textContent === '矩阵的秩与列空间',
+        { timeout: 5000 },
+      );
+      assert.equal(capturedTitleRequests.length, 1, 'first answer must request exactly one model title');
+      assert.equal(capturedTitleRequests[0].images, undefined, 'title request must never carry images');
+      assert.doesNotMatch(JSON.stringify(capturedTitleRequests[0]), /rootId|C:\\\\|线性代数\.md/i, 'title request must never contain local paths');
+
+      // Manual rename must stick and must never be overwritten by later answers or title requests
+      await page.locator('.studio-qa-window').first().getByRole('button', { name: '修改标题' }).click();
+      const titleInput = page.locator('.studio-qa-window').first().getByLabel('卡片标题');
+      await titleInput.fill('秩与列空间（手动）');
+      await titleInput.press('Enter');
+      await page.waitForFunction(
+        () => document.querySelector('.studio-qa-window .studio-window-title')?.textContent === '秩与列空间（手动）',
+        { timeout: 5000 },
+      );
+      await page.locator('.studio-model-pill').click();
+      const effort = page.getByLabel('推理档位', { exact: true });
+      assert.equal(await effort.locator('option').count(), 3);
+      await effort.selectOption('high');
+      await page.locator('.studio-model-pill').click();
 
       // Select text inside Markdown note -> open AskTemplateMenu -> click「追加到卡片」
       await page.locator('.studio-reader-scroll .markdown-preview').waitFor({ timeout: 8000 });
@@ -635,11 +763,89 @@ test('StudyStudio E2E: minimal append-to-existing-card flow, privacy-clean AI pa
       await composer.press('Enter');
       await page.waitForFunction(() => document.querySelectorAll('.studio-qa-answer').length >= 2, { timeout: 5000 });
       assert.equal(await page.locator('.studio-qa-staged-chip').count(), 0, 'staged chip must clear after send');
+      assert.equal(
+        await page.locator('.studio-qa-window').first().locator('.studio-window-title').textContent(),
+        '秩与列空间（手动）',
+        'a later answer must never overwrite a user-set title',
+      );
+      assert.equal(capturedTitleRequests.length, 1, 'follow-up answers must not request another title');
+      const canvas = page.locator('.studio-canvas');
+      const layout = canvas.getByLabel('卡片布局');
+      await canvas.evaluate(el => { el.style.flex = '0 0 340px'; });
+      await page.locator('.studio-canvas.is-stacked').waitFor({ timeout: 4000 });
+      const table = canvas.locator('.studio-qa-answer table').first();
+      await table.waitFor({ timeout: 4000 });
+      assert.ok(await table.evaluate(t => {
+        const code = t.querySelector('td code')!;
+        const thread = t.closest('.studio-qa-thread')!;
+        return t.scrollWidth > t.clientWidth && code.getClientRects().length === 1
+          && thread.scrollWidth <= thread.clientWidth + 1;
+      }));
+      await canvas.getByLabel('放大回答文字').click();
+      assert.equal(await canvas.locator('.markdown-preview').first().evaluate(el => getComputedStyle(el).fontSize), '16px');
+      await canvas.getByLabel('恢复回答字号').click();
+      await page.getByRole('button', { name: '自由问答' }).click();
+      assert.ok(await canvas.evaluate(el => {
+        const outer = el.getBoundingClientRect();
+        const cards = Array.from(el.querySelectorAll('.studio-window'), card => card.getBoundingClientRect());
+        return cards.length === 2 && cards[0].bottom <= cards[1].top &&
+          cards.every(card => card.left >= outer.left && card.right <= outer.right);
+      }));
+      await layout.selectOption('free');
+      assert.equal(await canvas.evaluate(el => el.classList.contains('is-stacked')), false);
       assert.equal(capturedAiRequests.length, 2);
+      assert.equal(capturedAiRequests[1].reasoningEffort, 'high');
       const secondPayloadStr = JSON.stringify(capturedAiRequests[1]);
       assert.match(secondPayloadStr, /补充引用/);
       assert.match(secondPayloadStr, /结合刚才补充的笔记继续说明/);
       assert.doesNotMatch(secondPayloadStr, /rootId|C:\\\\|线性代数\.md/i, 'AI payload must never contain local paths or rootId');
+
+      // Pasting an image into an existing card's follow-up composer must attach it as this turn's image
+      const firstCard = page.locator('.studio-qa-window').filter({ hasText: '列空间的维数' }).first();
+      const firstComposer = firstCard.getByLabel('卡片追问输入');
+      await firstComposer.evaluate((el) => {
+        const bin = atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==');
+        const bytes = Uint8Array.from(bin, (ch) => ch.charCodeAt(0));
+        const dt = new DataTransfer();
+        dt.items.add(new File([bytes], 'pasted.png', { type: 'image/png' }));
+        el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+      });
+      await firstCard.locator('.studio-qa-image-preview img').waitFor({ timeout: 5000 });
+      await firstComposer.fill('这张截图里的代码在做什么？');
+      await firstComposer.press('Enter');
+      await page.waitForFunction(() => document.querySelectorAll('.studio-qa-answer').length >= 3, { timeout: 5000 });
+      assert.equal(capturedAiRequests.length, 3);
+      const pastedImages = capturedAiRequests[2].images;
+      assert.ok(Array.isArray(pastedImages) && pastedImages.length === 1, 'pasted image must be sent with this turn only');
+      assert.match(pastedImages[0], /^data:image\/(png|jpeg|webp);base64,/);
+      await firstCard.locator('.studio-qa-image-preview').waitFor({ state: 'detached', timeout: 5000 });
+
+      // A failed title request must keep the locally derived title instead of leaving the template title
+      await page.getByRole('button', { name: '自由问答' }).click();
+      const failCard = page.locator('.studio-qa-window').last();
+      const failComposer = failCard.getByLabel('卡片追问输入');
+      await failComposer.fill('TITLE_FAIL 这道题怎么理解？');
+      await failComposer.press('Enter');
+      await failCard.locator('.studio-qa-answer').first().waitFor({ timeout: 5000 });
+      for (let i = 0; i < 50 && capturedTitleRequests.length < 2; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      assert.equal(capturedTitleRequests.length, 2, 'the new card must also request a model title');
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      const allTitles = await page.locator('.studio-qa-window .studio-window-title').allTextContents();
+      assert.ok(allTitles.includes('根据你提供的片段，矩阵的秩等于列空间的维数。'), 'failed title request must keep the locally derived title');
+      assert.ok(!allTitles.includes('矩阵的秩与列空间'), 'a failed title request must never apply a model title');
+
+      const countBefore = await page.locator('.studio-qa-window').count();
+      await failCard.getByLabel('展开精读').click();
+      page.once('dialog', dialog => dialog.dismiss());
+      await sheet.getByLabel('删除卡片与高亮').click();
+      await sheet.getByLabel('关闭精读，返回画布').click();
+      await failComposer.waitFor({ timeout: 3000 });
+      assert.equal(await page.locator('.studio-qa-window').count(), countBefore);
+      page.once('dialog', dialog => dialog.accept());
+      await failCard.getByLabel('删除卡片与高亮').click();
+      await page.waitForFunction((n) => document.querySelectorAll('.studio-qa-window').length === n - 1, countBefore, { timeout: 3000 });
     } finally {
       if (browser) await browser.close();
       await app.close();

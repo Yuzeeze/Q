@@ -298,7 +298,13 @@ export function createApp(options: AppOptions): AppInstance {
     validate(z.strictObject({}), request.body);
     return weatherSecrets.clear();
   });
-  app.get('/api/files', async (request) => resources.list(validate(librarySchema, request.query)));
+  app.get('/api/files', async (request, reply) => {
+    const abort = new AbortController();
+    const stop = () => abort.abort();
+    reply.raw.once('close', stop);
+    try { return await resources.list(validate(librarySchema, request.query), abort.signal); }
+    finally { reply.raw.off('close', stop); }
+  });
   app.get('/api/note', async (request) => resources.note(validate(fileLocationSchema, request.query)));
   app.put('/api/note', { bodyLimit: 8 * 1024 * 1024 }, async (request) => {
     const { rootId, path, version, text } = validate(noteWriteSchema, request.body);
@@ -369,7 +375,7 @@ export function createApp(options: AppOptions): AppInstance {
     app.addHook('onSend', async (_request, reply, payload) => {
       if (!reply.hasHeader('Content-Security-Policy')) reply.header('Content-Security-Policy',
         "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; "
-        + "style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; img-src 'self' data: blob:; "
+        + "style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; img-src 'self' data: blob:; font-src 'self' data:; "
         + "script-src 'self' 'wasm-unsafe-eval'; frame-src 'self'");
       return payload;
     });

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { lazy, Suspense, useMemo, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { PanelLeftClose, PanelLeftOpen, Search, Volume2 } from 'lucide-react';
 import type { AiAnchor } from '../shared/ai.ts';
 import type { StudioDocumentRef } from './features/studio/StudyStudio.tsx';
@@ -13,11 +13,11 @@ import { useRootWatch } from './services/watchClient.ts';
 import { applyWorkspacePreset } from '../shared/presets.ts';
 import { applyQuickCapture } from '../shared/applyQuickCapture.ts';
 import type { QuickCaptureIntent } from '../shared/quickCapture.ts';
-import { appendReview, commitHomePages, DEFAULT_HOME_PAGE_ID, getHomePages, localDay, resolveFocusDurations } from '../shared/home.ts';
+import { appendReview, commitHomePages, getHomePages, localDay, resolveFocusDurations } from '../shared/home.ts';
 import { FocusDaemon } from './features/home/FocusDaemon.tsx';
 import { FocusCompleteBar } from './features/home/FocusCompleteBar.tsx';
 import type { ReviewItem, FocusTimer, Home, HomeCardInstance, HomePageConfig } from '../shared/home.ts';
-import type { HomeLayoutDraft } from './features/home/HomeLayoutEditor.tsx';
+import { useHomeLayoutDrafts } from './features/home/useHomeLayoutDrafts.ts';
 import type { RootGrant } from '../shared/files.ts';
 import { Dialog } from './components/Dialog.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
@@ -50,7 +50,14 @@ import { platform } from './platform/adapter.ts';
 
 const NoteViewer = lazy(() => import('./features/notes/NoteViewer.tsx'));
 const PdfViewer = lazy(() => import('./features/pdf/PdfViewer.tsx'));
-const StudyStudio = lazy(() => import('./features/studio/StudyStudio.tsx'));
+const loadStudio = () => import('./features/studio/StudyStudio.tsx');
+const LazyStudio = lazy(loadStudio);
+let readyStudio: Awaited<ReturnType<typeof loadStudio>>['default'] | undefined;
+function StudyStudio(props: React.ComponentProps<typeof LazyStudio>) {
+  // Pin the implementation for this opening, even if prefetch completes mid-session.
+  const [Panel] = useState(() => readyStudio ?? LazyStudio);
+  return <Panel {...props} />;
+}
 const narrowScreen = '(max-width: 760px)';
 const ambientLabels: Record<AmbientSoundId, string> = {
   rain: '细雨', wind: '微风', fireplace: '炉火', pink: '粉红噪音', brown: '深沉棕噪', cafe: '咖啡馆',
@@ -58,32 +65,18 @@ const ambientLabels: Record<AmbientSoundId, string> = {
 
 export function App() {
   const state = useWorkspace();
+  useEffect(() => {
+    if (isPagesDemo || !state.workspace || document.hidden || !window.requestIdleCallback) return;
+    const handle = requestIdleCallback(() => {
+      void loadStudio().then(module => { readyStudio = module.default; }).catch(() => undefined);
+    });
+    return () => cancelIdleCallback(handle);
+  }, [Boolean(state.workspace)]);
   const { route, navigate, courseHref } = useWorkspaceRoute(state.workspace);
   const layouts = useLayoutDrafts();
   const workspace = state.workspace;
-  const homePageId = workspace?.home.activePageId ?? workspace?.home.pages?.[0].id ?? DEFAULT_HOME_PAGE_ID;
-  const [homeDrafts, setHomeDrafts] = useState(() => new Map<string, HomeLayoutDraft>());
-  const homeDraft = homeDrafts.get(homePageId);
-  const isEdited = (draft: HomeLayoutDraft) => draft.original !== draft.cards
-    && JSON.stringify(draft.original) !== JSON.stringify(draft.cards);
-  const homeChanged = Array.from(homeDrafts.values()).some(isEdited);
-  function setHomeDraft(next?: HomeLayoutDraft) {
-    setHomeDrafts((current) => {
-      const drafts = new Map(current);
-      if (next) drafts.set(next.pageId, next);
-      else drafts.delete(homePageId);
-      return drafts;
-    });
-  }
-  const homePages = workspace?.home.pages;
-  useEffect(() => {
-    if (!workspace || state.saving || state.draft) return;
-    const ids = new Set(homePages?.map(({ id }) => id) ?? [DEFAULT_HOME_PAGE_ID]);
-    setHomeDrafts((current) => {
-      if (Array.from(current.keys()).every((id) => ids.has(id))) return current;
-      return new Map(Array.from(current).filter(([id]) => ids.has(id)));
-    });
-  }, [homePages, state.saving, state.draft, workspace]);
+  const { homePageId, homeDraft, homeChanged, activePageChanged, setHomeDraft, clearHomeDrafts } =
+    useHomeLayoutDrafts(workspace, state.saving, state.draft);
   useBeforeUnloadWarning(homeChanged || layouts.changed);
   const [form, setForm] = useState<Course | 'new'>();
   const [newCourseFolder, setNewCourseFolder] = useState<string[]>();
@@ -125,13 +118,13 @@ export function App() {
     return () => window.clearInterval(id);
   }, [rawAppearance.autoSolarTheme]);
   const weatherCoords = workspace?.home.welcome?.weather?.resolved;
-  const appearance = resolveEffectiveAppearance(
+  const appearance = useMemo(() => resolveEffectiveAppearance(
     rawAppearance,
-    solarTick >= 0 ? new Date() : new Date(),
+    new Date(),
     weatherCoords?.latitude !== undefined && weatherCoords?.longitude !== undefined
       ? { latitude: weatherCoords.latitude, longitude: weatherCoords.longitude }
       : undefined,
-  ).appearance;
+  ).appearance, [rawAppearance, solarTick, weatherCoords?.latitude, weatherCoords?.longitude]);
   const home = route.page !== 'course';
   const disabled = (state.savingReason === 'changes' || (!state.savingReason && !!state.draft));
   const saveStatus = state.savingReason === 'changes' ? '正在保存…'
@@ -191,7 +184,11 @@ export function App() {
 
   useEffect(() => {
     if (home || settings || !workspace || !course || state.saving || state.draft || workspace.activeCourseId === course.id) return;
-    void state.commitTransform((latest) => ({ ...latest, activeCourseId: course.id }), 'course-navigation').catch((failure) => setLocalError(message(failure)));
+    const timer = window.setTimeout(() => {
+      void state.commitTransform((latest) => latest.activeCourseId === course.id ? latest :
+        { ...latest, activeCourseId: course.id }, 'course-navigation').catch((failure) => setLocalError(message(failure)));
+    }, 180);
+    return () => window.clearTimeout(timer);
   }, [home, settings, workspace, course, state.saving, state.draft, state.commit]);
 
   function perform(next: Workspace) {
@@ -582,7 +579,7 @@ export function App() {
       if (disabled) return;
       void perform(applyWorkspacePreset(workspace, preset, true)).then((ok) => {
         if (ok) {
-          setHomeDrafts(new Map());
+          clearHomeDrafts();
           workspaceKernel.emit('preset:applied', { id: preset.id }, 'core:presets', preset.name);
           setToast(`已切换预设：${preset.name}`);
         }
@@ -750,7 +747,7 @@ export function App() {
           </div>}
         </section>}
         {home ? <HomePage key={homePageId} workspace={workspace} home={workspace.home} courses={available} current={course} disabled={disabled}
-          select={selectCourse} layoutChanged={!!homeDraft && isEdited(homeDraft)}
+          select={selectCourse} layoutChanged={activePageChanged}
           managePlugins={() => { setPluginTab('manage'); setSettings('plugins'); }} save={(next) => {
             const changes = Object.fromEntries(Object.entries(next).filter(([key, value]) => value !== workspace.home[key as keyof Home]));
             return updateHome((latest) => ({ ...latest, ...changes }));
@@ -930,7 +927,7 @@ export function App() {
       }} />}
     {settings && <ConfigPanel workspace={workspace} close={() => setSettings(undefined)} restore={state.commit} disabled={disabled}
       initialSection={settings} initialPluginTab={pluginTab} onImported={(imported) => {
-        setHomeDrafts(new Map());
+        clearHomeDrafts();
         layouts.clear();
         if (!home) navigate(imported.activeCourseId ? { page: 'course', id: imported.activeCourseId } : { page: 'home' }, true);
       }} roots={roots} rootsError={rootsError} updateRoots={setRoots} refreshRoots={refreshRoots}

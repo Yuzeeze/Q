@@ -1,4 +1,4 @@
-import { BookmarkPlus, ChevronDown, ChevronUp, MapPin, Trash2, X } from 'lucide-react';
+import { BookmarkPlus, ChevronDown, ChevronUp, MapPin, Trash2, EyeOff } from 'lucide-react';
 import { formatMediaTimestamp, type StudioCard, type StudioFrame, type StudioSource } from '../../../shared/studio.ts';
 import { SpatialWindow } from './SpatialWindow.tsx';
 
@@ -8,7 +8,7 @@ export function NoteCardWindow({
   onFrameChange,
   onCommit,
   onToggleCollapse,
-  onClose,
+  onHide,
   onDelete,
   onChangeText,
   onLocateSource,
@@ -19,7 +19,7 @@ export function NoteCardWindow({
   onFrameChange: (patch: Partial<StudioFrame>) => void;
   onCommit: () => void;
   onToggleCollapse: () => void;
-  onClose: () => void;
+  onHide: () => void;
   onDelete: () => void;
   onChangeText: (text: string, persist?: boolean) => void;
   onLocateSource: (source: StudioSource) => void;
@@ -28,6 +28,7 @@ export function NoteCardWindow({
   return (
     <SpatialWindow
       className="studio-note-window"
+      cardId={card.id}
       frame={card.frame}
       color={card.color}
       title={<span>{card.title}</span>}
@@ -44,11 +45,11 @@ export function NoteCardWindow({
           <button type="button" aria-label={card.frame.collapsed ? '展开便签' : '折叠便签'} onClick={onToggleCollapse}>
             {card.frame.collapsed ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
           </button>
-          <button type="button" aria-label="删除便签与高亮" className="is-danger" onClick={onDelete}>
+          <button type="button" aria-label="删除便签与高亮" title="删除便签与高亮" className="is-danger" onClick={onDelete}>
             <Trash2 size={13} />
           </button>
-          <button type="button" aria-label="隐藏便签" onClick={onClose}>
-            <X size={14} />
+          <button type="button" aria-label="隐藏便签" title="隐藏便签，可从左侧「卡片」重新打开" onClick={onHide}>
+            <EyeOff size={14} />
           </button>
         </>
       }

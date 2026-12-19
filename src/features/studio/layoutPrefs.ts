@@ -71,14 +71,14 @@ export function getDefaultSceneLayout(scene: StudioReadingScene, viewportWidth: 
 
 /**
  * Computes a reversible "Video Focus" layout that widens the player/webpage pane while
- * explicitly keeping the right-hand thinking canvas open and usable (>= 360px on desktop).
+ * explicitly keeping the right-hand thinking canvas open and usable (>= 380px on wide screens).
  * Never mutates the user's saved manual layout preferences.
  */
 export function computeVideoFocusLayout(viewportWidth: number): SceneLayoutPref {
   const vw = Number.isFinite(viewportWidth) && viewportWidth > 400 ? viewportWidth : 1380;
-  const reservedCanvas = vw >= 1240 ? 400 : vw >= 1024 ? 360 : 280;
+  const reservedCanvas = vw >= 1240 ? 380 : vw >= 1024 ? 360 : 280;
   const maxWidth = Math.max(480, vw - reservedCanvas);
-  const desired = Math.round(Math.max(760, Math.min(maxWidth, vw * 0.69)));
+  const desired = Math.round(Math.max(760, Math.min(maxWidth, vw * 0.72)));
   return {
     dirOpen: false,
     dirWidth: 236,

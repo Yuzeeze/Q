@@ -95,6 +95,18 @@ test('studio encrypted storage refuses to overwrite future/incompatible schema a
       const backupCipher = await readFile(firstFilePath + '.bak', 'utf8');
       assert.equal(backupCipher, firstCipher, '.protected.bak must preserve previous encrypted bytes');
 
+      // Cached validation must never mask an external replacement on disk.
+      const external = Buffer.from('invalid-replacement');
+      await writeFile(firstFilePath, external);
+      for (const [url, payload] of [
+        ['/api/studio/load', {courseId: 'cs50x'}],
+        ['/api/studio/save', {state: v1Payload}],
+      ] as const) {
+        const result = await app.inject({method:'POST', url, headers, payload});
+        assert.equal(result.statusCode,409);
+        assert.deepEqual(await readFile(firstFilePath),external);
+      }
+
       // 2) Simulate a future version (v2 with web source surface) already on disk
       const futureFile = join(studioDir, 'future_course.protected');
       const futurePlain = JSON.stringify({
@@ -419,7 +431,40 @@ test('StudyStudio preserves Markdown unsaved draft/scroll, PDF page/zoom, canvas
       await page.getByRole('button', { name: '精读画布', exact: true }).first().click();
       await page.locator('.studio-shell').waitFor({ timeout: 8000 });
 
+      const sidebar = page.locator('.studio-sidebar');
+      const divider = sidebar.getByRole('separator');
+      const width = Number(await divider.getAttribute('aria-valuenow'));
+      const step = width <= 404 ? 16 : -16;
+      await divider.press(step > 0 ? 'ArrowRight' : 'ArrowLeft');
+      assert.equal(Number(await divider.getAttribute('aria-valuenow')), width + step);
+      await divider.press(step > 0 ? 'ArrowLeft' : 'ArrowRight');
+      await sidebar.getByRole('tab', { name: /卡片/ }).click();
+      const search = sidebar.getByPlaceholder('搜索问答与便签…');
+      await search.fill('临时筛选');
+      const toggle = page.getByTitle(/切换资料与卡片目录/);
+      await toggle.click();
+      await sidebar.waitFor({ state: 'detached' });
+      await toggle.click();
+      assert.equal(await search.inputValue(), '临时筛选');
+      await search.clear();
+      await sidebar.getByRole('tab', { name: '资料' }).click();
+      await page.locator('.studio-topbar').getByRole('button', { name: '模板', exact: true }).click();
+      const templates = page.getByRole('region', { name: '划词提问模板设置' });
+      await templates.waitFor();
+      await page.locator('.studio-model-pill').click();
+      await templates.waitFor({ state: 'detached' });
+      await page.getByRole('region', { name: 'AI 模型与账号连接' }).getByRole('button', { name: '关闭' }).click();
+
       // Create a QA card on the right-hand canvas so we can prove it persists across doc switches
+      const canvasBox = await page.locator('.studio-canvas').boundingBox();
+      assert.ok(canvasBox);
+      const scene = page.locator('.studio-canvas-scene');
+      const beforePan = await scene.getAttribute('style');
+      await page.mouse.move(canvasBox.x + 30, canvasBox.y + 40);
+      await page.mouse.down();
+      await page.mouse.move(canvasBox.x + 60, canvasBox.y + 64, { steps: 3 });
+      await page.mouse.up();
+      assert.notEqual(await scene.getAttribute('style'), beforePan);
       await page.getByRole('button', { name: '自由问答' }).click();
       await page.locator('.studio-window').first().waitFor({ timeout: 5000 });
       const initialCardCount = await page.locator('.studio-window').count();

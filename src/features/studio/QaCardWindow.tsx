@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowUp,
   BookmarkPlus,
@@ -7,15 +8,19 @@ import {
   Copy,
   FilePlus2,
   MapPin,
+  Maximize2,
+  EyeOff,
+  Pencil,
   Square,
   Trash2,
   X,
 } from 'lucide-react';
 import { formatMediaTimestamp, type StudioCard, type StudioFrame, type StudioSource } from '../../../shared/studio.ts';
-import MarkdownPreview from '../notes/MarkdownPreview.tsx';
+import MarkdownPreview, { StreamingPreview } from '../notes/MarkdownPreview.tsx';
 import { extractSelectionWithTex } from '../ai/selectionTex.ts';
 import { applyDomHighlights, findMarkedCard, type InlineHighlightSpec } from './domHighlights.ts';
 import { SpatialWindow } from './SpatialWindow.tsx';
+import { platform } from '../../platform/adapter.ts';
 
 export interface StagedFollowUpContext {
   quote: string;
@@ -70,16 +75,21 @@ export function QaCardWindow({
   pendingImage,
   stagedContext,
   composerFocusTick,
+  anchorNumber,
   canAppendNote,
   canSend,
   onFocus,
   onFrameChange,
   onCommit,
   onToggleCollapse,
-  onClose,
+  initialDraft,
+  onDraftChange,
+  onHide,
   onDelete,
   onSendFollowUp,
   onClearPendingImage,
+  onAttachImage,
+  onRenameCard,
   onClearStagedContext,
   onStop,
   onSelectAsk,
@@ -88,6 +98,7 @@ export function QaCardWindow({
   onAppendNote,
   onAddReview,
   onHoverPreview,
+  onExpandedChange,
 }: {
   card: StudioCard;
   childCards: StudioCard[];
@@ -97,16 +108,21 @@ export function QaCardWindow({
   pendingImage?: string;
   stagedContext?: StagedFollowUpContext;
   composerFocusTick?: number;
+  anchorNumber?: number;
   canAppendNote: boolean;
   canSend: boolean;
   onFocus: () => void;
   onFrameChange: (patch: Partial<StudioFrame>) => void;
   onCommit: () => void;
   onToggleCollapse: () => void;
-  onClose: () => void;
+  initialDraft?: string;
+  onDraftChange: (text: string) => void;
+  onHide: () => void;
   onDelete: () => void;
   onSendFollowUp: (question: string) => void;
   onClearPendingImage?: () => void;
+  onAttachImage?: (file: File) => void;
+  onRenameCard?: (title: string) => void;
   onClearStagedContext?: () => void;
   onStop: () => void;
   onSelectAsk: (payload: { rect: DOMRect; source: StudioSource }) => void;
@@ -115,13 +131,40 @@ export function QaCardWindow({
   onAppendNote?: (markdown: string) => void;
   onAddReview?: (kind: 'review' | 'mistake', card: StudioCard) => void;
   onHoverPreview: (info: { text: string; x: number; y: number } | null) => void;
+  onExpandedChange?: (open: boolean) => void;
 }) {
   const isCustomEmpty = card.messages.length === 0 && !streaming;
   const [detailOpen, setDetailOpen] = useState(isCustomEmpty);
-  const [draft, setDraft] = useState('');
+  const [draft, setLocalDraft] = useState(initialDraft ?? '');
+  const setDraft = (text: string) => {
+    setLocalDraft(text);
+    onDraftChange(text);
+  };
   const [notice, setNotice] = useState('');
+  const [expanded, setExpanded] = useState(false);
+  const [titleEditing, setTitleEditing] = useState(false);
+  const [titleDraft, setTitleDraft] = useState('');
   const threadRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
+
+  const expandedChangeRef = useRef(onExpandedChange);
+  expandedChangeRef.current = onExpandedChange;
+
+  useEffect(() => {
+    expandedChangeRef.current?.(expanded);
+    return () => {
+      if (expanded) expandedChangeRef.current?.(false);
+    };
+  }, [expanded]);
+
+  useEffect(() => {
+    if (!expanded) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing) setExpanded(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [expanded]);
 
   useEffect(() => {
     if (composerFocusTick && composerFocusTick > 0) {
@@ -135,7 +178,7 @@ export function QaCardWindow({
     if (threadRef.current && streaming) {
       threadRef.current.scrollTop = threadRef.current.scrollHeight;
     }
-  }, [streamingText, streaming]);
+  }, [streamingText, streaming, expanded]);
 
   const childHighlights = useMemo<InlineHighlightSpec[]>(
     () =>
@@ -162,9 +205,46 @@ export function QaCardWindow({
       }
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [card.messages, childHighlights, streaming]);
+  }, [card.messages, childHighlights, streaming, card.frame.collapsed]);
 
   const lastAssistant = [...card.messages].reverse().find((m) => m.role === 'assistant');
+
+  const startTitleEdit = () => {
+    if (!onRenameCard) return;
+    setTitleDraft(card.title);
+    setTitleEditing(true);
+  };
+
+  const commitTitle = () => {
+    setTitleEditing(false);
+    const next = titleDraft.trim().slice(0, 120);
+    if (next && next !== card.title) onRenameCard?.(next);
+  };
+
+  const titleNode = titleEditing ? (
+    <input
+      className="studio-title-input"
+      aria-label="卡片标题"
+      autoFocus
+      maxLength={120}
+      value={titleDraft}
+      onChange={(e) => setTitleDraft(e.target.value)}
+      onBlur={commitTitle}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+          e.preventDefault();
+          commitTitle();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          setTitleEditing(false);
+        }
+      }}
+    />
+  ) : (
+    <span className="studio-title-text" title={onRenameCard ? '双击修改标题' : undefined} onDoubleClick={startTitleEdit}>
+      {card.title}
+    </span>
+  );
 
   function submit(e?: React.FormEvent) {
     e?.preventDefault();
@@ -182,31 +262,19 @@ export function QaCardWindow({
   );
   const locateBtn = formatLocateLabel(card.source);
 
-  return (
-    <SpatialWindow
-      className="studio-qa-window"
-      frame={card.frame}
-      color={card.color}
-      title={<span>{card.title}</span>}
-      badge={card.model ? <span className="studio-card-model">{card.model}</span> : null}
-      onFocus={onFocus}
-      onFrameChange={onFrameChange}
-      onCommit={onCommit}
-      actions={
-        <>
-          <button type="button" aria-label={card.frame.collapsed ? '展开卡片' : '折叠卡片'} onClick={onToggleCollapse}>
-            {card.frame.collapsed ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
-          </button>
-          <button type="button" aria-label="删除卡片与高亮" className="is-danger" onClick={onDelete}>
-            <Trash2 size={13} />
-          </button>
-          <button type="button" aria-label="隐藏卡片" onClick={onClose}>
-            <X size={14} />
-          </button>
-        </>
-      }
-    >
-      <div className="studio-qa-inner">
+  // The sheet and the canvas share a single mounted conversation. Moving
+  // its portal host avoids parsing every past answer and formula on each toggle.
+  const [host] = useState(() => {
+    const element = document.createElement('div');
+    element.className = 'studio-qa-slot';
+    return element;
+  });
+  const mount = useCallback((slot: HTMLDivElement | null) => {
+    if (slot) slot.appendChild(host);
+  }, [host]);
+  const slot = <div className="studio-qa-slot" ref={mount} />;
+  const qaInner = (
+    <div className="studio-qa-inner" onPointerDown={expanded ? undefined : onFocus}>
         {(card.source.quote || card.source.rootId || card.source.parentCardId || card.source.surface === 'web' || (card.extraSources && card.extraSources.length > 0)) && (
           <div className="studio-qa-source">
             <button type="button" className="studio-qa-detail-toggle" onClick={() => setDetailOpen((v) => !v)}>
@@ -220,10 +288,10 @@ export function QaCardWindow({
               <button
                 type="button"
                 className="studio-qa-locate"
-                title={locateBtn.title}
+                title={anchorNumber ? `${locateBtn.title}（原文序号 #${anchorNumber}）` : locateBtn.title}
                 onClick={() => onLocateSource(card.source)}
               >
-                <MapPin size={12} /> {locateBtn.text}
+                <MapPin size={12} /> {locateBtn.text}{anchorNumber ? ` #${anchorNumber}` : ''}
               </button>
             )}
           </div>
@@ -296,9 +364,10 @@ export function QaCardWindow({
           </div>
         )}
 
-        <div className="studio-qa-thread" ref={threadRef}>
+        <div className="studio-qa-thread studio-qa-body" ref={threadRef}>
           {isCustomEmpty && (
-            <p className="studio-qa-hint">在下方输入你的具体问题，按 Enter 发送（已自动附带上方选区与段落上下文）。</p>
+            <p className="studio-qa-hint">在下方输入问题，按 Enter 发送。
+              {card.source.surface !== 'free' && card.source.quote && '提问时会附上所选原文。'}</p>
           )}
 
           {card.messages.map((msg, idx) => {
@@ -352,7 +421,7 @@ export function QaCardWindow({
 
           {streaming && (
             <div className="studio-qa-answer is-streaming">
-              <MarkdownPreview text={streamingText || '正在推导…'} />
+              <StreamingPreview text={streamingText || '正在推导…'} />
             </div>
           )}
 
@@ -368,9 +437,9 @@ export function QaCardWindow({
             <button
               type="button"
               onClick={() =>
-                void navigator.clipboard
-                  .writeText(lastAssistant.content)
-                  .then(() => setNotice('已复制'), () => setNotice('复制失败'))
+                void platform
+                  .copyText(lastAssistant.content)
+                  .then((ok) => setNotice(ok ? '已复制' : '复制失败'))
               }
             >
               <Copy size={12} /> 复制
@@ -419,16 +488,22 @@ export function QaCardWindow({
             aria-label="卡片追问输入"
             placeholder={
               !canSend
-                ? '请先在顶栏连接 ChatGPT 或 API 模型'
+                ? '请先在顶栏连接模型'
                 : stagedContext || pendingImage
-                  ? '输入结合上方补充内容的追问，按 Enter 发送…'
+                  ? '结合上方补充内容追问…'
                   : isCustomEmpty
-                    ? '输入关于这段原文的问题…'
-                    : '继续追问（也可直接划选上方回答开新卡）…'
+                    ? (card.source.surface === 'free' ? '输入你的问题…' : '输入关于这段原文的问题…')
+                    : '继续追问，或划选回答开新卡…'
             }
             disabled={streaming}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
+            onPaste={(e) => {
+              const files = Array.from(e.clipboardData?.files ?? []).filter((f) => /^image\/(png|jpeg|webp)$/i.test(f.type));
+              if (!files.length || !onAttachImage) return;
+              e.preventDefault();
+              onAttachImage(files[0]);
+            }}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
@@ -452,6 +527,82 @@ export function QaCardWindow({
           )}
         </form>
       </div>
+  );
+
+  const shell = expanded ? createPortal(
+      <div
+        className="studio-qa-expanded-backdrop"
+        role="presentation"
+        onPointerDown={(event) => {
+          if (event.target === event.currentTarget) setExpanded(false);
+        }}
+      >
+        <section
+          className="studio-qa-expanded-sheet"
+          role="dialog"
+          aria-modal="true"
+          aria-label={card.title}
+          style={{ ['--card-accent' as string]: card.color }}
+        >
+          <header className="studio-qa-expanded-head">
+            <span className="studio-window-dot" aria-hidden="true" />
+            <div className="studio-qa-expanded-title">{titleNode}</div>
+            {card.model && <span className="studio-card-model">{card.model}</span>}
+            <div className="studio-window-actions">
+              <button type="button" aria-label="修改标题" title="修改标题" onClick={startTitleEdit}>
+                <Pencil size={13} />
+              </button>
+              <button type="button" aria-label="删除卡片与高亮" title="删除卡片与高亮" className="is-danger" onClick={onDelete}>
+                <Trash2 size={13} />
+              </button>
+              <button
+                type="button"
+                className="studio-qa-expanded-restore"
+                aria-label="关闭精读，返回画布"
+                title="关闭精读，保留卡片（Esc）"
+                onClick={() => setExpanded(false)}
+              >
+                <X size={14} /> 返回画布
+              </button>
+            </div>
+          </header>
+          {slot}
+        </section>
+      </div>,
+      document.body,
+    ) : (
+    <SpatialWindow
+      className="studio-qa-window"
+      cardId={card.id}
+      frame={card.frame}
+      color={card.color}
+      title={titleNode}
+      badge={card.model ? <span className="studio-card-model">{card.model}</span> : null}
+      onFocus={onFocus}
+      onFrameChange={onFrameChange}
+      onCommit={onCommit}
+      actions={
+        <>
+          <button type="button" aria-label="修改标题" title="修改标题" onClick={startTitleEdit}>
+            <Pencil size={13} />
+          </button>
+          <button type="button" aria-label="展开精读" title="展开精读" onClick={() => setExpanded(true)}>
+            <Maximize2 size={13} />
+          </button>
+          <button type="button" aria-label={card.frame.collapsed ? '展开卡片' : '折叠卡片'} onClick={onToggleCollapse}>
+            {card.frame.collapsed ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
+          </button>
+          <button type="button" aria-label="删除卡片与高亮" title="删除卡片与高亮" className="is-danger" onClick={onDelete}>
+            <Trash2 size={13} />
+          </button>
+          <button type="button" aria-label="隐藏卡片" title="隐藏卡片，可从左侧「卡片」重新打开" onClick={onHide}>
+            <EyeOff size={14} />
+          </button>
+        </>
+      }
+    >
+      {slot}
     </SpatialWindow>
   );
+  return <>{shell}{(expanded || !card.frame.collapsed) && createPortal(qaInner, host)}</>;
 }

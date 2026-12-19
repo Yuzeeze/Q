@@ -88,7 +88,7 @@ export function createResources(roots: RootStore, dataDirectory: string) {
     return { location: { rootId: id, path: relative(granted.directory, canonical).split(sep).join('/') }, roots: next };
   }
 
-  async function list(query: LibraryQuery): Promise<FileListing> {
+  async function list(query: LibraryQuery, signal?: AbortSignal): Promise<FileListing> {
     const { directory } = await roots.get(query.rootId);
     const initial = await checkPath(directory, query.folder, true);
     const result: FileListing = { files: [], limited: false };
@@ -101,6 +101,7 @@ export function createResources(roots: RootStore, dataDirectory: string) {
         return;
       }
       for await (const entry of await opendir(current)) {
+        signal?.throwIfAborted();
         inspected++;
         if (inspected > 16000 || (!query.metadata && result.files.length >= 500)) {
           result.limited = true;

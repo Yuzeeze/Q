@@ -22,6 +22,10 @@ const connection = z.strictObject({ provider: providerSchema });
 const credentials = z.strictObject({
   provider: z.enum(['deepseek','gemini']), key: z.string().trim().regex(/^[!-~]{10,512}$/),
 });
+const testRequest = z.strictObject({
+  provider: providerSchema,
+  key: z.string().trim().regex(/^[!-~]{10,512}$/).optional(),
+});
 
 function parse<T>(schema: z.ZodType<T>, body: unknown) {
   const result = schema.safeParse(body);
@@ -51,13 +55,14 @@ export function registerAi(app: FastifyInstance, directory: string, client?: Cha
   const keyFingerprints = new Map<Provider, string>();
   const hashAccount = (provider: Provider, value: string) =>
     createHash('sha256').update(`${provider}:${value}`).digest('hex').slice(0, 16);
+  const openai = (provider: keyof typeof endpoints, apiKey: string) => new OpenAI({ apiKey, baseURL: endpoints[provider], organization: null, project: null,
+    maxRetries: 0, logLevel: 'off', fetchOptions: {redirect:'error'},
+    defaultHeaders: { authorization: 'Bearer ' + apiKey, 'openai-organization': null, 'openai-project': null } });
   const other = async (provider: keyof typeof endpoints) => {
     const bytes = await readFile(file(provider)).catch(() => { throw new AppError(409,'no_key','请先连接 API 密钥。'); });
     const apiKey = await protection.decrypt(bytes);
     keyFingerprints.set(provider, hashAccount(provider, apiKey));
-    return new OpenAI({ apiKey, baseURL: endpoints[provider], organization: null, project: null,
-      maxRetries: 0, logLevel: 'off', fetchOptions: {redirect:'error'},
-      defaultHeaders: { authorization: 'Bearer ' + apiKey, 'openai-organization': null, 'openai-project': null } });
+    return openai(provider, apiKey);
   };
   app.addHook('preClose', async () => account.cancelSignIn());
   app.post('/api/ai/status', async request => {
@@ -131,10 +136,28 @@ export function registerAi(app: FastifyInstance, directory: string, client?: Cha
       return result.data.map(({id}) => ({slug:id.replace(/^models\//,''),displayName:id}));
     } catch(e) { throw failure(e); }
   });
+  app.post('/api/ai/test', async request => {
+    const {provider,key} = parse(testRequest,request.body);
+    const t0 = Date.now();
+    const signal = AbortSignal.timeout(15000);
+    try {
+      if (provider === 'chatgpt') {
+        const models = await account.listModels({signal});
+        return { ok: true, latencyMs: Date.now() - t0, models };
+      }
+      const client = key ? openai(provider, key) : await other(provider);
+      const result = await client.models.list({signal});
+      return {
+        ok: true,
+        latencyMs: Date.now() - t0,
+        models: result.data.map(({id}) => ({slug:id.replace(/^models\//,''),displayName:id})),
+      };
+    } catch(e) { throw failure(e); }
+  });
 
-  async function answer({provider,model,input,images}: Chat, signal: AbortSignal, delta: (s:string)=>void) {
+  async function answer({provider,model,input,images,reasoningEffort}: Chat, signal: AbortSignal, delta: (s:string)=>void) {
     if (provider === 'chatgpt') {
-      return (await account.streamResponse({model,input,imageUrls:images,signal,onDelta:delta})).text;
+      return (await account.streamResponse({model,input,imageUrls:images,reasoningEffort,signal,onDelta:delta})).text;
     }
     const messages: OpenAI.Chat.ChatCompletionMessageParam[] = [...input];
     if (images?.length) messages[messages.length-1] = {role:'user',content:[
@@ -173,6 +196,10 @@ export function registerAi(app: FastifyInstance, directory: string, client?: Cha
     active++;
     void answer(chat,signal,delta=>push({delta})).then(text=>push({done:true,text}),error=>{
       const {code,message} = failure(error);
+      if (chat.reasoningEffort && error instanceof ChatGPTError && error.status === 400 && (!error.param || error.param.startsWith('reasoning'))) {
+        push({ error: '请求未被接受，当前模型可能不支持该推理档位。请改为「模型默认」后重试。', code });
+        return;
+      }
       push({error:chat.images?.length && (error instanceof OpenAI.APIError && error.status===400 || code.includes('unsupported'))
         ? '当前模型未接受图片，请换用支持图片的模型。附件已保留。' : message,code});
     }).finally(()=>{ active--; output.push(null); });

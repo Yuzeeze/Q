@@ -80,6 +80,22 @@ export type StudyWebEvent =
   | ({ type: 'selection' } & StudyWebSelectionPayload)
   | { type: 'selection-cleared'; key: string };
 
+export type StudyWebAnchorInput = {
+  id: string;
+  quote: string;
+  textPrefix?: string;
+  textSuffix?: string;
+  color?: string;
+};
+
+/** Viewport-normalized region (0..1) captured from a web crop; used to flash the original area on jump-back. */
+export type StudyWebNormRect = {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+};
+
 export type StudyWebBridge = {
   attach: (payload: {
     key: string;
@@ -89,7 +105,7 @@ export type StudyWebBridge = {
     restoreTimeSec?: number | null;
     forceUrl?: string;
     forceSeekSec?: number | null;
-    pendingLocate?: { quote?: string; textPrefix?: string; textSuffix?: string; scrollY?: number };
+    pendingLocate?: { quote?: string; textPrefix?: string; textSuffix?: string; scrollY?: number; rect?: StudyWebNormRect };
   }) => Promise<StudyWebStateSnapshot>;
   updateBounds: (bounds: StudyWebBounds) => Promise<boolean>;
   hide: (opts?: { key?: string; pauseVideo?: boolean }) => Promise<StudyWebStateSnapshot | null>;
@@ -111,6 +127,7 @@ export type StudyWebBridge = {
     textPrefix?: string;
     textSuffix?: string;
     scrollY?: number;
+    rect?: StudyWebNormRect;
   }) => Promise<{
     located: boolean;
     reloaded?: boolean;
@@ -121,6 +138,7 @@ export type StudyWebBridge = {
   setCleanMode: (enabled: boolean) => Promise<StudyWebStateSnapshot | null>;
   getSelection: () => Promise<StudyWebSelectionPayload | null>;
   clearSelection: () => Promise<boolean>;
+  syncAnchors: (key: string, anchors: StudyWebAnchorInput[]) => Promise<{ orderMap: Record<string, number> }>;
   navigate: (action: 'back' | 'forward' | 'reload' | 'load', url?: string) => Promise<StudyWebStateSnapshot | null>;
   getState: (key?: string) => Promise<StudyWebStateSnapshot>;
   releaseAll: (opts?: { clearCheckpoints?: boolean }) => Promise<{ releasedCount: number; instanceCount: number }>;
@@ -135,6 +153,7 @@ export type DesktopBridge = {
     readonly node: string;
   };
   openExternal: (url: string) => Promise<boolean>;
+  readonly copyText?: (text: string) => Promise<boolean>;
   getRuntimeInfo: () => Promise<{
     mode: 'desktop';
     electronVersion: string;
@@ -154,7 +173,7 @@ declare global {
 export function sanitizeExternalUrl(rawUrl: string): string | null {
   try {
     const parsed = new URL(rawUrl);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (!['http:', 'https:', 'obsidian:', 'vscode:'].includes(parsed.protocol)) return null;
     return parsed.toString();
   } catch {
     return null;
@@ -209,6 +228,17 @@ export function createPlatformAdapter(options?: {
     async getRuntimeInfo() {
       if (mode === 'desktop' && bridge) return bridge.getRuntimeInfo();
       return { mode };
+    },
+    async copyText(text: string): Promise<boolean> {
+      if (mode === 'desktop') {
+        return (await bridge?.copyText?.(text)) ?? false;
+      }
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch {
+        return false;
+      }
     },
   };
 }

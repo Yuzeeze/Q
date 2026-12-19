@@ -14,7 +14,7 @@ export function transformKey(value: string, action: 'protect' | 'unprotect'): Pr
   return new Promise((resolve, reject) => {
     const executable = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
     const child = execFile(executable, ['-NoProfile', '-NonInteractive', '-Command', load + command],
-      { windowsHide: true, timeout: 8000, maxBuffer: 1024 * 1024 }, (error, stdout) => {
+      { windowsHide: true, timeout: 8000, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
         if (error || !stdout.trim()) {
           reject(new AppError(500, 'weather_secret_protection_failed', '无法使用当前 Windows 账户保护或读取本地凭据。'));
         } else resolve(stdout.trim());

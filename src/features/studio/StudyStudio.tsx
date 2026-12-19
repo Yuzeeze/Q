@@ -1,39 +1,34 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { studioWrites } from './studioWrites.ts';
+import { StudioSidebar } from './StudioSidebar.tsx';
+import { StudioPaneResizer } from './StudioPaneResizer.tsx';
+import { useStudioPersistence } from './useStudioPersistence.ts';
+import { StudioTemplateMenu } from './StudioTemplateMenu.tsx';
+import { StudioConnectionMenu, useStudioConnection } from './StudioConnectionMenu.tsx';
+import { useCardStreams } from './useCardStreams.ts';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   BookOpen,
-  ChevronDown,
-  ChevronRight,
-  FileText,
   Focus,
-  FolderOpen,
-  Globe,
   ImagePlus,
   LayoutGrid,
   Maximize2,
   Minimize2,
   PanelLeftClose,
   PanelLeftOpen,
+  PanelRightClose,
+  PanelRightOpen,
   Plus,
-  Search,
-  SlidersHorizontal,
   Sparkles,
-  Trash2,
 } from 'lucide-react';
-import {
-  providers,
-  type Account,
-  type AiModel,
-  type Chat,
-  type Provider,
-} from '../../../shared/ai.ts';
-import type { FileListing, RootGrant } from '../../../shared/files.ts';
-import type { Home } from '../../../shared/home.ts';
+import { reviewAnchorFor, type ReviewAnchor, appendExtraSource, buildStagedLabel, studioDocKey, type StudioDocumentRef } from './studioDocuments.ts';
+export { studioDocKey, type StudioDocumentRef } from './studioDocuments.ts';
+import type { RootGrant } from '../../../shared/files.ts';
+import { StudioCanvas } from './StudioCanvas.tsx';
 import {
   buildFollowUpWithStagedContext,
   buildTemplatePrompt,
   defaultStudioState,
-  formatMediaTimestamp,
   sanitizeCourseKey,
   type StudioCard,
   type StudioFrame,
@@ -47,22 +42,13 @@ import { api, isPagesDemo, message } from '../../services/api.ts';
 import { useBeforeUnloadWarning } from '../../services/useBeforeUnloadWarning.ts';
 import { prepareImage } from '../ai/images.ts';
 import { AskTemplateMenu, type AppendCardTarget } from './AskTemplateMenu.tsx';
-import {
-  classifyReadingScene,
-  computeVideoFocusLayout,
-  getDefaultSceneLayout,
-  loadStudioLayoutPrefs,
-  resolveSceneLayout,
-  saveStudioLayoutPrefs,
-  type SceneLayoutPref,
-  type StudioLayoutPrefsMap,
-  type StudioReadingScene,
-} from './layoutPrefs.ts';
-import { NoteCardWindow } from './NoteCardWindow.tsx';
-import { QaCardWindow, type StagedFollowUpContext } from './QaCardWindow.tsx';
+import { useStudioLayout } from './useStudioLayout.ts';
+import { isolateCard } from './CardBoundary.tsx';
+import { NoteCardWindow as NoteCard } from './NoteCardWindow.tsx';
+import { QaCardWindow as QaCard, type StagedFollowUpContext } from './QaCardWindow.tsx';
 import { rectsOverlap } from './rectOverlap.ts';
-import { StudioNotePane, type NoteSessionSnapshot, type StudioNoteHandle } from './StudioNotePane.tsx';
-import { StudioPdfPane, type PdfSessionSnapshot, type StudioPdfHandle } from './StudioPdfPane.tsx';
+import type { NoteSessionSnapshot, StudioNoteHandle } from './StudioNotePane.tsx';
+import type { PdfSessionSnapshot, StudioPdfHandle } from './StudioPdfPane.tsx';
 import {
   StudioWebPane,
   type PendingWebJump,
@@ -71,121 +57,12 @@ import {
 } from './StudioWebPane.tsx';
 import './studio.css';
 
-type ReviewAnchor = NonNullable<NonNullable<Home['reviewItems']>[number]['anchor']>;
 
-export type StudioDocumentRef =
-  | {
-      kind: 'markdown';
-      rootId: string;
-      path: string;
-      title: string;
-    }
-  | {
-      kind: 'pdf';
-      rootId: string;
-      path: string;
-      title: string;
-      page?: number;
-    }
-  | {
-      kind: 'web';
-      resourceId: string;
-      url: string;
-      title: string;
-    };
-
-export function studioDocKey(doc: StudioDocumentRef): string {
-  return doc.kind === 'web' ? `web:${doc.resourceId}` : `${doc.kind}:${doc.rootId}/${doc.path}`;
-}
-
-function buildStagedLabel(source: StudioSource): string {
-  if (source.surface === 'pdf') {
-    return `${source.title}${source.page ? ` 第 ${source.page} 页` : ''}`;
-  }
-  if (source.surface === 'markdown') {
-    return `${source.title}${source.heading ? ` · ${source.heading}` : ''}`;
-  }
-  if (source.surface === 'web') {
-    const time = formatMediaTimestamp(source.timestampSec);
-    if (source.isVideo || time) {
-      return `${source.title}${source.episode ? ` ${source.episode}` : ''}${time ? ` ${time}` : ''}`;
-    }
-    return source.title;
-  }
-  return source.title;
-}
-
-function sourceFingerprint(source: StudioSource): string {
-  if (source.surface === 'web') {
-    return `web:${source.resourceId ?? ''}:${source.url ?? ''}:${source.episode ?? ''}:${typeof source.timestampSec === 'number' ? Math.floor(source.timestampSec) : ''}:${source.quote.slice(0, 40)}`;
-  }
-  return `${source.surface}:${source.rootId ?? ''}:${source.path ?? ''}:${source.page ?? ''}:${source.heading ?? ''}:${source.quote.slice(0, 40)}`;
-}
-
-function appendExtraSource(card: StudioCard, incoming?: StudioSource): StudioSource[] | undefined {
-  if (!incoming || incoming.surface === 'free') return card.extraSources;
-  const fp = sourceFingerprint(incoming);
-  if (sourceFingerprint(card.source) === fp) return card.extraSources;
-  const existing = card.extraSources ?? [];
-  if (existing.some((s) => sourceFingerprint(s) === fp)) return existing;
-  return [...existing.slice(-7), incoming];
-}
-
-const providerNames: Record<Provider, string> = {
-  chatgpt: 'ChatGPT',
-  deepseek: 'DeepSeek',
-  gemini: 'Gemini',
-};
-
-const postAi = <T,>(path: string, body: object, signal?: AbortSignal) =>
-  api<T>('/api/ai/' + path, 'POST', body, signal);
-
-async function streamStudioChat(chat: Chat, signal: AbortSignal, onDelta: (full: string) => void): Promise<string> {
-  const response = await fetch('/api/ai/chat', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(chat),
-    signal,
-  });
-  if (!response.ok || !response.body) {
-    const errBody = await response.json().catch(() => ({ message: 'AI 请求失败。' }));
-    throw new Error(errBody.message || 'AI 请求失败。');
-  }
-  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-  let buffer = '';
-  let text = '';
-  let timer: number | undefined;
-  const flush = () => {
-    if (timer !== undefined) {
-      window.clearTimeout(timer);
-      timer = undefined;
-    }
-    onDelta(text);
-  };
-  try {
-    while (true) {
-      const chunk = await reader.read();
-      if (chunk.done) throw new Error('回答中断，请重试。');
-      buffer += chunk.value;
-      const lines = buffer.split('\n');
-      buffer = lines.pop()!;
-      for (const line of lines) {
-        if (!line.trim()) continue;
-        const data = JSON.parse(line);
-        if (data.error) throw new Error(data.error + ' (' + data.code + ')');
-        if (data.done && data.text) return String(data.text);
-        if (data.delta) {
-          text += data.delta;
-          if (timer === undefined) timer = window.setTimeout(flush, 50);
-        }
-      }
-    }
-  } finally {
-    if (timer !== undefined) window.clearTimeout(timer);
-    await reader.cancel().catch(() => {});
-  }
-}
-
+const StudioPdfPane = lazy(() => import('./StudioPdfPane.tsx').then(m => ({default:m.StudioPdfPane})));
+const StudioNotePane = lazy(() => import('./StudioNotePane.tsx').then(m => ({default:m.StudioNotePane})));
+const QaCardWindow = isolateCard(QaCard);
+const NoteCardWindow = isolateCard(NoteCard);
+const noChildren: StudioCard[] = [];
 export default function StudyStudio({
   course,
   roots,
@@ -209,10 +86,12 @@ export default function StudyStudio({
   onDirtyNotesChange?: (dirtyTitles: string[]) => void;
   onExit: () => void;
 }) {
+  const [loadedKey, setLoadedKey] = useState('');
   const courseKey = sanitizeCourseKey(course?.id ?? 'global');
-  const [studio, setStudio] = useState<StudioState>(() => defaultStudioState(courseKey));
-  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'local-only' | 'blocked'>('idle');
-  const [studioLoadBlocked, setStudioLoadBlocked] = useState('');
+  const {
+    studio, setStudio, studioRef, saveError, setSaveError, saveState, setSaveState, studioLoadBlocked, setStudioLoadBlocked,
+    activeCourseKeyRef, persistStudio, updateStudio, flushPendingSave,
+  } = useStudioPersistence(courseKey);
 
   // Active document & file browsing (web resources are first-class alongside Markdown & PDF in Desktop mode)
   const courseDocs = useMemo<StudioDocumentRef[]>(() => {
@@ -237,134 +116,19 @@ export default function StudyStudio({
 
   const [activeDoc, setActiveDoc] = useState<StudioDocumentRef | undefined>(() => initialDoc ?? courseDocs[0]);
 
-  // Scene-aware layout preferences (doc / web / video), respecting user manual adjustments
-  const layoutPrefsRef = useRef<StudioLayoutPrefsMap | null>(null);
-  if (layoutPrefsRef.current === null) {
-    layoutPrefsRef.current = loadStudioLayoutPrefs();
-  }
-  const initialScene = classifyReadingScene(initialDoc ?? courseDocs[0]);
-  const initialLayout = useMemo(
-    () => resolveSceneLayout(initialScene, layoutPrefsRef.current ?? {}, typeof window !== 'undefined' ? window.innerWidth : 1380),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [],
-  );
-
-  // Layout panels
-  const [dirOpen, setDirOpen] = useState(initialLayout.dirOpen);
-  const [dirTab, setDirTab] = useState<'files' | 'cards'>('files');
-  const [dirWidth, setDirWidth] = useState(initialLayout.dirWidth);
-  const [readerOpen, setReaderOpen] = useState(true);
-  const [readerMax, setReaderMax] = useState(false);
-  const [videoFocus, setVideoFocus] = useState(false);
-  const preFocusLayoutRef = useRef<SceneLayoutPref | null>(null);
-  const [readerWidth, setReaderWidth] = useState(initialLayout.readerWidth);
-  const [readerFontPx, setReaderFontPx] = useState(15);
-
-  const activeScene: StudioReadingScene = classifyReadingScene(activeDoc);
-  const prevSceneRef = useRef<StudioReadingScene>(initialScene);
-  const layoutStateRef = useRef({ dirOpen, dirWidth, readerWidth });
-  layoutStateRef.current = { dirOpen, dirWidth, readerWidth };
-
-  const exitVideoFocus = useCallback((restoreLayout = true) => {
-    setVideoFocus((wasFocused) => {
-      if (!wasFocused) return false;
-      const saved = preFocusLayoutRef.current;
-      preFocusLayoutRef.current = null;
-      if (restoreLayout && saved) {
-        setDirOpen(saved.dirOpen);
-        setDirWidth(saved.dirWidth);
-        setReaderWidth(saved.readerWidth);
-      }
-      return false;
-    });
-  }, []);
-
-  const toggleVideoFocus = useCallback(() => {
-    if (videoFocus) {
-      exitVideoFocus(true);
-      return;
-    }
-    // Reversible Video Focus: widens the player pane while explicitly preserving the right thinking canvas.
-    // Never mutates user's saved manual layout preferences in localStorage.
-    preFocusLayoutRef.current = { ...layoutStateRef.current };
-    setReaderMax(false);
-    setReaderOpen(true);
-    const focused = computeVideoFocusLayout(typeof window !== 'undefined' ? window.innerWidth : 1380);
-    setDirOpen(focused.dirOpen);
-    setReaderWidth(focused.readerWidth);
-    setVideoFocus(true);
-  }, [videoFocus, exitVideoFocus]);
-
-  const persistUserSceneLayout = useCallback(
-    (patch: Partial<{ dirOpen: boolean; dirWidth: number; readerWidth: number }>, scene: StudioReadingScene = activeScene) => {
-      // Manual adjustment during temporary Video Focus exits focus cleanly and persists the user's explicit geometry
-      if (videoFocus) {
-        preFocusLayoutRef.current = null;
-        setVideoFocus(false);
-      }
-      const next = {
-        ...layoutStateRef.current,
-        ...patch,
-        userCustomized: true,
-      };
-      layoutStateRef.current = {
-        dirOpen: next.dirOpen,
-        dirWidth: next.dirWidth,
-        readerWidth: next.readerWidth,
-      };
-      const nextMap: StudioLayoutPrefsMap = {
-        ...(layoutPrefsRef.current ?? {}),
-        [scene]: next,
-      };
-      layoutPrefsRef.current = nextMap;
-      saveStudioLayoutPrefs(nextMap);
-    },
-    [activeScene, videoFocus],
-  );
-
-  const resetSceneLayoutToDefault = useCallback(
-    (scene: StudioReadingScene = activeScene) => {
-      if (videoFocus) exitVideoFocus(false);
-      const nextMap: StudioLayoutPrefsMap = { ...(layoutPrefsRef.current ?? {}) };
-      delete nextMap[scene];
-      layoutPrefsRef.current = nextMap;
-      saveStudioLayoutPrefs(nextMap);
-      const def = getDefaultSceneLayout(scene, typeof window !== 'undefined' ? window.innerWidth : 1380);
-      setDirOpen(def.dirOpen);
-      setDirWidth(def.dirWidth);
-      setReaderWidth(def.readerWidth);
-    },
-    [activeScene, videoFocus, exitVideoFocus],
-  );
-
-  // When switching between distinct reading scenes (e.g. doc <-> video <-> web), apply that scene's saved preference or smart default.
-  // Never overrides a scene where the user has already saved a manual preference, and never alters layout when staying within the same scene.
-  useEffect(() => {
-    if (prevSceneRef.current === activeScene) return;
-    prevSceneRef.current = activeScene;
-    if (videoFocus) {
-      preFocusLayoutRef.current = null;
-      setVideoFocus(false);
-    }
-    const resolved = resolveSceneLayout(
-      activeScene,
-      layoutPrefsRef.current ?? {},
-      typeof window !== 'undefined' ? window.innerWidth : 1380,
-    );
-    setDirOpen(resolved.dirOpen);
-    setDirWidth(resolved.dirWidth);
-    setReaderWidth(resolved.readerWidth);
-  }, [activeScene, videoFocus]);
-
-  const [selectedRootId, setSelectedRootId] = useState(roots[0]?.id ?? '');
-  const [fileQuery, setFileQuery] = useState('');
-  const [cardQuery, setCardQuery] = useState('');
-  const [rootListing, setRootListing] = useState<FileListing>();
-  const [rootLoading, setRootLoading] = useState(false);
-  const [rootError, setRootError] = useState('');
-  const [collapsedDirs, setCollapsedDirs] = useState<Record<string, boolean>>({});
+  const layout = useStudioLayout(initialDoc ?? courseDocs[0], activeDoc);
+  const {
+    dirOpen, setDirOpen,
+    dirWidth, readerOpen, setReaderOpen,
+    readerMax, setReaderMax, videoFocus, canvasHiddenInFocus,
+    setCanvasHiddenInFocus, readerWidth, setReaderWidth, readerFontPx,
+    setReaderFontPx, exitVideoFocus, toggleVideoFocus, persistUserSceneLayout,
+    resetSceneLayoutToDefault,
+  } = layout;
 
   // Per-course in-session reading state caches (Markdown draft/scroll, PDF page/zoom/scroll, Web url/time)
+  const qaDrafts = useRef(new Map<string, string>());
+  const [lastHiddenId, setLastHiddenId] = useState('');
   const noteSessionsRef = useRef(new Map<string, NoteSessionSnapshot>());
   const pdfSessionsRef = useRef(new Map<string, PdfSessionSnapshot>());
   const webSessionsRef = useRef(new Map<string, WebSessionSnapshot>());
@@ -376,18 +140,10 @@ export default function StudyStudio({
   const aiPopoverRef = useRef<HTMLDivElement>(null);
   const [popoverOverlapsWeb, setPopoverOverlapsWeb] = useState(false);
 
-  // AI provider connection
-  const [provider, setProvider] = useState<Provider>('chatgpt');
-  const [account, setAccount] = useState<Account>();
-  const [models, setModels] = useState<AiModel[]>([]);
-  const [model, setModel] = useState('');
+  const connection = useStudioConnection();
+  const { provider, model, aiReady, setAiStatusMsg } = connection;
   const [aiMenuOpen, setAiMenuOpen] = useState(false);
   const [tplMenuOpen, setTplMenuOpen] = useState(false);
-  const [apiKeyDraft, setApiKeyDraft] = useState('');
-  const [aiStatusMsg, setAiStatusMsg] = useState('');
-  const [aiLoading, setAiLoading] = useState(false);
-  const [accountTick, setAccountTick] = useState(0);
-
   // Ask menu, hover preview, streaming runs, ephemeral images & minimal append-to-card state
   const [pendingMenu, setPendingMenu] = useState<{
     rect: DOMRect;
@@ -397,44 +153,29 @@ export default function StudyStudio({
   } | null>(null);
   const [askMenuRect, setAskMenuRect] = useState<DOMRect | null>(null);
   const [hoverPreview, setHoverPreview] = useState<{ text: string; x: number; y: number } | null>(null);
-  const [streamingByCard, setStreamingByCard] = useState<Record<string, string>>({});
-  const [errorByCard, setErrorByCard] = useState<Record<string, string>>({});
-  const [imageByCard, setImageByCard] = useState<Record<string, string>>({});
+  const [anchorOrderMap, setAnchorOrderMap] = useState<Record<string, number>>({});
+  const {
+    streamingByCard, errorByCard, imageByCard, setImageByCard, runCardStream, stopCardStream, abortAllStreams, resetStreams,
+  } = useCardStreams({ provider, model, reasoningEffort: connection.reasoning.effort, aiReady, activeCourseKeyRef, updateStudio, setAiMenuOpen });
   const [stagedQuoteByCard, setStagedQuoteByCard] = useState<Record<string, StagedFollowUpContext>>({});
   const [stagedSourceByCard, setStagedSourceByCard] = useState<Record<string, StudioSource>>({});
   const [activeCardId, setActiveCardId] = useState<string>('');
+  const [expandedCardIds, setExpandedCardIds] = useState<Record<string, boolean>>({});
   const [composerFocusTickByCard, setComposerFocusTickByCard] = useState<Record<string, number>>({});
   const [pendingWebJump, setPendingWebJump] = useState<{ docKey: string; jump: PendingWebJump } | null>(null);
-  const [newTplTitle, setNewTplTitle] = useState('');
-  const [newTplBody, setNewTplBody] = useState('');
-  const [newTplColor, setNewTplColor] = useState('#0F766E');
-
-  const activeRuns = useRef(new Map<string, AbortController>());
-  const saveTimer = useRef<number | undefined>(undefined);
-  const pendingSaveStateRef = useRef<StudioState | null>(null);
-  const activeCourseKeyRef = useRef(courseKey);
   const prevCourseKeyRef = useRef(courseKey);
-  const studioLoadBlockedRef = useRef(false);
   const noteHandle = useRef<StudioNoteHandle>(null);
   const pdfHandle = useRef<StudioPdfHandle>(null);
   const webHandle = useRef<StudioWebHandle>(null);
   const imagePicker = useRef<HTMLInputElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
-  const panDrag = useRef<{ sx: number; sy: number; vx: number; vy: number; id: number } | null>(null);
-  const studioRef = useRef(studio);
-  studioRef.current = studio;
-  studioLoadBlockedRef.current = Boolean(studioLoadBlocked);
 
   const dirtyList = useMemo(() => Object.values(dirtyNoteTitles), [dirtyNoteTitles]);
-  useBeforeUnloadWarning(dirtyList.length > 0);
+  useBeforeUnloadWarning(dirtyList.length > 0 || Boolean(saveError));
   useEffect(() => {
     onDirtyNotesChange?.(dirtyList);
   }, [dirtyList, onDirtyNotesChange]);
   useEffect(() => () => { onDirtyNotesChange?.([]); }, [onDirtyNotesChange]);
-
-  const gpt = provider === 'chatgpt';
-  const connected = account?.status === 'connected';
-  const aiReady = Boolean(connected && (!gpt || account?.sharing) && model);
 
   // Sync activeDoc when initialDoc explicitly changes (e.g. opened from CoursePage / modal reader)
   const initialDocKey = initialDoc ? studioDocKey(initialDoc) : '';
@@ -446,18 +187,6 @@ export default function StudyStudio({
     }
   }, [initialDocKey]);
 
-  const flushPendingSave = useCallback(() => {
-    if (saveTimer.current) {
-      window.clearTimeout(saveTimer.current);
-      saveTimer.current = undefined;
-    }
-    const pending = pendingSaveStateRef.current;
-    pendingSaveStateRef.current = null;
-    if (pending && !isPagesDemo && !studioLoadBlockedRef.current) {
-      void api('/api/studio/save', 'POST', { state: pending }).catch(() => undefined);
-    }
-  }, []);
-
   // Load DPAPI-encrypted studio state for this course & rigorously isolate state across courseKey changes
   useEffect(() => {
     let active = true;
@@ -467,6 +196,8 @@ export default function StudyStudio({
     if (switchedCourse) {
       // Flush any pending save belonging to the PREVIOUS course before switching context
       flushPendingSave();
+      qaDrafts.current.clear();
+      setLastHiddenId('');
       noteSessionsRef.current.clear();
       pdfSessionsRef.current.clear();
       webSessionsRef.current.clear();
@@ -485,10 +216,8 @@ export default function StudyStudio({
     }
 
     activeCourseKeyRef.current = courseKey;
-    activeRuns.current.forEach((ctrl) => ctrl.abort());
-    activeRuns.current.clear();
-    setStreamingByCard({});
-    setErrorByCard({});
+    resetStreams();
+    setSaveError('');
     setStudioLoadBlocked('');
 
     if (isPagesDemo) {
@@ -496,7 +225,9 @@ export default function StudyStudio({
       setSaveState('local-only');
       return;
     }
-    void api<StudioState>('/api/studio/load', 'POST', { courseId: courseKey }).then(
+    setLoadedKey('');
+    void Promise.resolve(studioWrites.pending(courseKey)).then(() =>
+      api<StudioState>('/api/studio/load', 'POST', { courseId: courseKey })).then(
       (loaded) => {
         if (!active || activeCourseKeyRef.current !== courseKey) return;
         setStudio((prev) => {
@@ -505,6 +236,7 @@ export default function StudyStudio({
           const extra = prev.cards.filter((c) => !loadedIds.has(c.id));
           return extra.length > 0 ? { ...loaded, cards: [...loaded.cards, ...extra] } : loaded;
         });
+        setLoadedKey(courseKey);
         setSaveState('saved');
       },
       (err) => {
@@ -516,7 +248,7 @@ export default function StudyStudio({
       },
     );
     return () => { active = false; };
-  }, [courseKey, flushPendingSave]);
+  }, [courseKey, flushPendingSave, resetStreams]);
 
   // Ensure initial fallback doc is selected on first mount if activeDoc is unset
   useEffect(() => {
@@ -528,10 +260,9 @@ export default function StudyStudio({
   // Clean up live WebContentsViews, pending saves, and active streams on StudyStudio unmount
   useEffect(() => () => {
     flushPendingSave();
-    activeRuns.current.forEach((ctrl) => ctrl.abort());
-    activeRuns.current.clear();
+    abortAllStreams();
     void platform.studyWeb?.releaseAll().catch(() => undefined);
-  }, [flushPendingSave]);
+  }, [flushPendingSave, abortAllStreams]);
 
   const dismissPendingMenu = useCallback((cancelled: boolean) => {
     setPendingMenu((prev) => {
@@ -574,207 +305,15 @@ export default function StudyStudio({
     return () => window.cancelAnimationFrame(raf);
   }, [tplMenuOpen, aiMenuOpen, webViewportRect, readerWidth, readerMax, dirWidth]);
 
-  const saveSeqRef = useRef(0);
-  const persistStudio = useCallback((next: StudioState, immediate = false) => {
-    if (isPagesDemo || studioLoadBlockedRef.current) return;
-    if (next.courseId !== activeCourseKeyRef.current) return;
-    if (saveTimer.current) window.clearTimeout(saveTimer.current);
-    pendingSaveStateRef.current = next;
-    const seq = ++saveSeqRef.current;
-    const targetCourseKey = next.courseId;
-    const run = () => {
-      pendingSaveStateRef.current = null;
-      if (studioLoadBlockedRef.current) return;
-      setSaveState('saving');
-      void api('/api/studio/save', 'POST', { state: next }).then(
-        () => {
-          if (seq === saveSeqRef.current && activeCourseKeyRef.current === targetCourseKey) {
-            setSaveState('saved');
-          }
-        },
-        (err) => {
-          if (seq === saveSeqRef.current && activeCourseKeyRef.current === targetCourseKey) {
-            if (message(err).includes('不兼容') || message(err).includes('更高版本')) {
-              setStudioLoadBlocked(message(err));
-              setSaveState('blocked');
-            } else {
-              setSaveState('local-only');
-            }
-          }
-        },
-      );
-    };
-    if (immediate) run();
-    else saveTimer.current = window.setTimeout(run, 450);
+  // Spawn coordinates on the spatial canvas
+  const revealInList = useCallback((id: string) => {
+    requestAnimationFrame(() => {
+      const scene = canvasRef.current?.querySelector<HTMLElement>('.studio-canvas-scene');
+      const card = scene?.querySelector<HTMLElement>(`[data-studio-card="${CSS.escape(id)}"]`);
+      if (scene?.closest('.is-stacked') && card) scene.scrollTop = card.offsetTop - 10;
+    });
   }, []);
 
-  const updateStudio = useCallback(
-    (updater: (prev: StudioState) => StudioState, immediate = false) => {
-      setStudio((prev) => {
-        const next = updater(prev);
-        studioRef.current = next;
-        persistStudio(next, immediate);
-        return next;
-      });
-    },
-    [persistStudio],
-  );
-
-  // Check AI provider status & models
-  useEffect(() => {
-    if (isPagesDemo) return;
-    const stop = new AbortController();
-    let timer: number | undefined;
-    async function check() {
-      setAiLoading(true);
-      try {
-        const state = await postAi<Account>('status', { provider }, stop.signal);
-        if (stop.signal.aborted) return;
-        setAccount(state);
-        if (state.status === 'connecting') {
-          timer = window.setTimeout(check, 1600);
-          return;
-        }
-        if (state.status === 'connected' && (!gpt || state.sharing)) {
-          const list = await postAi<AiModel[]>('models', { provider }, stop.signal);
-          if (stop.signal.aborted) return;
-          setModels(list);
-          setModel((old) =>
-            list.some((m) => m.slug === old)
-              ? old
-              : (list.find((m) => m.slug === 'deepseek-flash' || m.slug === 'gpt-6-luna' || m.slug.includes('flash')) ?? list[0])?.slug ?? '',
-          );
-          setAiStatusMsg('');
-        } else {
-          setModels([]);
-          setModel('');
-        }
-      } catch (err) {
-        if (!stop.signal.aborted) setAiStatusMsg(message(err));
-      } finally {
-        if (!stop.signal.aborted) setAiLoading(false);
-      }
-    }
-    void check();
-    return () => {
-      stop.abort();
-      window.clearTimeout(timer);
-    };
-  }, [provider, gpt, accountTick]);
-
-  // Browse files in selected authorized root
-  useEffect(() => {
-    if (!roots.some((r) => r.id === selectedRootId)) setSelectedRootId(roots[0]?.id ?? '');
-  }, [roots, selectedRootId]);
-
-  useEffect(() => {
-    if (!selectedRootId || isPagesDemo) return;
-    let active = true;
-    setRootLoading(true);
-    setRootError('');
-    const timer = window.setTimeout(() => {
-      const params = new URLSearchParams({
-        rootId: selectedRootId,
-        folder: '',
-        kind: 'all',
-        search: fileQuery.trim(),
-      });
-      void api<FileListing>('/api/files?' + params).then(
-        (data) => {
-          if (!active) return;
-          setRootListing(data);
-          setRootLoading(false);
-        },
-        (err) => {
-          if (!active) return;
-          setRootListing(undefined);
-          setRootError(message(err));
-          setRootLoading(false);
-        },
-      );
-    }, fileQuery ? 160 : 0);
-    return () => {
-      active = false;
-      window.clearTimeout(timer);
-    };
-  }, [selectedRootId, fileQuery]);
-
-  type TreeFolder = { name: string; path: string; folders: TreeFolder[]; files: Array<{ path: string; name: string; kind: 'markdown' | 'pdf' }> };
-  const vaultTree = useMemo<TreeFolder>(() => {
-    const root: TreeFolder = { name: '', path: '', folders: [], files: [] };
-    const folderMap = new Map<string, TreeFolder>([['', root]]);
-    const ensureFolder = (dirPath: string): TreeFolder => {
-      const hit = folderMap.get(dirPath);
-      if (hit) return hit;
-      const parts = dirPath.split('/');
-      const name = parts.at(-1) ?? dirPath;
-      const parent = ensureFolder(parts.slice(0, -1).join('/'));
-      const node: TreeFolder = { name, path: dirPath, folders: [], files: [] };
-      parent.folders.push(node);
-      folderMap.set(dirPath, node);
-      return node;
-    };
-    const items = (rootListing?.files ?? []).slice(0, 300);
-    for (const f of items) {
-      const idx = f.path.lastIndexOf('/');
-      const dir = idx === -1 ? '' : f.path.slice(0, idx);
-      const name = idx === -1 ? f.path : f.path.slice(idx + 1);
-      ensureFolder(dir).files.push({ path: f.path, name, kind: f.kind });
-    }
-    return root;
-  }, [rootListing]);
-
-  function renderTreeNode(node: TreeFolder, depth = 0) {
-    const searching = Boolean(fileQuery.trim());
-    return (
-      <>
-        {node.folders.map((folder) => {
-          const isCollapsed = !searching && (collapsedDirs[folder.path] ?? depth >= 1);
-          return (
-            <div key={folder.path} className="studio-folder-group">
-              <button
-                type="button"
-                className="studio-folder-toggle"
-                aria-expanded={!isCollapsed}
-                onClick={() =>
-                  setCollapsedDirs((prev) => ({ ...prev, [folder.path]: !isCollapsed }))
-                }
-              >
-                {isCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
-                <span>{folder.name}</span>
-              </button>
-              {!isCollapsed && (
-                <div className="studio-folder-children">{renderTreeNode(folder, depth + 1)}</div>
-              )}
-            </div>
-          );
-        })}
-        {node.files.map((f) => {
-          const active = activeDoc?.kind !== 'web' && activeDoc?.rootId === selectedRootId && activeDoc?.path === f.path;
-          const itemKey = `${f.kind}:${selectedRootId}/${f.path}`;
-          const isDirty = Boolean(dirtyNoteTitles[itemKey]);
-          return (
-            <button
-              key={f.path}
-              type="button"
-              className={`studio-dir-item ${active ? 'is-active' : ''}`}
-              title={f.path}
-              onClick={() => {
-                setPendingMenu(null);
-                setActiveDoc({ kind: f.kind, rootId: selectedRootId, path: f.path, title: f.name });
-                setReaderOpen(true);
-              }}
-            >
-              {f.kind === 'pdf' ? <BookOpen size={14} /> : <FileText size={14} />}
-              <span>{f.name}{isDirty ? ' · 未保存' : ''}</span>
-            </button>
-          );
-        })}
-      </>
-    );
-  }
-
-  // Spawn coordinates on the spatial canvas
   const nextCardFrame = useCallback((existing: StudioCard[], isNote = false): StudioFrame => {
     const openCards = existing.filter((c) => c.frame.open);
     const maxZ = Math.max(1, ...existing.map((c) => c.frame.z));
@@ -791,80 +330,6 @@ export default function StudyStudio({
       open: true,
     };
   }, []);
-
-  const runCardStream = useCallback(
-    async (cardId: string, messagesToSend: Chat['input'], image?: string) => {
-      if (!aiReady) {
-        setErrorByCard((prev) => ({ ...prev, [cardId]: '请先在顶栏点击模型按钮连接 ChatGPT 套餐或 API 密钥。' }));
-        setAiMenuOpen(true);
-        return;
-      }
-      const runCourseKey = activeCourseKeyRef.current;
-      activeRuns.current.get(cardId)?.abort();
-      const ctrl = new AbortController();
-      activeRuns.current.set(cardId, ctrl);
-      setStreamingByCard((prev) => ({ ...prev, [cardId]: '' }));
-      setErrorByCard((prev) => {
-        const next = { ...prev };
-        delete next[cardId];
-        return next;
-      });
-      try {
-        const reply = await streamStudioChat(
-          {
-            provider,
-            model,
-            input: messagesToSend.slice(-31),
-            ...(image ? { images: [image] } : {}),
-          },
-          ctrl.signal,
-          (partial) => {
-            if (activeCourseKeyRef.current !== runCourseKey) return;
-            setStreamingByCard((prev) => ({ ...prev, [cardId]: partial }));
-          },
-        );
-        if (activeCourseKeyRef.current !== runCourseKey || ctrl.signal.aborted) return;
-        updateStudio(
-          (prev) => (prev.courseId !== runCourseKey ? prev : {
-            ...prev,
-            cards: prev.cards.map((c) =>
-              c.id === cardId
-                ? {
-                    ...c,
-                    provider,
-                    model,
-                    messages: [...c.messages, { role: 'assistant', content: reply }],
-                    updatedAt: Date.now(),
-                  }
-                : c,
-            ),
-          }),
-          true,
-        );
-        if (image) {
-          setImageByCard((prev) => {
-            const next = { ...prev };
-            delete next[cardId];
-            return next;
-          });
-        }
-      } catch (err) {
-        if (!ctrl.signal.aborted && activeCourseKeyRef.current === runCourseKey) {
-          setErrorByCard((prev) => ({ ...prev, [cardId]: message(err) }));
-        }
-      } finally {
-        if (activeRuns.current.get(cardId) === ctrl) activeRuns.current.delete(cardId);
-        if (activeCourseKeyRef.current === runCourseKey) {
-          setStreamingByCard((prev) => {
-            const next = { ...prev };
-            delete next[cardId];
-            return next;
-          });
-        }
-      }
-    },
-    [aiReady, provider, model, updateStudio],
-  );
 
   // Create a card from AskTemplateMenu (on Markdown, PDF, Web, Video crop, or recursively inside another QA card!)
   const handlePickTemplate = useCallback(
@@ -912,6 +377,7 @@ export default function StudyStudio({
       }
       if (!isNote) {
         setActiveCardId(id);
+        revealInList(id);
       }
       updateStudio((prev) => ({ ...prev, cards: [...prev.cards, newCard] }), true);
 
@@ -919,7 +385,7 @@ export default function StudyStudio({
         void runCardStream(id, initialMessages, image);
       }
     },
-    [pendingMenu, nextCardFrame, provider, model, updateStudio, runCardStream],
+    [pendingMenu, nextCardFrame, provider, model, updateStudio, runCardStream, revealInList],
   );
 
   // Minimal append-to-existing-card flow: reuses ephemeral pendingImage & follow-up composer without auto-sending
@@ -956,6 +422,7 @@ export default function StudyStudio({
       }
 
       setActiveCardId(targetCardId);
+      revealInList(targetCardId);
       setComposerFocusTickByCard((prev) => ({ ...prev, [targetCardId]: (prev[targetCardId] ?? 0) + 1 }));
       updateStudio((prev) => {
         const maxZ = Math.max(1, ...prev.cards.map((c) => c.frame.z));
@@ -969,7 +436,7 @@ export default function StudyStudio({
         };
       }, true);
     },
-    [pendingMenu, updateStudio],
+    [pendingMenu, updateStudio, revealInList],
   );
 
   const spawnFreeCard = useCallback(
@@ -998,9 +465,10 @@ export default function StudyStudio({
       };
       if (image) setImageByCard((prev) => ({ ...prev, [id]: image }));
       setActiveCardId(id);
+      revealInList(id);
       updateStudio((prev) => ({ ...prev, cards: [...prev.cards, card] }), true);
     },
-    [nextCardFrame, provider, model, course?.name, updateStudio],
+    [nextCardFrame, provider, model, course?.name, updateStudio, revealInList],
   );
 
   // Paste image anywhere in Study Studio to spawn a problem-solving QA card!
@@ -1019,6 +487,8 @@ export default function StudyStudio({
 
   const focusAndOpenCard = useCallback(
     (cardId: string) => {
+      setLastHiddenId((id) => id === cardId ? '' : id);
+      revealInList(cardId);
       const target = studioRef.current.cards.find((c) => c.id === cardId);
       if (target?.kind === 'qa') setActiveCardId(cardId);
       updateStudio((prev) => {
@@ -1033,7 +503,7 @@ export default function StudyStudio({
         };
       }, true);
     },
-    [updateStudio],
+    [updateStudio, revealInList],
   );
 
   const locateSource = useCallback(
@@ -1079,6 +549,7 @@ export default function StudyStudio({
               textPrefix: source.textPrefix,
               textSuffix: source.textSuffix,
               scrollY: source.scrollY,
+              rect: source.rect,
               nonce: Date.now(),
             },
           });
@@ -1130,37 +601,40 @@ export default function StudyStudio({
     }, true);
   }, [updateStudio]);
 
-  async function handleConnectAction(action: 'login' | 'key' | 'disconnect') {
-    if (action === 'disconnect' && !window.confirm(`断开 ${providerNames[provider]} 连接？`)) return;
-    setAiLoading(true);
-    setAiStatusMsg('');
-    const tab = action === 'login' && !platform.isDesktop ? window.open('about:blank', '_blank') : null;
-    if (tab) {
-      tab.opener = null;
-      tab.document.body.textContent = 'Q 正在打开 ChatGPT 官方授权页…';
+  const { byId, byParent } = useMemo(() => {
+    const byId = new Map<string, StudioCard>();
+    const byParent = new Map<string, StudioCard[]>();
+    for (const card of studio.cards) {
+      byId.set(card.id, card);
+      const parent = card.source.surface === 'card' && card.source.parentCardId;
+      if (!parent) continue;
+      const children = byParent.get(parent) ?? [];
+      children.push(card);
+      byParent.set(parent, children);
     }
-    try {
-      if (action === 'login') {
-        const { url } = await postAi<{ url: string }>('login', { reconsent: connected });
-        if (platform.isDesktop) void platform.openExternal(url);
-        else if (tab) tab.location.replace(url);
-      } else if (action === 'key') {
-        await postAi('key', { provider, key: apiKeyDraft });
-        setApiKeyDraft('');
-      } else {
-        await postAi('disconnect', { provider });
-        setAccount(undefined);
-      }
-      setAccountTick((v) => v + 1);
-    } catch (err) {
-      tab?.close();
-      setAiStatusMsg(message(err));
-    } finally {
-      setAiLoading(false);
-    }
-  }
+    return { byId, byParent };
+  }, [studio.cards]);
+  const hiddenCandidate = byId.get(lastHiddenId);
+  const lastHidden = hiddenCandidate?.frame.open ? undefined : hiddenCandidate;
+  useEffect(() => {
+    if (!lastHiddenId) return;
+    const timer = window.setTimeout(() => setLastHiddenId(''), 8000);
+    return () => window.clearTimeout(timer);
+  }, [lastHiddenId]);
+
+  const deleteCard = (id: string) => {
+    const card = byId.get(id);
+    if (!card || !window.confirm(`删除「${card.title}」？内容和对应高亮将一并删除，无法撤销。`)) return;
+    stopCardStream(id);
+    qaDrafts.current.delete(id);
+    setImageByCard(({ [id]: removed, ...rest }) => rest);
+    setStagedQuoteByCard(({ [id]: removed, ...rest }) => rest);
+    setStagedSourceByCard(({ [id]: removed, ...rest }) => rest);
+    updateStudio((prev) => ({ ...prev, cards: prev.cards.filter((c) => c.id !== id) }), true);
+  };
 
   const openCards = useMemo(() => studio.cards.filter((c) => c.frame.open), [studio.cards]);
+  const frontZ = useMemo(() => openCards.reduce((z, card) => Math.max(z, card.frame.z), 0), [openCards]);
   const appendTargets = useMemo<AppendCardTarget[]>(() => {
     const qaCards = openCards.filter(
       (c) => c.kind === 'qa' && !(pendingMenu?.source.surface === 'card' && pendingMenu.source.parentCardId === c.id),
@@ -1175,14 +649,6 @@ export default function StudyStudio({
       .map((c) => ({ id: c.id, title: c.title, color: c.color }));
   }, [openCards, activeCardId, pendingMenu]);
 
-  const filteredCards = useMemo(() => {
-    const q = cardQuery.trim().toLowerCase();
-    return studio.cards
-      .filter((c) => !q || c.title.toLowerCase().includes(q) || c.source.quote.toLowerCase().includes(q))
-      .slice()
-      .sort((a, b) => b.updatedAt - a.updatedAt);
-  }, [studio.cards, cardQuery]);
-
   const activePdfSavedPage = activeDoc?.kind === 'pdf'
     ? (activeDoc.page ?? pdfPositions.find((p) => p.rootId === activeDoc.rootId && p.path === activeDoc.path)?.page ?? 1)
     : 1;
@@ -1194,7 +660,8 @@ export default function StudyStudio({
         || rectsOverlap(pendingMenu.rect, webViewportRect)
         || rectsOverlap(askMenuRect, webViewportRect)),
   );
-  const webOccluded = Boolean(appOccluded || popoverOverlapsWeb || askMenuOverlapsWeb);
+  const hasExpandedCard = Object.keys(expandedCardIds).length > 0;
+  const webOccluded = Boolean(appOccluded || popoverOverlapsWeb || askMenuOverlapsWeb || hasExpandedCard);
 
   useEffect(() => {
     if (pendingWebJump && pendingWebJump.docKey !== activeDocKeyStr) {
@@ -1202,13 +669,36 @@ export default function StudyStudio({
     }
   }, [activeDocKeyStr, pendingWebJump]);
 
+  useEffect(() => {
+    if (!/^(markdown|web):/.test(activeDocKeyStr)) setAnchorOrderMap({});
+  }, [activeDocKeyStr]);
+
+  function menuReviewAction(kind: 'review' | 'mistake') {
+    if (!pendingMenu || !onAddAnchor) return;
+    const { source } = pendingMenu;
+    const anchor = reviewAnchorFor(source);
+    if (!anchor) return;
+    return () => {
+      void onAddAnchor(kind, (source.quote || source.title).slice(0, 240), anchor);
+      dismissPendingMenu(false);
+    };
+  }
+
   function handleRequestExit() {
+    if (saveError && !window.confirm('画布尚未成功保存，退出会丢失更改。仍要退出吗？')) return;
     if (dirtyList.length > 0) {
       const ok = window.confirm(`以下笔记有未保存的草稿：${dirtyList.join('、')}。\n确认放弃未保存修改并返回课程？`);
       if (!ok) return;
     }
     onExit();
   }
+
+  if (!isPagesDemo && !studioLoadBlocked && loadedKey !== courseKey) {
+    return <div className="studio-shell"><p role="status">正在读取画布…</p>
+      <button type="button" onClick={handleRequestExit}>返回课程</button></div>;
+  }
+
+  const readerFillsPane = readerMax || (videoFocus && canvasHiddenInFocus);
 
   return (
     <div className="studio-shell" aria-label="AI 精读思考画布">
@@ -1267,139 +757,11 @@ export default function StudyStudio({
           <button type="button" className="quiet-button" onClick={arrangeCards} title="自动整齐排列画布卡片">
             <LayoutGrid size={14} /> 整理画布
           </button>
-          <div className="studio-pop-anchor">
-            <button type="button" className="quiet-button" aria-expanded={tplMenuOpen} onClick={() => { setTplMenuOpen((v) => !v); setAiMenuOpen(false); }}>
-              <SlidersHorizontal size={14} /> 模板
-            </button>
-            {tplMenuOpen && (
-              <div ref={tplPopoverRef} className="studio-popover studio-tpl-popover" role="region" aria-label="划词提问模板设置">
-                <div className="studio-pop-head">
-                  <strong>划词提问模板</strong>
-                  <button type="button" className="quiet-button" onClick={() => setTplMenuOpen(false)}>关闭</button>
-                </div>
-                <div className="studio-tpl-list">
-                  {studio.templates.map((tpl) => (
-                    <div key={tpl.id} className="studio-tpl-row">
-                      <label>
-                        <input
-                          type="checkbox"
-                          checked={tpl.enabled}
-                          onChange={(e) =>
-                            updateStudio((prev) => ({
-                              ...prev,
-                              templates: prev.templates.map((t) => (t.id === tpl.id ? { ...t, enabled: e.target.checked } : t)),
-                            }), true)
-                          }
-                        />
-                        <span className="studio-ask-dot" style={{ background: tpl.color }} />
-                        <span>{tpl.title}</span>
-                      </label>
-                      {!tpl.builtIn && (
-                        <button
-                          type="button"
-                          aria-label={`删除模板 ${tpl.title}`}
-                          onClick={() =>
-                            updateStudio((prev) => ({
-                              ...prev,
-                              templates: prev.templates.filter((t) => t.id !== tpl.id),
-                            }), true)
-                          }
-                        >
-                          <Trash2 size={12} />
-                        </button>
-                      )}
-                    </div>
-                  ))}
-                </div>
-                <form
-                  className="studio-tpl-add"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    if (!newTplTitle.trim() || !newTplBody.trim()) return;
-                    const created: StudioTemplate = {
-                      id: 'tpl-' + crypto.randomUUID().slice(0, 8),
-                      title: newTplTitle.trim().slice(0, 40),
-                      body: newTplBody.trim().slice(0, 1000),
-                      color: newTplColor,
-                      kind: 'ask',
-                      enabled: true,
-                    };
-                    updateStudio((prev) => ({ ...prev, templates: [...prev.templates, created] }), true);
-                    setNewTplTitle('');
-                    setNewTplBody('');
-                  }}
-                >
-                  <div className="studio-tpl-add-row">
-                    <input type="color" aria-label="模板颜色" value={newTplColor} onChange={(e) => setNewTplColor(e.target.value)} />
-                    <input placeholder="新模板名称（如：举反例）" maxLength={40} value={newTplTitle} onChange={(e) => setNewTplTitle(e.target.value)} />
-                  </div>
-                  <textarea rows={2} placeholder="提问指令，例如：针对这段结论构造一个边界反例…" value={newTplBody} onChange={(e) => setNewTplBody(e.target.value)} />
-                  <button type="submit" className="primary" disabled={!newTplTitle.trim() || !newTplBody.trim()}>添加模板</button>
-                </form>
-              </div>
-            )}
-          </div>
+          <StudioTemplateMenu templates={studio.templates} updateStudio={updateStudio} tplPopoverRef={tplPopoverRef}
+            tplMenuOpen={tplMenuOpen} setTplMenuOpen={setTplMenuOpen} setAiMenuOpen={setAiMenuOpen} />
 
-          <div className="studio-pop-anchor">
-            <button
-              type="button"
-              className={aiReady ? 'studio-model-pill is-ready' : 'studio-model-pill'}
-              aria-expanded={aiMenuOpen}
-              onClick={() => { setAiMenuOpen((v) => !v); setTplMenuOpen(false); }}
-            >
-              <span className="studio-status-dot" />
-              <span>{aiReady ? `${providerNames[provider]} · ${model}` : `连接 ${providerNames[provider]}`}</span>
-            </button>
-            {aiMenuOpen && (
-              <div ref={aiPopoverRef} className="studio-popover studio-ai-popover" role="region" aria-label="AI 模型与账号连接">
-                <div className="studio-pop-head">
-                  <strong>模型与授权</strong>
-                  <button type="button" className="quiet-button" onClick={() => setAiMenuOpen(false)}>关闭</button>
-                </div>
-                <div className="q-providers">
-                  {providers.map((p) => (
-                    <button key={p} type="button" aria-pressed={provider === p} onClick={() => setProvider(p)}>
-                      {providerNames[p]}
-                    </button>
-                  ))}
-                </div>
-                {aiReady ? (
-                  <>
-                    <label className="studio-pop-field">
-                      <span>当前模型</span>
-                      <select aria-label="精读画布模型" value={model} onChange={(e) => setModel(e.target.value)}>
-                        {models.map((m) => <option key={m.slug} value={m.slug}>{m.displayName}</option>)}
-                      </select>
-                    </label>
-                    <button type="button" className="quiet-button" disabled={aiLoading} onClick={() => void handleConnectAction('disconnect')}>
-                      断开 {providerNames[provider]}
-                    </button>
-                  </>
-                ) : gpt ? (
-                  <div className="studio-pop-connect">
-                    <p>通过官方页面授权 ChatGPT 套餐后，划词与框选即可流式推导。</p>
-                    <button type="button" className="primary" disabled={aiLoading} onClick={() => void handleConnectAction('login')}>
-                      {connected ? '重新授权套餐权限' : 'Sign in with ChatGPT'}
-                    </button>
-                  </div>
-                ) : (
-                  <div className="studio-pop-connect">
-                    <p>输入 {providerNames[provider]} API 密钥（Windows DPAPI 加密保存于本机）。</p>
-                    <input
-                      type="password"
-                      placeholder="API Key"
-                      value={apiKeyDraft}
-                      onChange={(e) => setApiKeyDraft(e.target.value)}
-                    />
-                    <button type="button" className="primary" disabled={aiLoading || !apiKeyDraft.trim()} onClick={() => void handleConnectAction('key')}>
-                      加密保存并连接
-                    </button>
-                  </div>
-                )}
-                {aiStatusMsg && <small className="error">{aiStatusMsg}</small>}
-              </div>
-            )}
-          </div>
+          <StudioConnectionMenu connection={connection} aiPopoverRef={aiPopoverRef}
+            aiMenuOpen={aiMenuOpen} setAiMenuOpen={setAiMenuOpen} setTplMenuOpen={setTplMenuOpen} />
 
           <span className="studio-save-pill" role="status">
             {saveState === 'saving'
@@ -1414,186 +776,46 @@ export default function StudyStudio({
           </span>
         </div>
       </header>
+      {saveError && (
+        <div className="studio-doc-banner is-error" role="alert">
+          画布保存失败，{saveError}
+          <button type="button" onClick={() => persistStudio(studioRef.current, true)}>重试保存</button>
+        </div>
+      )}
       {studioLoadBlocked && (
         <div className="studio-doc-banner is-error" role="alert">
           {studioLoadBlocked}
         </div>
       )}
 
+      {lastHidden && (
+        <div className="studio-doc-banner" role="status">
+          已隐藏，可从左侧「卡片」重新打开。
+          <button type="button" className="quiet-button" onClick={() => focusAndOpenCard(lastHidden.id)}>撤销隐藏</button>
+        </div>
+      )}
+
       {/* Main 3-Zone Workspace: Directory | Reader | Spatial Thinking Canvas */}
       <div className="studio-body">
-        {dirOpen && (
-          <aside className="studio-sidebar" style={{ width: `${dirWidth}px` }}>
-            <div className="studio-sidebar-tabs" role="tablist">
-              <button type="button" role="tab" aria-selected={dirTab === 'files'} onClick={() => setDirTab('files')}>
-                资料
-              </button>
-              <button type="button" role="tab" aria-selected={dirTab === 'cards'} onClick={() => setDirTab('cards')}>
-                卡片 ({studio.cards.length})
-              </button>
-            </div>
-
-            {dirTab === 'files' ? (
-              <div className="studio-sidebar-scroll">
-                {courseDocs.length > 0 && (
-                  <section className="studio-dir-section">
-                    <div className="studio-dir-label">本课绑定资料</div>
-                    {courseDocs.map((doc) => {
-                      const key = studioDocKey(doc);
-                      const active = activeDocKeyStr === key;
-                      const isDirty = Boolean(dirtyNoteTitles[key]);
-                      return (
-                        <button
-                          key={key}
-                          type="button"
-                          className={`studio-dir-item ${active ? 'is-active' : ''}`}
-                          onClick={() => {
-                            setPendingMenu(null);
-                            setActiveDoc(doc);
-                            setReaderOpen(true);
-                          }}
-                        >
-                          {doc.kind === 'web'
-                            ? <Globe size={14} />
-                            : doc.kind === 'pdf'
-                              ? <BookOpen size={14} />
-                              : <FileText size={14} />}
-                          <span>{doc.title}{isDirty ? ' · 未保存' : ''}</span>
-                        </button>
-                      );
-                    })}
-                  </section>
-                )}
-
-                {roots.length > 0 && (
-                  <section className="studio-dir-section">
-                    <div className="studio-dir-label">已授权资料库</div>
-                    <div className="studio-root-pills">
-                      {roots.map((r) => (
-                        <button
-                          key={r.id}
-                          type="button"
-                          aria-pressed={r.id === selectedRootId}
-                          onClick={() => setSelectedRootId(r.id)}
-                        >
-                          <FolderOpen size={12} /> {r.label}
-                        </button>
-                      ))}
-                    </div>
-                    <label className="studio-dir-search">
-                      <Search size={12} />
-                      <input
-                        type="search"
-                        placeholder="筛选笔记或 PDF…"
-                        value={fileQuery}
-                        onChange={(e) => setFileQuery(e.target.value)}
-                      />
-                    </label>
-                    {rootLoading && <p className="studio-dir-empty">正在读取目录…</p>}
-                    {rootError && <p className="studio-dir-empty error">{rootError}</p>}
-                    {!rootLoading && !rootError && (rootListing?.files.length ?? 0) === 0 && (
-                      <p className="studio-dir-empty">{fileQuery.trim() ? '没有匹配的文件。' : '该目录下暂无 Markdown 或 PDF 文件。'}</p>
-                    )}
-                    {!rootLoading && !rootError && renderTreeNode(vaultTree)}
-                  </section>
-                )}
-              </div>
-            ) : (
-              <div className="studio-sidebar-scroll">
-                <label className="studio-dir-search">
-                  <Search size={12} />
-                  <input
-                    type="search"
-                    placeholder="搜索问答与便签…"
-                    value={cardQuery}
-                    onChange={(e) => setCardQuery(e.target.value)}
-                  />
-                </label>
-                {filteredCards.length === 0 && (
-                  <p className="studio-dir-empty">在右侧原文划词或框选公式，即可生成独立问答卡片并持久化在这里。</p>
-                )}
-                {filteredCards.map((card) => (
-                  <div key={card.id} className="studio-card-list-row">
-                    <button
-                      type="button"
-                      className="studio-dir-item"
-                      onClick={() => {
-                        focusAndOpenCard(card.id);
-                        locateSource(card.source);
-                      }}
-                    >
-                      <span className="studio-ask-dot" style={{ background: card.color }} />
-                      <span className="studio-card-list-text">
-                        <strong>{card.title}</strong>
-                        <small>{card.source.title}{card.frame.open ? '' : ' · 已隐藏'}</small>
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      className="studio-card-list-del"
-                      aria-label={`删除卡片 ${card.title}`}
-                      onClick={() => {
-                        activeRuns.current.get(card.id)?.abort();
-                        updateStudio((prev) => ({ ...prev, cards: prev.cards.filter((c) => c.id !== card.id) }), true);
-                      }}
-                    >
-                      <Trash2 size={12} />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-            <div
-              className="studio-pane-resizer"
-              role="separator"
-              tabIndex={0}
-              aria-orientation="vertical"
-              aria-label="调整资料目录宽度"
-              aria-valuenow={dirWidth}
-              aria-valuemin={180}
-              aria-valuemax={420}
-              onKeyDown={(e) => {
-                const step = e.shiftKey ? 40 : 16;
-                if (e.key === 'ArrowLeft') {
-                  e.preventDefault();
-                  const next = Math.max(180, dirWidth - step);
-                  setDirWidth(next);
-                  persistUserSceneLayout({ dirWidth: next });
-                } else if (e.key === 'ArrowRight') {
-                  e.preventDefault();
-                  const next = Math.min(420, dirWidth + step);
-                  setDirWidth(next);
-                  persistUserSceneLayout({ dirWidth: next });
-                }
-              }}
-              onPointerDown={(e) => {
-                e.preventDefault();
-                e.currentTarget.setPointerCapture(e.pointerId);
-                const startX = e.clientX;
-                const startW = dirWidth;
-                let latestW = startW;
-                const onMove = (me: PointerEvent) => {
-                  latestW = Math.round(Math.max(180, Math.min(420, startW + (me.clientX - startX))));
-                  setDirWidth(latestW);
-                };
-                const onUp = () => {
-                  window.removeEventListener('pointermove', onMove);
-                  window.removeEventListener('pointerup', onUp);
-                  window.removeEventListener('pointercancel', onUp);
-                  if (latestW !== startW) persistUserSceneLayout({ dirWidth: latestW });
-                };
-                window.addEventListener('pointermove', onMove);
-                window.addEventListener('pointerup', onUp);
-                window.addEventListener('pointercancel', onUp);
-              }}
-            />
-          </aside>
-        )}
+        <StudioSidebar
+          layout={layout} roots={roots} cards={studio.cards} courseDocs={courseDocs}
+          activeDoc={activeDoc} dirtyNoteTitles={dirtyNoteTitles}
+          onOpen={(doc) => {
+            setPendingMenu(null);
+            setActiveDoc(doc);
+            setReaderOpen(true);
+          }}
+          onReveal={(card) => {
+            focusAndOpenCard(card.id);
+            locateSource(card.source);
+          }}
+          onDelete={deleteCard}
+        />
 
         {readerOpen && (
           <section
-            className={`studio-reader-pane ${readerMax ? 'is-maximized' : ''}`}
-            style={readerMax ? undefined : { width: `${readerWidth}px` }}
+            className={`studio-reader-pane ${readerFillsPane ? 'is-maximized' : ''}`}
+            style={readerFillsPane ? undefined : { width: `${readerWidth}px` }}
             aria-label="原文精读区"
           >
             <div className="studio-reader-head">
@@ -1605,7 +827,7 @@ export default function StudyStudio({
                     <button type="button" className="quiet-button" title="放大字号" onClick={() => setReaderFontPx((v) => Math.min(24, v + 1))}>A+</button>
                   </>
                 )}
-                {activeDoc?.kind === 'web' && !readerMax && (
+                {activeDoc?.kind === 'web' && (videoFocus || !readerMax) && (
                   <button
                     type="button"
                     className={videoFocus ? 'quiet-button is-active-toggle' : 'quiet-button'}
@@ -1614,6 +836,18 @@ export default function StudyStudio({
                     onClick={toggleVideoFocus}
                   >
                     <Focus size={14} /> {videoFocus ? '退出聚焦' : '视频聚焦'}
+                  </button>
+                )}
+                {videoFocus && (
+                  <button
+                    type="button"
+                    className={canvasHiddenInFocus ? 'quiet-button is-active-toggle' : 'quiet-button'}
+                    aria-pressed={canvasHiddenInFocus}
+                    title={canvasHiddenInFocus ? '展开右侧画布，回到「宽屏 + 思考画布」布局' : '临时收起右侧画布，几乎全屏专注看课（退出聚焦自动恢复）'}
+                    onClick={() => setCanvasHiddenInFocus((v) => !v)}
+                  >
+                    {canvasHiddenInFocus ? <PanelRightOpen size={14} /> : <PanelRightClose size={14} />}
+                    {canvasHiddenInFocus ? '展开画布' : '收起画布'}
                   </button>
                 )}
                 <button
@@ -1632,7 +866,7 @@ export default function StudyStudio({
 
             {activeDoc ? (
               activeDoc.kind === 'markdown' ? (
-                <StudioNotePane
+                <Suspense fallback={<p>正在读取资料…</p>}><StudioNotePane
                   key={activeDocKeyStr}
                   location={{ rootId: activeDoc.rootId, path: activeDoc.path }}
                   title={activeDoc.title}
@@ -1655,9 +889,10 @@ export default function StudyStudio({
                   onSelectAsk={(payload) => setPendingMenu(payload)}
                   onOpenCard={focusAndOpenCard}
                   onHoverPreview={setHoverPreview}
-                />
+                  onAnchorOrderChange={setAnchorOrderMap}
+                /></Suspense>
               ) : activeDoc.kind === 'pdf' ? (
-                <StudioPdfPane
+                <Suspense fallback={<p>正在读取资料…</p>}><StudioPdfPane
                   key={activeDocKeyStr}
                   location={{ rootId: activeDoc.rootId, path: activeDoc.path }}
                   title={activeDoc.title}
@@ -1672,7 +907,7 @@ export default function StudyStudio({
                   onSelectAsk={(payload) => setPendingMenu(payload)}
                   onOpenCard={focusAndOpenCard}
                   onHoverPreview={setHoverPreview}
-                />
+                /></Suspense>
               ) : (
                 <StudioWebPane
                   key={activeDocKeyStr}
@@ -1680,10 +915,11 @@ export default function StudyStudio({
                   resourceId={activeDoc.resourceId}
                   url={activeDoc.url}
                   title={activeDoc.title}
-                  layoutKey={`${dirOpen}:${dirWidth}:${readerWidth}:${readerMax}`}
+                  layoutKey={`${dirOpen}:${dirWidth}:${readerWidth}:${readerFillsPane}`}
                   sessionState={webSessionsRef.current.get(activeDocKeyStr)}
                   initialJump={pendingWebJump && pendingWebJump.docKey === activeDocKeyStr ? pendingWebJump.jump : null}
                   occluded={webOccluded}
+                  cards={studio.cards}
                   handleRef={webHandle}
                   onSessionChange={(snap) => {
                     webSessionsRef.current.set(activeDocKeyStr, snap);
@@ -1691,6 +927,7 @@ export default function StudyStudio({
                   onViewportRectChange={setWebViewportRect}
                   onSelectAsk={(payload) => setPendingMenu(payload)}
                   onDismissMenu={() => dismissPendingMenu(true)}
+                  onAnchorOrderChange={setAnchorOrderMap}
                 />
               )
             ) : (
@@ -1709,318 +946,222 @@ export default function StudyStudio({
               </div>
             )}
 
-            {!readerMax && (
-              <div
-                className="studio-pane-resizer"
-                role="separator"
-                tabIndex={0}
-                aria-orientation="vertical"
-                aria-label="调整原文阅读区宽度（双击恢复当前场景默认宽度）"
-                title="拖动调整宽度，双击恢复当前场景默认布局"
-                aria-valuenow={readerWidth}
-                aria-valuemin={300}
-                aria-valuemax={Math.max(400, (typeof window !== 'undefined' ? window.innerWidth : 1380) - 280)}
-                onDoubleClick={() => resetSceneLayoutToDefault()}
-                onKeyDown={(e) => {
-                  const maxW = Math.max(360, window.innerWidth - (dirOpen ? dirWidth : 0) - 280);
-                  const step = e.shiftKey ? 48 : 20;
-                  if (e.key === 'ArrowLeft') {
-                    e.preventDefault();
-                    const next = Math.max(300, readerWidth - step);
-                    setReaderWidth(next);
-                    persistUserSceneLayout({ readerWidth: next });
-                  } else if (e.key === 'ArrowRight') {
-                    e.preventDefault();
-                    const next = Math.min(maxW, readerWidth + step);
-                    setReaderWidth(next);
-                    persistUserSceneLayout({ readerWidth: next });
-                  }
-                }}
-                onPointerDown={(e) => {
-                  e.preventDefault();
-                  e.currentTarget.setPointerCapture(e.pointerId);
-                  const startX = e.clientX;
-                  const startW = readerWidth;
-                  const maxW = Math.max(360, window.innerWidth - (dirOpen ? dirWidth : 0) - 280);
-                  let latestW = startW;
-                  const onMove = (me: PointerEvent) => {
-                    latestW = Math.round(Math.max(300, Math.min(maxW, startW + (me.clientX - startX))));
-                    setReaderWidth(latestW);
-                  };
-                  const onUp = () => {
-                    window.removeEventListener('pointermove', onMove);
-                    window.removeEventListener('pointerup', onUp);
-                    window.removeEventListener('pointercancel', onUp);
-                    if (latestW !== startW) persistUserSceneLayout({ readerWidth: latestW });
-                  };
-                  window.addEventListener('pointermove', onMove);
-                  window.addEventListener('pointerup', onUp);
-                  window.addEventListener('pointercancel', onUp);
-                }}
+            {!readerFillsPane && (
+              <StudioPaneResizer
+                pane="reader" width={readerWidth} sidebarWidth={dirOpen ? dirWidth : 0}
+                onResize={setReaderWidth} onCommit={(readerWidth) => persistUserSceneLayout({ readerWidth })}
+                onReset={() => resetSceneLayoutToDefault()}
               />
             )}
           </section>
         )}
 
         {/* Right Infinite Panable Spatial Thinking Canvas */}
-        {!readerMax && (
-          <div
-            ref={canvasRef}
-            className="studio-canvas"
-            aria-label="AI 思考画布"
-            onPointerDown={(event) => {
-              if (event.button !== 0) return;
-              if ((event.target as HTMLElement).closest('.studio-window, button, input, textarea, a')) return;
-              event.currentTarget.setPointerCapture(event.pointerId);
-              panDrag.current = {
-                sx: event.clientX,
-                sy: event.clientY,
-                vx: studio.viewport.x,
-                vy: studio.viewport.y,
-                id: event.pointerId,
-              };
-            }}
-            onPointerMove={(event) => {
-              const drag = panDrag.current;
-              if (!drag || drag.id !== event.pointerId) return;
-              setStudio((prev) => ({
-                ...prev,
-                viewport: {
-                  x: Math.round(drag.vx + (event.clientX - drag.sx)),
-                  y: Math.round(drag.vy + (event.clientY - drag.sy)),
-                },
-              }));
-            }}
-            onPointerUp={(event) => {
-              const drag = panDrag.current;
-              if (!drag || drag.id !== event.pointerId) return;
-              panDrag.current = null;
-              persistStudio(studioRef.current, false);
-            }}
-            onPointerCancel={() => { panDrag.current = null; }}
+        {!readerFillsPane && (
+          <StudioCanvas
+            canvasRef={canvasRef} viewport={studio.viewport} empty={!openCards.length}
+            widestCard={Math.max(0, ...openCards.map(card => card.frame.w))}
+            onPan={(viewport) => updateStudio((prev) => ({ ...prev, viewport }))}
+            onCommit={() => persistStudio(studioRef.current, false)}
           >
-            <div
-              className="studio-canvas-grid"
-              style={{ backgroundPosition: `${studio.viewport.x}px ${studio.viewport.y}px` }}
-            />
-
-            {openCards.length === 0 && (
-              <div className="studio-canvas-guide">
-                <Sparkles size={24} />
-                <h3>思考画布 · 边读边问，卡片化沉淀</h3>
-                <ol>
-                  <li>在左侧笔记或 PDF 中<strong>划选文字/公式</strong>，或用<strong>框选提问</strong>截取图表</li>
-                  <li>在弹出模板中选择<strong>解题推导 / 概念含义 / 为什么成立 / 苏格拉底引导 / 划词便签</strong></li>
-                  <li>原文自动保留<strong>彩色高亮锚点</strong>（悬停预览回答，点击唤出卡片），且可在 AI 回答内<strong>继续划词追问</strong>派生子卡片</li>
-                </ol>
-              </div>
-            )}
-
-            <div
-              className="studio-canvas-scene"
-              style={{ transform: `translate(${studio.viewport.x}px, ${studio.viewport.y}px)` }}
-            >
-              {openCards.map((card) => {
-                const children = studio.cards.filter((c) => c.source.surface === 'card' && c.source.parentCardId === card.id);
-                const onFrameChange = (patch: Partial<StudioFrame>) => {
-                  setStudio((prev) => ({
+            {openCards.map((card) => {
+              const defer = openCards.length > 20 && !card.frame.collapsed && card.frame.z < frontZ &&
+                !streamingByCard[card.id] && !composerFocusTickByCard[card.id];
+              const children = byParent.get(card.id) ?? noChildren;
+              const onFrameChange = (patch: Partial<StudioFrame>) => {
+                setStudio((prev) => ({
+                  ...prev,
+                  cards: prev.cards.map((c) => (c.id === card.id ? { ...c, frame: { ...c.frame, ...patch } } : c)),
+                }));
+              };
+              const onFocus = () => {
+                if (card.kind === 'qa') setActiveCardId(card.id);
+                setStudio((prev) => {
+                  const maxZ = Math.max(1, ...prev.cards.map((c) => c.frame.z));
+                  if (card.frame.z >= maxZ) return prev;
+                  return {
                     ...prev,
-                    cards: prev.cards.map((c) => (c.id === card.id ? { ...c, frame: { ...c.frame, ...patch } } : c)),
-                  }));
-                };
-                const onFocus = () => {
-                  if (card.kind === 'qa') setActiveCardId(card.id);
-                  setStudio((prev) => {
-                    const maxZ = Math.max(1, ...prev.cards.map((c) => c.frame.z));
-                    if (card.frame.z >= maxZ) return prev;
-                    return {
-                      ...prev,
-                      cards: prev.cards.map((c) => (c.id === card.id ? { ...c, frame: { ...c.frame, z: maxZ + 1 } } : c)),
-                    };
-                  });
-                };
-                const onToggleCollapse = () =>
-                  updateStudio((prev) => ({
-                    ...prev,
-                    cards: prev.cards.map((c) => (c.id === card.id ? { ...c, frame: { ...c.frame, collapsed: !c.frame.collapsed } } : c)),
-                  }), true);
-                const onClose = () =>
-                  updateStudio((prev) => ({
-                    ...prev,
-                    cards: prev.cards.map((c) => (c.id === card.id ? { ...c, frame: { ...c.frame, open: false } } : c)),
-                  }), true);
-                const onDelete = () => {
-                  activeRuns.current.get(card.id)?.abort();
-                  setImageByCard((prev) => {
-                    if (!(card.id in prev)) return prev;
-                    const next = { ...prev };
-                    delete next[card.id];
-                    return next;
-                  });
-                  setStagedQuoteByCard((prev) => {
-                    if (!(card.id in prev)) return prev;
-                    const next = { ...prev };
-                    delete next[card.id];
-                    return next;
-                  });
-                  setStagedSourceByCard((prev) => {
-                    if (!(card.id in prev)) return prev;
-                    const next = { ...prev };
-                    delete next[card.id];
-                    return next;
-                  });
-                  updateStudio((prev) => ({ ...prev, cards: prev.cards.filter((c) => c.id !== card.id) }), true);
-                };
-                const handleReviewCard = onAddAnchor
-                  ? (kind: 'review' | 'mistake', targetCard: StudioCard) => {
-                      const src = targetCard.source;
-                      if ((src.surface === 'markdown' || src.surface === 'pdf') && src.rootId && src.path) {
-                        void onAddAnchor(kind, targetCard.title.slice(0, 240), {
-                          kind: src.surface,
-                          location: { rootId: src.rootId, path: src.path },
-                          title: src.title.slice(0, 160),
-                          ...(src.page ? { page: src.page } : {}),
-                          ...(src.heading ? { heading: src.heading } : {}),
-                          ...(src.quote ? { excerpt: src.quote.slice(0, 220) } : {}),
-                        });
-                      }
-                    }
-                  : undefined;
+                    cards: prev.cards.map((c) => (c.id === card.id ? { ...c, frame: { ...c.frame, z: maxZ + 1 } } : c)),
+                  };
+                });
+              };
+              const onToggleCollapse = () =>
+                updateStudio((prev) => ({
+                  ...prev,
+                  cards: prev.cards.map((c) => (c.id === card.id ? { ...c, frame: { ...c.frame, collapsed: !c.frame.collapsed } } : c)),
+                }), true);
+              const onHide = () => {
+                setLastHiddenId(card.id);
+                updateStudio((prev) => ({
+                  ...prev,
+                  cards: prev.cards.map((c) => (c.id === card.id ? { ...c, frame: { ...c.frame, open: false } } : c)),
+                }), true);
+              };
+              const onDelete = () => deleteCard(card.id);
+              const handleReviewCard = onAddAnchor
+                ? (kind: 'review' | 'mistake', targetCard: StudioCard) => {
+                    const anchor = reviewAnchorFor(targetCard.source);
+                    if (anchor) void onAddAnchor(kind, targetCard.title.slice(0, 240), anchor);
+                  }
+                : undefined;
 
-                if (card.kind === 'note') {
-                  return (
-                    <NoteCardWindow
-                      key={card.id}
-                      card={card}
-                      onFocus={onFocus}
-                      onFrameChange={onFrameChange}
-                      onCommit={() => persistStudio(studioRef.current, false)}
-                      onToggleCollapse={onToggleCollapse}
-                      onClose={onClose}
-                      onDelete={onDelete}
-                      onLocateSource={locateSource}
-                      onAddReview={handleReviewCard}
-                      onChangeText={(text, persist) => {
-                        setStudio((prev) => {
-                          const next = {
-                            ...prev,
-                            cards: prev.cards.map((c) => (c.id === card.id ? { ...c, noteText: text, updatedAt: Date.now() } : c)),
-                          };
-                          studioRef.current = next;
-                          if (persist) persistStudio(next, true);
-                          return next;
-                        });
-                      }}
-                    />
-                  );
-                }
-
+              if (card.kind === 'note') {
                 return (
-                  <QaCardWindow
+                  <NoteCardWindow defer={defer}
                     key={card.id}
                     card={card}
-                    childCards={children}
-                    streaming={card.id in streamingByCard}
-                    streamingText={streamingByCard[card.id]}
-                    errorText={errorByCard[card.id]}
-                    pendingImage={imageByCard[card.id]}
-                    stagedContext={stagedQuoteByCard[card.id]}
-                    composerFocusTick={composerFocusTickByCard[card.id]}
-                    canAppendNote={activeDoc?.kind === 'markdown' && Boolean(noteHandle.current?.canWrite())}
-                    canSend={aiReady}
                     onFocus={onFocus}
                     onFrameChange={onFrameChange}
                     onCommit={() => persistStudio(studioRef.current, false)}
                     onToggleCollapse={onToggleCollapse}
-                    onClose={onClose}
+                    onHide={onHide}
                     onDelete={onDelete}
-                    onClearPendingImage={() => {
-                      setImageByCard((prev) => {
+                    onLocateSource={locateSource}
+                    onAddReview={handleReviewCard}
+                    onChangeText={(text, persist) => {
+                      updateStudio((prev) => ({
+                        ...prev,
+                        cards: prev.cards.map((c) => (c.id === card.id ? { ...c, noteText: text, updatedAt: Date.now() } : c)),
+                      }), persist);
+                    }}
+                  />
+                );
+              }
+
+              return (
+                <QaCardWindow defer={defer}
+                  key={card.id}
+                  card={card}
+                  initialDraft={qaDrafts.current.get(card.id)}
+                  onDraftChange={(text) => {
+                    if (text) qaDrafts.current.set(card.id, text);
+                    else qaDrafts.current.delete(card.id);
+                  }}
+                  childCards={children}
+                  streaming={card.id in streamingByCard}
+                  streamingText={streamingByCard[card.id]}
+                  errorText={errorByCard[card.id]}
+                  pendingImage={imageByCard[card.id]}
+                  stagedContext={stagedQuoteByCard[card.id]}
+                  composerFocusTick={composerFocusTickByCard[card.id]}
+                  anchorNumber={anchorOrderMap[card.id]}
+                  canAppendNote={activeDoc?.kind === 'markdown' && Boolean(noteHandle.current?.canWrite())}
+                  canSend={aiReady}
+                  onFocus={onFocus}
+                  onFrameChange={onFrameChange}
+                  onCommit={() => persistStudio(studioRef.current, false)}
+                  onToggleCollapse={onToggleCollapse}
+                  onHide={onHide}
+                  onDelete={onDelete}
+                  onAttachImage={(file) => {
+                    void prepareImage(file)
+                      .then((url) => setImageByCard((prev) => ({ ...prev, [card.id]: url })))
+                      .catch((err) => setAiStatusMsg(message(err)));
+                  }}
+                  onRenameCard={(next) => {
+                    updateStudio((prev) => ({
+                      ...prev,
+                      cards: prev.cards.map((c) =>
+                        c.id === card.id ? { ...c, title: next, userTitled: true, updatedAt: Date.now() } : c,
+                      ),
+                    }), true);
+                  }}
+                  onClearPendingImage={() => {
+                    setImageByCard((prev) => {
+                      const next = { ...prev };
+                      delete next[card.id];
+                      return next;
+                    });
+                    if (!stagedQuoteByCard[card.id]) {
+                      setStagedSourceByCard((prev) => {
+                        if (!(card.id in prev)) return prev;
                         const next = { ...prev };
                         delete next[card.id];
                         return next;
                       });
-                      if (!stagedQuoteByCard[card.id]) {
-                        setStagedSourceByCard((prev) => {
-                          if (!(card.id in prev)) return prev;
-                          const next = { ...prev };
-                          delete next[card.id];
-                          return next;
-                        });
-                      }
-                    }}
-                    onClearStagedContext={() => {
+                    }
+                  }}
+                  onClearStagedContext={() => {
+                    setStagedQuoteByCard((prev) => {
+                      const next = { ...prev };
+                      delete next[card.id];
+                      return next;
+                    });
+                    if (!imageByCard[card.id]) {
+                      setStagedSourceByCard((prev) => {
+                        if (!(card.id in prev)) return prev;
+                        const next = { ...prev };
+                        delete next[card.id];
+                        return next;
+                      });
+                    }
+                  }}
+                  onSelectAsk={(payload) => setPendingMenu(payload)}
+                  onOpenCard={focusAndOpenCard}
+                  onLocateSource={locateSource}
+                  onHoverPreview={setHoverPreview}
+                  onExpandedChange={(open) => {
+                    setExpandedCardIds((prev) => {
+                      const isOpen = Boolean(prev[card.id]);
+                      if (isOpen === open) return prev;
+                      const next = { ...prev };
+                      if (open) next[card.id] = true;
+                      else delete next[card.id];
+                      return next;
+                    });
+                  }}
+                  onAppendNote={(md) => noteHandle.current?.appendMarkdown(md)}
+                  onAddReview={handleReviewCard}
+                  onStop={() => stopCardStream(card.id)}
+                  onSendFollowUp={(question) => {
+                    const img = imageByCard[card.id];
+                    const staged = stagedQuoteByCard[card.id];
+                    const stagedSrc = staged?.source ?? stagedSourceByCard[card.id];
+                    if (staged) {
                       setStagedQuoteByCard((prev) => {
                         const next = { ...prev };
                         delete next[card.id];
                         return next;
                       });
-                      if (!imageByCard[card.id]) {
-                        setStagedSourceByCard((prev) => {
-                          if (!(card.id in prev)) return prev;
-                          const next = { ...prev };
-                          delete next[card.id];
-                          return next;
-                        });
-                      }
-                    }}
-                    onSelectAsk={(payload) => setPendingMenu(payload)}
-                    onOpenCard={focusAndOpenCard}
-                    onLocateSource={locateSource}
-                    onHoverPreview={setHoverPreview}
-                    onAppendNote={(md) => noteHandle.current?.appendMarkdown(md)}
-                    onAddReview={handleReviewCard}
-                    onStop={() => activeRuns.current.get(card.id)?.abort()}
-                    onSendFollowUp={(question) => {
-                      const img = imageByCard[card.id];
-                      const staged = stagedQuoteByCard[card.id];
-                      const stagedSrc = staged?.source ?? stagedSourceByCard[card.id];
-                      if (staged) {
-                        setStagedQuoteByCard((prev) => {
-                          const next = { ...prev };
-                          delete next[card.id];
-                          return next;
-                        });
-                      }
-                      if (stagedSrc) {
-                        setStagedSourceByCard((prev) => {
-                          if (!(card.id in prev)) return prev;
-                          const next = { ...prev };
-                          delete next[card.id];
-                          return next;
-                        });
-                      }
-                      const userTurn = staged
-                        ? buildFollowUpWithStagedContext(question, staged)
-                        : card.messages.length === 0 && card.source.quote && card.source.surface !== 'free'
-                          ? buildTemplatePrompt(
-                              { id: 'custom', title: '自定义提问', body: question, color: card.color, kind: 'custom', enabled: true },
-                              card.source,
-                              question,
-                            )
-                          : question;
-                      const nextMessages: StudioCard['messages'] = [...card.messages, { role: 'user', content: userTurn }];
-                      setActiveCardId(card.id);
-                      updateStudio((prev) => ({
-                        ...prev,
-                        cards: prev.cards.map((c) =>
-                          c.id === card.id
-                            ? {
-                                ...c,
-                                messages: nextMessages,
-                                ...(stagedSrc ? { extraSources: appendExtraSource(c, stagedSrc) } : {}),
-                                updatedAt: Date.now(),
-                              }
-                            : c,
-                        ),
-                      }), true);
-                      void runCardStream(card.id, nextMessages, img);
-                    }}
-                  />
-                );
-              })}
-            </div>
-          </div>
+                    }
+                    if (stagedSrc) {
+                      setStagedSourceByCard((prev) => {
+                        if (!(card.id in prev)) return prev;
+                        const next = { ...prev };
+                        delete next[card.id];
+                        return next;
+                      });
+                    }
+                    const userTurn = staged
+                      ? buildFollowUpWithStagedContext(question, staged)
+                      : card.messages.length === 0 && card.source.quote && card.source.surface !== 'free'
+                        ? buildTemplatePrompt(
+                            { id: 'custom', title: '自定义提问', body: question, color: card.color, kind: 'custom', enabled: true },
+                            card.source,
+                            question,
+                          )
+                        : question;
+                    const nextMessages: StudioCard['messages'] = [...card.messages, { role: 'user', content: userTurn }];
+                    setActiveCardId(card.id);
+                    updateStudio((prev) => ({
+                      ...prev,
+                      cards: prev.cards.map((c) =>
+                        c.id === card.id
+                          ? {
+                              ...c,
+                              messages: nextMessages,
+                              ...(stagedSrc ? { extraSources: appendExtraSource(c, stagedSrc) } : {}),
+                              updatedAt: Date.now(),
+                            }
+                          : c,
+                      ),
+                    }), true);
+                    void runCardStream(card.id, nextMessages, img);
+                  }}
+                />
+              );
+            })}
+          </StudioCanvas>
         )}
       </div>
 
@@ -2041,42 +1182,12 @@ export default function StudyStudio({
           onPick={handlePickTemplate}
           onAppendToCard={appendTargets.length > 0 ? handleAppendToCard : undefined}
           onMenuRectChange={setAskMenuRect}
-          onReview={
-            onAddAnchor && (pendingMenu.source.surface === 'markdown' || pendingMenu.source.surface === 'pdf') && pendingMenu.source.rootId && pendingMenu.source.path
-              ? () => {
-                  const s = pendingMenu.source;
-                  void onAddAnchor('review', (s.quote || s.title).slice(0, 240), {
-                    kind: s.surface as 'markdown' | 'pdf',
-                    location: { rootId: s.rootId!, path: s.path! },
-                    title: s.title.slice(0, 160),
-                    ...(s.page ? { page: s.page } : {}),
-                    ...(s.heading ? { heading: s.heading } : {}),
-                    ...(s.quote ? { excerpt: s.quote.slice(0, 220) } : {}),
-                  });
-                  dismissPendingMenu(false);
-                }
-              : undefined
-          }
-          onMistake={
-            onAddAnchor && (pendingMenu.source.surface === 'markdown' || pendingMenu.source.surface === 'pdf') && pendingMenu.source.rootId && pendingMenu.source.path
-              ? () => {
-                  const s = pendingMenu.source;
-                  void onAddAnchor('mistake', (s.quote || s.title).slice(0, 240), {
-                    kind: s.surface as 'markdown' | 'pdf',
-                    location: { rootId: s.rootId!, path: s.path! },
-                    title: s.title.slice(0, 160),
-                    ...(s.page ? { page: s.page } : {}),
-                    ...(s.heading ? { heading: s.heading } : {}),
-                    ...(s.quote ? { excerpt: s.quote.slice(0, 220) } : {}),
-                  });
-                  dismissPendingMenu(false);
-                }
-              : undefined
-          }
+          onReview={menuReviewAction('review')}
+          onMistake={menuReviewAction('mistake')}
           onCopy={
             pendingMenu.source.quote
               ? () => {
-                  void navigator.clipboard.writeText(pendingMenu.source.quote).catch(() => {});
+                  void platform.copyText(pendingMenu.source.quote);
                   dismissPendingMenu(false);
                 }
               : undefined

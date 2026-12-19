@@ -81,6 +81,8 @@ function isBlockedThirdPartyUrl(rawUrl) {
   return { blocked: false };
 }
 
+const ALLOWED_EXTERNAL_PROTOCOLS = new Set(['http:', 'https:', 'obsidian:', 'vscode:']);
+
 function isAllowedExternalUrl(rawUrl) {
   let parsed;
   try {
@@ -88,11 +90,17 @@ function isAllowedExternalUrl(rawUrl) {
   } catch {
     return false;
   }
-  return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  return ALLOWED_EXTERNAL_PROTOCOLS.has(parsed.protocol);
 }
 
 function isAllowedThirdPartyNavigationUrl(rawUrl) {
-  if (!isAllowedExternalUrl(rawUrl)) return false;
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
   return !isBlockedThirdPartyUrl(rawUrl).blocked;
 }
 

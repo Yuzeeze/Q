@@ -155,6 +155,7 @@ export function StudioPdfPane({
 
   useEffect(() => {
     let done = false;
+    let prefetch: number | undefined;
     let renderTask: RenderTask | undefined;
     let textLayer: TextLayer | undefined;
     const host = canvasHost.current;
@@ -204,6 +205,15 @@ export function StudioPdfPane({
         await textLayer.render();
         if (done) return;
         tHost.replaceChildren(layerEl);
+        // Ask PDF.js for metadata only. Never allocate offscreen page canvases.
+        if (typeof window.requestIdleCallback === 'function' && !document.hidden) {
+          prefetch = requestIdleCallback(() => {
+            if (done || document.hidden) return;
+            for (const n of [number + 1, number - 1]) {
+              if (n >= 1 && n <= pdf.numPages) void pdf.getPage(n).catch(() => undefined);
+            }
+          });
+        }
       } finally {
         if (displayedCanvas.current !== canvas) releaseCanvas(canvas);
         entry.cleanup();
@@ -212,6 +222,7 @@ export function StudioPdfPane({
 
     return () => {
       done = true;
+      if (prefetch !== undefined) cancelIdleCallback(prefetch);
       renderTask?.cancel();
       textLayer?.cancel();
     };
