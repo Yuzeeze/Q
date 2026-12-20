@@ -2,6 +2,7 @@ node_modules/
 dist/
 dist-pages/
 data/
+docs/local/
 note-backups/
 workspace.json
 roots.json
@@ -11,6 +12,6 @@ workspace-share.mlwpack
 *.backup
 .env
 .env.*
-/PROJECT_STATE.md
-/Learning_Workspace_PRD_Codex.md
+/.qoder/
+/NVIDIA Corporation/
 *.log

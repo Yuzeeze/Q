@@ -118,7 +118,7 @@ try {
           '.env', '.env.*', '*.{crt,pem,key,p12,pfx,cer,der}', '.npmrc', '.yarnrc.yml', '**/.git/**',
           '**/data/**', '**/note-backups/**', '**/server/**', '**/tests/**', dataDirectory.replaceAll('\\', '/') + '/**',
           'workspace.json', 'roots.json', 'learning-workspace.json', 'workspace-share.mlwpack', '*.{bak,backup,log}',
-          'PROJECT_STATE.md', 'Learning_Workspace_PRD_Codex.md',
+          '**/docs/local/**',
         ] },
       },
     });
