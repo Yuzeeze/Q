@@ -44,6 +44,7 @@ import { isPagesDemo, message, requestRoots } from './services/api.ts';
 import { followInCurrentPage, routeHref } from './services/navigation.ts';
 import { useWorkspaceRoute } from './services/useWorkspaceRoute.ts';
 import { useWorkspace } from './services/useWorkspace.ts';
+import { createPdfPositionQueue } from './services/pdfPositionQueue.ts';
 import { useBeforeUnloadWarning } from './services/useBeforeUnloadWarning.ts';
 import { platform } from './platform/adapter.ts';
 
@@ -103,8 +104,42 @@ export function App() {
   const [narrow, setNarrow] = useState(() => window.matchMedia(narrowScreen).matches);
   const [localError, setLocalError] = useState('');
   const [scrolled, setScrolled] = useState(false);
+  const [pdfSaveState, setPdfSaveState] = useState({ pending: false, failed: false, pendingCount: 0 });
   const main = useRef<HTMLElement>(null);
   const sidebarToggle = useRef<HTMLButtonElement>(null);
+  const commitTransformRef = useRef(state.commitTransform);
+  commitTransformRef.current = state.commitTransform;
+  const pdfQueueRef = useRef<ReturnType<typeof createPdfPositionQueue> | null>(null);
+  if (!pdfQueueRef.current) {
+    pdfQueueRef.current = createPdfPositionQueue({
+      commitBatch: (update) => commitTransformRef.current(update, 'pdf-position'),
+      debounceMs: 500,
+      onStateChange: setPdfSaveState,
+    });
+  }
+  const pdfQueue = pdfQueueRef.current;
+
+  useBeforeUnloadWarning(pdfSaveState.pending || pdfSaveState.failed);
+
+  useEffect(() => {
+    const onBeforeClose = (event: Event) => {
+      const detail = (event as CustomEvent<Promise<void>[]>).detail;
+      if (!Array.isArray(detail)) return;
+      detail.push(pdfQueue.flushForClose());
+    };
+    window.addEventListener('q-before-close', onBeforeClose);
+    return () => {
+      window.removeEventListener('q-before-close', onBeforeClose);
+    };
+  }, [pdfQueue]);
+
+  useEffect(() => {
+    pdfQueue.revive();
+    return () => {
+      void pdfQueue.flush();
+      pdfQueue.dispose();
+    };
+  }, [pdfQueue]);
 
   const [solarTick, setSolarTick] = useState(0);
   const rawAppearance = appearancePreview ?? workspace?.appearance ?? defaultAppearance;
@@ -429,7 +464,10 @@ export function App() {
     if (saved) setToast(kind === 'review' ? '已锚定并加入复习清单' : '已锚定并记入错题本');
     return saved;
   };
-  const closeViewer = () => setViewer(undefined);
+  const closeViewer = () => {
+    void pdfQueue.flush();
+    setViewer(undefined);
+  };
 
   const handlePluginIntent = (intent: PluginIntent) => {
     if (intent.kind === 'navigate') {
@@ -740,9 +778,14 @@ export function App() {
           <p>{state.error || localError}</p>
           {state.draft && <div className="row">
             <button type="button" onClick={() => exportConfig(state.draft!)}>导出未保存配置</button>
-            {!state.conflict && <button type="button" disabled={state.saving} onClick={() => void perform(state.draft!)}>重试保存</button>}
+            {!state.conflict && <button type="button" disabled={state.saving} onClick={() => {
+              void perform(state.draft!).then((ok) => { if (ok && pdfQueue.hasPending) void pdfQueue.flush(); });
+            }}>重试保存</button>}
             <button type="button" disabled={state.saving} onClick={() => {
-              if (window.confirm('放弃未保存的配置并重新读取磁盘？')) void state.reload();
+              if (window.confirm('放弃未保存的配置并重新读取磁盘？')) {
+                pdfQueue.clear();
+                void state.reload();
+              }
             }}>重新读取磁盘</button>
           </div>}
         </section>}
@@ -859,11 +902,11 @@ export function App() {
           onDirtyNotesChange={(titles) => { studioDirtyNotesRef.current = titles; }}
           onRememberPdf={(rootId, path, page) => {
             if (disabled) return;
-            const previous = workspace.pdfPositions.filter((pos) => pos.rootId !== rootId || pos.path !== path);
-            void state.commit({ ...workspace, pdfPositions: [...previous.slice(-499), { rootId, path, page }] });
+            void pdfQueue.schedule(rootId, path, page);
           }}
           onAddAnchor={addAnchor}
           onExit={() => {
+            void pdfQueue.flush();
             studioDirtyNotesRef.current = [];
             setStudioOpen(false);
           }}
@@ -999,8 +1042,7 @@ export function App() {
             }}
             close={closeViewer} remember={async (page) => {
               if (disabled) return false;
-              const previous = workspace.pdfPositions.filter(({ rootId, path }) => rootId !== viewer.rootId || path !== viewer.path);
-              return state.commit({ ...workspace, pdfPositions: [...previous.slice(-499), { rootId: viewer.rootId, path: viewer.path, page }] });
+              return pdfQueue.schedule(viewer.rootId, viewer.path, page, { immediate: true });
             }} />}
       </Suspense>
     </ErrorBoundary>}
