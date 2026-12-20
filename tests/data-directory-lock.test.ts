@@ -175,35 +175,115 @@ test('6 concurrent processes racing to recover a stale lock yield exactly 1 winn
     }), 'utf8');
 
     const RACER_COUNT = 6;
-    const children = Array.from({ length: RACER_COUNT }, (_, idx) =>
-      spawnLockWorker(dir, idx % 2 === 0 ? 'desktop' : 'web', 6000),
-    );
-    const results = children.map((child) => {
+    const spawnBarrierRacer = (mode: 'desktop' | 'web') => {
+      const script = `
+        import { createInterface } from 'node:readline';
+        import { acquireDataDirectoryLock, DataDirectoryLockError } from ${JSON.stringify(lockModuleUrl)};
+        const rl = createInterface({ input: process.stdin });
+        const pendingLines = [];
+        const waiters = [];
+        rl.on('line', (line) => {
+          const trimmed = line.trim();
+          if (waiters.length) waiters.shift()(trimmed);
+          else pendingLines.push(trimmed);
+        });
+        const nextCommand = () => pendingLines.length
+          ? Promise.resolve(pendingLines.shift())
+          : new Promise((resolve) => waiters.push(resolve));
+
+        console.log('READY');
+        const go = await nextCommand();
+        if (go !== 'GO') { rl.close(); process.exit(1); }
+
+        try {
+          const lock = await acquireDataDirectoryLock(${JSON.stringify(dir)}, {
+            mode: ${JSON.stringify(mode)},
+            port: 55100 + Math.floor(Math.random() * 1000),
+            appVersion: '0.1.0',
+            schemaVersion: 1,
+          });
+          console.log('ACQUIRED:' + JSON.stringify({ pid: process.pid, token: lock.info.token, recovered: lock.recoveredStaleLock, reason: lock.staleRecoveryReason }));
+          const rel = await nextCommand();
+          rl.close();
+          await lock.release();
+          process.exit(rel === 'RELEASE' ? 0 : 1);
+        } catch (err) {
+          rl.close();
+          if (err instanceof DataDirectoryLockError) {
+            console.log('REJECTED:' + JSON.stringify({ pid: process.pid, code: err.code, holderPid: err.holder?.pid ?? null }));
+            process.exit(2);
+          }
+          console.error(err);
+          process.exit(1);
+        }
+      `;
+      const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+        windowsHide: true,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
       let stdout = '';
       let stderr = '';
-      child.stdout.on('data', (d) => { stdout += String(d); });
-      child.stderr.on('data', (d) => { stderr += String(d); });
-      const decided = new Promise<{ kind: 'acquired' | 'rejected' | 'error'; stdout: string; stderr: string; code: number | null }>((resolveDecided) => {
-        child.stdout.on('data', () => {
-          if (stdout.includes('ACQUIRED:')) {
-            resolveDecided({ kind: 'acquired', stdout, stderr, code: null });
+      let buffer = '';
+      let resolveReady!: () => void;
+      let rejectReady!: (err: Error) => void;
+      let outcomeSettled = false;
+      let resolveDecided!: (value: { kind: 'acquired' | 'rejected' | 'error'; line: string; stdout: string; stderr: string; code: number | null }) => void;
+      const ready = new Promise<void>((resolve, reject) => { resolveReady = resolve; rejectReady = reject; });
+      const decided = new Promise<{ kind: 'acquired' | 'rejected' | 'error'; line: string; stdout: string; stderr: string; code: number | null }>((resolve) => {
+        resolveDecided = resolve;
+      });
+      const exited = new Promise<number | null>((resolve) => {
+        child.once('error', (err) => {
+          rejectReady(err);
+          if (!outcomeSettled) {
+            outcomeSettled = true;
+            resolveDecided({ kind: 'error', line: '', stdout, stderr: stderr + String(err), code: null });
           }
+          resolve(null);
         });
         child.once('exit', (code) => {
-          if (stdout.includes('REJECTED:')) {
-            resolveDecided({ kind: 'rejected', stdout, stderr, code });
-          } else if (stdout.includes('ACQUIRED:')) {
-            resolveDecided({ kind: 'acquired', stdout, stderr, code });
-          } else {
-            resolveDecided({ kind: 'error', stdout, stderr, code });
+          if (!outcomeSettled) {
+            outcomeSettled = true;
+            const rejLine = stdout.split(/\r?\n/).find((l) => l.startsWith('REJECTED:')) ?? '';
+            const acqLine = stdout.split(/\r?\n/).find((l) => l.startsWith('ACQUIRED:')) ?? '';
+            if (rejLine) resolveDecided({ kind: 'rejected', line: rejLine, stdout, stderr, code });
+            else if (acqLine) resolveDecided({ kind: 'acquired', line: acqLine, stdout, stderr, code });
+            else resolveDecided({ kind: 'error', line: '', stdout, stderr, code });
           }
+          resolve(code);
         });
       });
-      return { child, decided };
-    });
+      child.stderr.on('data', (d) => { stderr += String(d); });
+      child.stdout.on('data', (d) => {
+        const chunk = String(d);
+        stdout += chunk;
+        buffer += chunk;
+        for (let nl = buffer.indexOf('\n'); nl !== -1; nl = buffer.indexOf('\n')) {
+          const line = buffer.slice(0, nl).trim();
+          buffer = buffer.slice(nl + 1);
+          if (line === 'READY') {
+            resolveReady();
+          } else if (line.startsWith('ACQUIRED:') && !outcomeSettled) {
+            outcomeSettled = true;
+            resolveDecided({ kind: 'acquired', line, stdout, stderr, code: null });
+          }
+        }
+      });
+      return { child, ready, decided, exited };
+    };
+
+    const racers = Array.from({ length: RACER_COUNT }, (_, idx) =>
+      spawnBarrierRacer(idx % 2 === 0 ? 'desktop' : 'web'),
+    );
 
     try {
-      const outcomes = await Promise.all(results.map((r) => r.decided));
+      // Phase 1: READY — wait until all 6 processes finished booting
+      await Promise.all(racers.map((r) => r.ready));
+      // Phase 2: GO — fire all 6 racers simultaneously
+      for (const r of racers) r.child.stdin.write('GO\n');
+      // Phase 3: Race outcomes — winner holds lock while all 5 challengers finish racing & exit(2)
+      const outcomes = await Promise.all(racers.map((r) => r.decided));
+      const winnerIdx = outcomes.findIndex((o) => o.kind === 'acquired');
       const winners = outcomes.filter((o) => o.kind === 'acquired');
       const rejected = outcomes.filter((o) => o.kind === 'rejected' && o.code === 2);
       const unexpected = outcomes.filter((o) => o.kind === 'error');
@@ -212,20 +292,24 @@ test('6 concurrent processes racing to recover a stale lock yield exactly 1 winn
       assert.equal(winners.length, 1, `expected exactly 1 simultaneous winner, got ${winners.length}: ${JSON.stringify(outcomes)}`);
       assert.equal(rejected.length, RACER_COUNT - 1, `expected ${RACER_COUNT - 1} rejections`);
 
-      // Verify server.lock on disk belongs to the single winner
-      const winnerPayload = JSON.parse(winners[0].stdout.trim().split('ACQUIRED:')[1]) as { pid: number; token: string };
+      // Verify server.lock on disk belongs to the single winner while it is still holding the lock
+      const winnerPayload = JSON.parse(winners[0].line.slice('ACQUIRED:'.length)) as { pid: number; token: string };
       const diskLock = JSON.parse(await readFile(join(dir, 'server.lock'), 'utf8')) as { pid: number; token: string };
       assert.equal(diskLock.pid, winnerPayload.pid);
       assert.equal(diskLock.token, winnerPayload.token);
 
       const backups = await readdir(join(dir, 'backups'));
       assert.ok(backups.some((name) => name.includes('stale-recovery')));
+
+      // Phase 4: RELEASE — allow winner to release lock cleanly and verify removal
+      racers[winnerIdx].child.stdin.write('RELEASE\n');
+      assert.equal(await racers[winnerIdx].exited, 0);
+      await assert.rejects(readFile(join(dir, 'server.lock')), { code: 'ENOENT' });
     } finally {
-      await Promise.all(children.map((c) => {
-        if (c.exitCode !== null || c.signalCode !== null) return Promise.resolve();
-        const exited = once(c, 'exit').catch(() => undefined);
-        c.kill();
-        return exited;
+      await Promise.all(racers.map(({ child, exited }) => {
+        if (child.exitCode !== null || child.signalCode !== null) return exited.catch(() => undefined);
+        child.kill();
+        return exited.catch(() => undefined);
       }));
     }
   });
