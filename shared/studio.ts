@@ -43,8 +43,19 @@ export const studioFrameSchema = z.strictObject({
   z: z.number().int().min(1).max(100000),
   collapsed: z.boolean(),
   open: z.boolean(),
+  dockSide: z.enum(['left', 'right']).optional(),
 });
 export type StudioFrame = z.infer<typeof studioFrameSchema>;
+
+export const studioEdgeSchema = z.strictObject({
+  id: z.string().min(1).max(80),
+  fromCardId: z.string().min(1).max(80),
+  toCardId: z.string().min(1).max(80),
+  kind: z.enum(['parent', 'related', 'manual']),
+  score: z.number().min(0).max(1).optional(),
+  label: z.string().max(40).optional(),
+});
+export type StudioEdge = z.infer<typeof studioEdgeSchema>;
 
 export const studioCardSchema = z.strictObject({
   id: z.string().min(1).max(80),
@@ -78,6 +89,7 @@ export const studioStateSchema = z.strictObject({
   }),
   templates: z.array(studioTemplateSchema).min(1).max(24),
   cards: z.array(studioCardSchema).max(200),
+  edges: z.array(studioEdgeSchema).max(400).optional(),
 });
 export type StudioState = z.infer<typeof studioStateSchema>;
 

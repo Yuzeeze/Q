@@ -658,8 +658,11 @@ html[data-liquid='true'] .workbench .home-page-tabs:not([data-has-pill='true']) 
 /* ==========================================================================
    Tier 4: Elevated Dynamic Island Toasts, Popovers & Crystal Dialogs
    ========================================================================== */
-html[data-liquid='true'] :is(.course-management-actions, .workspace-toast, .focus-complete-bar, .course-drag-preview, .pdf-render-status) {
+html[data-liquid='true'] .course-management-actions {
   position: relative;
+}
+
+html[data-liquid='true'] :is(.course-management-actions, .workspace-toast, .focus-complete-bar, .course-drag-preview, .pdf-render-status) {
   border: 1px solid transparent;
   border-radius: var(--radius-lg);
   background: var(--lg-crown), var(--lg-sheen), var(--lg-fill-strong);

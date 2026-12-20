@@ -47,7 +47,12 @@ test('siteAdapters progressively enhance Bilibili/YouTube while strictly preserv
   assert.equal(bili.id, 'bilibili');
   assert.equal(bili.cleanModeSupported, true);
   assert.match(bili.cleanCss, /\.recommend-list-v1/);
+  assert.match(bili.cleanCss, /#biliMainHeader/);
+  assert.match(bili.cleanCss, /\.up-panel-container/);
+  assert.match(bili.cleanCss, /#danmukuBox/);
+  assert.match(bili.cleanCss, /#commentapp/);
   assert.match(bili.cleanCss, /\.video-pod/);
+  assert.match(bili.cleanCss, /#multi_page/);
 
   const yt = detectSiteProfile('https://www.youtube.com/watch?v=abc123&list=PL1&index=2');
   assert.equal(yt.id, 'youtube');

@@ -931,8 +931,15 @@ test('Web selection stays beside the live reader and crop keeps the viewport fix
       await stage.waitFor();
       const before = await stage.boundingBox();
       assert.ok(before);
-      await page.evaluate('window.selectWeb()');
+      const selectBtn = page.getByRole('button', { name: '划词', exact: true });
       const menu = page.locator('.studio-ask-menu');
+      assert.equal(await selectBtn.getAttribute('aria-pressed'), 'false');
+      await page.evaluate('window.selectWeb()');
+      await page.waitForTimeout(150);
+      assert.equal(await menu.count(), 0);
+      await selectBtn.click();
+      assert.equal(await selectBtn.getAttribute('aria-pressed'), 'true');
+      await page.evaluate('window.selectWeb()');
       await menu.waitFor();
       const box = await menu.boundingBox();
       assert.ok(box && box.x >= before.x + before.width && box.x + box.width <= 1707);
@@ -941,6 +948,11 @@ test('Web selection stays beside the live reader and crop keeps the viewport fix
       assert.equal(await page.locator('body').getAttribute('data-frozen'), null);
       await page.keyboard.press('Escape');
       await menu.waitFor({ state: 'detached' });
+      await selectBtn.click();
+      assert.equal(await selectBtn.getAttribute('aria-pressed'), 'false');
+      await page.evaluate('window.selectWeb()');
+      await page.waitForTimeout(150);
+      assert.equal(await menu.count(), 0);
       await page.getByRole('button', { name: '框选提问', exact: true }).click();
       await page.waitForSelector('body[data-ready=yes]');
       assert.deepEqual(await stage.boundingBox(), before);
@@ -963,6 +975,7 @@ test('Web selection stays beside the live reader and crop keeps the viewport fix
       assert.deepEqual(await stage.boundingBox(), before);
 
       await page.getByRole('button', { name: '最大化阅读区' }).click();
+      await selectBtn.click();
       await page.evaluate('window.selectWeb()');
       await menu.waitFor();
       await page.waitForSelector('body[data-frozen=yes]');

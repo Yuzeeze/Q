@@ -95,14 +95,16 @@ function createStudyWebManager({
   }
 
   // Low-frequency playback heartbeat for the active visible web view. Keeps the toolbar
-  // timestamp pill accurate while a lecture plays without polling hidden LRU views or
-  // interfering with crop/locate operations (all lifecycle work is serialized above).
+  // timestamp pill responsive (<=0.4s lag) while a lecture plays without polling hidden LRU
+  // views or interfering with crop/locate operations (all lifecycle work is serialized above).
   let progressHeartbeatBusy = false;
+  let lastHeartbeatEmit = { key: '', sig: '', at: 0 };
   const progressHeartbeat = setInterval(() => {
     if (progressHeartbeatBusy || !activeKey || !visible || frozen || cropSession) return;
     const activeEntry = pool.get(activeKey);
     if (!activeEntry || !isViewUsable(activeEntry)) return;
-    if (activeEntry.loading || (!activeEntry.hasVideo && activeEntry.mediaCapability !== 'iframe-unloaded')) return;
+    const mayHaveLatePlayer = activeEntry.siteProfile === 'bilibili' || activeEntry.siteProfile === 'youtube';
+    if (activeEntry.loading || (!activeEntry.hasVideo && activeEntry.mediaCapability !== 'iframe-unloaded' && !mayHaveLatePlayer)) return;
     progressHeartbeatBusy = true;
     const keyAtTick = activeKey;
     void enqueue(async () => {
@@ -111,11 +113,19 @@ function createStudyWebManager({
       if (!entry || !isViewUsable(entry)) return;
       const media = await probeMediaState(entry, false);
       if (!media.hasVideo || !visible || frozen || cropSession || activeKey !== keyAtTick) return;
-      emit({ type: 'state', ...snapshotEntryState(entry) });
+      const snap = snapshotEntryState(entry);
+      const sec = typeof snap.timestampSec === 'number' && Number.isFinite(snap.timestampSec) ? Math.floor(snap.timestampSec) : 'none';
+      const sig = `${snap.url}|${snap.episode || ''}|${snap.mediaCapability}|${sec}|${snap.cleanMode ? 1 : 0}`;
+      const now = Date.now();
+      if (lastHeartbeatEmit.key === keyAtTick && lastHeartbeatEmit.sig === sig && now - lastHeartbeatEmit.at < 1500) {
+        return;
+      }
+      lastHeartbeatEmit = { key: keyAtTick, sig, at: now };
+      emit({ type: 'state', ...snap });
     }).finally(() => {
       progressHeartbeatBusy = false;
     });
-  }, 1800);
+  }, 400);
   if (typeof progressHeartbeat.unref === 'function') progressHeartbeat.unref();
 
   function emit(payload) {
@@ -137,7 +147,17 @@ function createStudyWebManager({
     }
   }
 
-  async function syncSiteCleanCss(entry) {
+  function syncSiteCleanCss(entry) {
+    const prev = entry && entry.cleanCssChain ? entry.cleanCssChain : Promise.resolve();
+    const next = prev.then(
+      () => syncSiteCleanCssImpl(entry),
+      () => syncSiteCleanCssImpl(entry),
+    );
+    if (entry) entry.cleanCssChain = next.then(() => undefined, () => undefined);
+    return next;
+  }
+
+  async function syncSiteCleanCssImpl(entry) {
     if (!isViewUsable(entry)) return;
     const wc = entry.view.webContents;
     const liveUrl = wc.getURL() || entry.url;
@@ -163,7 +183,8 @@ function createStudyWebManager({
 
     if (desired && profile.cleanCss && !entry.cleanCssKey) {
       try {
-        entry.cleanCssKey = await wc.insertCSS(profile.cleanCss);
+        const insertedKey = await wc.insertCSS(profile.cleanCss);
+        entry.cleanCssKey = insertedKey;
         entry.cleanCssProfile = profile.id;
       } catch {
         entry.cleanCssKey = null;
@@ -373,6 +394,7 @@ function createStudyWebManager({
       cleanMode: false,
       cleanCssKey: null,
       cleanCssProfile: null,
+      cleanCssChain: Promise.resolve(),
       pendingSeekSec: null,
       pendingLocate: null,
       anchors: cachedAnchors.get(key) || [],
@@ -496,6 +518,9 @@ function createStudyWebManager({
     wc.on('did-stop-loading', () => {
       entry.loading = false;
       emitNav();
+    });
+    wc.on('dom-ready', () => {
+      void syncSiteCleanCss(entry);
     });
     wc.on('did-finish-load', () => {
       entry.loading = false;

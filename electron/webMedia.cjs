@@ -26,7 +26,7 @@ async function probeFrameVideos(frame, isMain) {
       let seekableLen = 0;
       try { seekableLen = v.seekable ? v.seekable.length : 0; } catch {}
       const dur = Number.isFinite(v.duration) ? v.duration : (v.duration === Infinity ? Infinity : NaN);
-      const cur = Number.isFinite(v.currentTime) ? Math.floor(v.currentTime * 10) / 10 : null;
+      const cur = Number.isFinite(v.currentTime) ? Math.round(v.currentTime * 10) / 10 : null;
       let token = '';
       try {
         token = v.__qVideoToken || '';

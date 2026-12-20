@@ -8,6 +8,8 @@ export function NoteCardWindow({
   card,
   onFocus,
   onFrameChange,
+  resolveDragPosition,
+  onDragEnd,
   onCommit,
   onToggleCollapse,
   onHide,
@@ -19,6 +21,8 @@ export function NoteCardWindow({
   card: StudioCard;
   onFocus: () => void;
   onFrameChange: (patch: Partial<StudioFrame>) => void;
+  resolveDragPosition?: (cardId: string, raw: { x: number; y: number }, frame: StudioFrame) => { x: number; y: number; dockSide?: 'left' | 'right' | null };
+  onDragEnd?: () => void;
   onCommit: () => void;
   onToggleCollapse: () => void;
   onHide: () => void;
@@ -50,6 +54,8 @@ export function NoteCardWindow({
       title={<span>{card.title}</span>}
       onFocus={onFocus}
       onFrameChange={onFrameChange}
+      resolveDragPosition={resolveDragPosition}
+      onDragEnd={onDragEnd}
       onCommit={onCommit}
       actions={
         <>

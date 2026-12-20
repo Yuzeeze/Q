@@ -1,8 +1,22 @@
 'use strict';
 
+const crypto = require('node:crypto');
 const net = require('node:net');
+const path = require('node:path');
 
 const LOOPBACK_PROXY_BYPASS_RULES = '127.0.0.1;localhost;[::1];<local>';
+
+/**
+ * Derives a deterministic high loopback port in [41000, 49000) from the workspace data directory
+ * so Chromium keeps a stable origin (and therefore preserves localStorage preferences such as
+ * Studio fonts, layout widths, and theme) across Electron desktop restarts.
+ * Callers fall back to ephemeral port 0 if the preferred port is occupied.
+ */
+function deriveStableLoopbackPort(dataDirectory) {
+  const normalized = path.resolve(String(dataDirectory || '')).toLowerCase();
+  const digest = crypto.createHash('sha256').update(normalized).digest();
+  return 41000 + (digest.readUInt32BE(0) % 8000);
+}
 
 function isPrivateIpv4Parts(parts) {
   return (
@@ -82,6 +96,7 @@ function isBlockedThirdPartyUrl(rawUrl) {
 }
 
 const ALLOWED_EXTERNAL_PROTOCOLS = new Set(['http:', 'https:', 'obsidian:', 'vscode:']);
+const EXTERNAL_APP_PROTOCOLS = new Set(['obsidian:', 'vscode:']);
 
 function isAllowedExternalUrl(rawUrl) {
   let parsed;
@@ -91,6 +106,16 @@ function isAllowedExternalUrl(rawUrl) {
     return false;
   }
   return ALLOWED_EXTERNAL_PROTOCOLS.has(parsed.protocol);
+}
+
+function isExternalAppProtocolUrl(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  return EXTERNAL_APP_PROTOCOLS.has(parsed.protocol);
 }
 
 function isAllowedThirdPartyNavigationUrl(rawUrl) {
@@ -239,8 +264,10 @@ function assertTrustedIpcSender(event, shellWebContents, trustedOrigin) {
 
 module.exports = {
   LOOPBACK_PROXY_BYPASS_RULES,
+  deriveStableLoopbackPort,
   isBlockedThirdPartyUrl,
   isAllowedExternalUrl,
+  isExternalAppProtocolUrl,
   isAllowedThirdPartyNavigationUrl,
   isTrustedShellOrigin,
   isTrustedShellSubframeUrl,

@@ -2,6 +2,7 @@ import { memo, useMemo } from 'react';
 import Markdown from 'react-markdown';
 import { platform, sanitizeExternalUrl } from '../../platform/adapter.ts';
 import { mathMarkdown } from './math.ts';
+import { createStripCjkSentinelPlugin, prepareCjkMarkdown } from './cjkMarkdown.ts';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
@@ -9,6 +10,9 @@ import 'katex/dist/katex.min.css';
 
 const mathRemarkPlugins = [remarkGfm, remarkMath];
 const plainRemarkPlugins = [remarkGfm];
+const defaultStripPlugin = createStripCjkSentinelPlugin('\uE000');
+const mathCjkRemarkPlugins = [remarkGfm, remarkMath, defaultStripPlugin];
+const plainCjkRemarkPlugins = [remarkGfm, defaultStripPlugin];
 const mathRehypePlugins = [[rehypeKatex, { trust: false, strict: 'ignore' }]] as [typeof rehypeKatex, { trust: boolean; strict: string }][];
 const plainRehypePlugins: never[] = [];
 const allowHttpUrl = (url: string) => sanitizeExternalUrl(url) ?? '';
@@ -16,7 +20,14 @@ const allowHttpUrl = (url: string) => sanitizeExternalUrl(url) ?? '';
 const MarkdownPreview = memo(function MarkdownPreview({ text, enableMath = true, resolveImageSrc }: {
   text: string; enableMath?: boolean; resolveImageSrc?: (url: string) => string | undefined;
 }) {
-  const rendered = useMemo(() => (enableMath ? mathMarkdown(text) : text), [text, enableMath]);
+  const mathRendered = useMemo(() => (enableMath ? mathMarkdown(text) : text), [text, enableMath]);
+  const prepared = useMemo(() => prepareCjkMarkdown(mathRendered), [mathRendered]);
+  const activeRemarkPlugins = useMemo(() => {
+    if (!prepared.sentinel) return enableMath ? mathRemarkPlugins : plainRemarkPlugins;
+    if (prepared.sentinel === '\uE000') return enableMath ? mathCjkRemarkPlugins : plainCjkRemarkPlugins;
+    const strip = createStripCjkSentinelPlugin(prepared.sentinel);
+    return enableMath ? [remarkGfm, remarkMath, strip] : [remarkGfm, strip];
+  }, [enableMath, prepared.sentinel]);
   const components = useMemo(() => ({
     img: ({ alt, src }: { alt?: string; src?: string }) => {
       const resolved = src && resolveImageSrc?.(src);
@@ -49,11 +60,11 @@ const MarkdownPreview = memo(function MarkdownPreview({ text, enableMath = true,
   return <article className="markdown-preview">
     <Markdown
       skipHtml
-      remarkPlugins={enableMath ? mathRemarkPlugins : plainRemarkPlugins}
+      remarkPlugins={activeRemarkPlugins}
       rehypePlugins={enableMath ? mathRehypePlugins : plainRehypePlugins}
       urlTransform={allowHttpUrl}
       components={components}
-    >{rendered}</Markdown>
+    >{prepared.text}</Markdown>
   </article>;
 });
 

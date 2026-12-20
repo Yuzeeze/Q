@@ -27,7 +27,7 @@ export type ActionContext = {
 };
 
 export function ResourceAction({ item, context }: { item: Resource; context: Pick<ActionContext, 'courses' | 'roots' | 'selectCourse' | 'openFile' | 'openWeb'> }) {
-  const [copyState, setCopyState] = useState<'copied' | 'manual'>();
+  const [copyState, setCopyState] = useState<'copied' | 'manual' | 'open-error'>();
   useEffect(() => {
     if (copyState !== 'copied') return;
     const timer = window.setTimeout(() => setCopyState(undefined), 1600);
@@ -86,8 +86,20 @@ export function ResourceAction({ item, context }: { item: Resource; context: Pic
           {text}
         </button>
       ) : (
-        <a className="resource-open" href={action.href} target={action.newTab ? '_blank' : undefined}
-          rel={action.newTab ? 'noopener noreferrer' : undefined}>{text}</a>
+        <a
+          className="resource-open"
+          href={action.href}
+          target={action.newTab ? '_blank' : undefined}
+          rel={action.newTab ? 'noopener noreferrer' : undefined}
+          onClick={(event) => {
+            if (!platform.isDesktop || action.newTab) return;
+            if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+            event.preventDefault();
+            void platform.openExternal(action.href).then((opened) => {
+              setCopyState((prev) => (opened ? (prev === 'open-error' ? undefined : prev) : 'open-error'));
+            });
+          }}
+        >{text}</a>
       )}
       {desktopStudioWeb ? (
         <div className="resource-row-actions">
@@ -104,7 +116,7 @@ export function ResourceAction({ item, context }: { item: Resource; context: Pic
         </div>
       ) : copyButton}
       <span role="status" className="resource-copy-feedback">
-        {copyState === 'copied' ? '已复制地址' : copyState === 'manual' ? '请手动复制地址' : ''}
+        {copyState === 'copied' ? '已复制地址' : copyState === 'manual' ? '请手动复制地址' : copyState === 'open-error' ? '无法打开外部应用' : ''}
       </span>
     </div>
     {copyState === 'manual' && <label><small className="muted">手动复制地址</small>

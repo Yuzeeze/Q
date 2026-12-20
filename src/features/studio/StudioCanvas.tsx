@@ -2,6 +2,7 @@ import { useFrameUpdate } from './useFrameUpdate.ts';
 import { useEffect, useLayoutEffect, useState, useRef, type ReactNode, type RefObject } from 'react';
 import { ChevronDown, RotateCcw, Sparkles, Type } from 'lucide-react';
 import type { StudioState } from '../../../shared/studio.ts';
+import type { CanvasEdgeVisual, SnapGuideState } from './canvasLayout.ts';
 
 type CanvasMode = 'auto' | 'list' | 'free';
 type AnswerFont = 'system' | 'serif' | 'kai';
@@ -41,11 +42,13 @@ function loadCanvasPreferences(): CanvasPreferences {
   }
 }
 
-export function StudioCanvas({ canvasRef, viewport, empty, widestCard, onPan, onCommit, children }: {
+export function StudioCanvas({ canvasRef, viewport, empty, widestCard, edges, snapGuide, onPan, onCommit, children }: {
   canvasRef: RefObject<HTMLDivElement | null>;
   viewport: StudioState['viewport'];
   empty: boolean;
   widestCard: number;
+  edges?: readonly CanvasEdgeVisual[];
+  snapGuide?: SnapGuideState | null;
   onPan: (viewport: StudioState['viewport']) => void;
   onCommit: () => void;
   children: ReactNode;
@@ -275,10 +278,35 @@ export function StudioCanvas({ canvasRef, viewport, empty, widestCard, onPan, on
           </div>
         </div>
       )}
+      {!stacked && snapGuide && (
+        <div className="studio-snap-overlay" aria-hidden="true">
+          {snapGuide.dockSide && (
+            <div className={`studio-snap-zone studio-snap-zone-${snapGuide.dockSide}`} />
+          )}
+          {snapGuide.verticalX !== null && (
+            <div className="studio-snap-guide-v" style={{ left: `${snapGuide.verticalX}px` }} />
+          )}
+          {snapGuide.horizontalY !== null && (
+            <div className="studio-snap-guide-h" style={{ top: `${snapGuide.horizontalY}px` }} />
+          )}
+        </div>
+      )}
       <div
         className="studio-canvas-scene"
         style={{ transform: stacked ? "none" : `translate(${viewport.x}px, ${viewport.y}px)` }}
       >
+        {!stacked && edges && edges.length > 0 && (
+          <svg className="studio-canvas-edges" aria-hidden="true">
+            {edges.map((edge) => (
+              <path
+                key={edge.id}
+                d={edge.path}
+                className={`studio-canvas-edge is-${edge.kind}`}
+                style={{ ['--edge-color' as string]: edge.color }}
+              />
+            ))}
+          </svg>
+        )}
         {children}
       </div>
     </div>

@@ -32,8 +32,9 @@
 .studio-shell .quiet-button.is-active-toggle {
   background: var(--accent-soft);
   color: var(--accent);
-  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
-  font-weight: 500;
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent);
+  font-weight: 600;
 }
 
 .studio-shell input,
@@ -700,6 +701,87 @@ mark.studio-mark:hover {
   position: absolute;
   inset: 0;
   transform-origin: 0 0;
+}
+
+/* Future-ready Obsidian-style card connection graph layer (behind cards, non-blocking) */
+.studio-canvas-edges {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.studio-canvas-edge {
+  fill: none;
+  stroke: color-mix(in srgb, var(--edge-color, var(--accent)) 46%, var(--border));
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  opacity: 0.72;
+  transition: stroke-opacity 180ms ease, stroke-width 180ms ease;
+}
+
+.studio-canvas-edge.is-related {
+  stroke-dasharray: 5 5;
+  opacity: 0.56;
+}
+
+.studio-canvas-edge.is-manual {
+  stroke-width: 2;
+  opacity: 0.82;
+}
+
+/* Magnetic edge-docking preview overlay (viewport coordinates, unaffected by pan) */
+.studio-snap-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 12000;
+}
+
+.studio-snap-zone {
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  width: 14px;
+  border-radius: 8px;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 26%, transparent), transparent);
+}
+
+.studio-snap-zone-left {
+  left: 0;
+}
+
+.studio-snap-zone-right {
+  right: 0;
+  background: linear-gradient(270deg, color-mix(in srgb, var(--accent) 26%, transparent), transparent);
+}
+
+.studio-snap-guide-v {
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  width: 0;
+  border-left: 1.5px dashed color-mix(in srgb, var(--accent) 72%, transparent);
+}
+
+.studio-snap-guide-h {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  height: 0;
+  border-top: 1.5px dashed color-mix(in srgb, var(--accent) 62%, transparent);
+}
+
+.studio-window.is-docked-left {
+  border-left: 3px solid color-mix(in srgb, var(--card-accent, var(--accent)) 68%, var(--accent));
+}
+
+.studio-window.is-docked-right {
+  border-right: 3px solid color-mix(in srgb, var(--card-accent, var(--accent)) 68%, var(--accent));
 }
 
 .studio-canvas-guide {

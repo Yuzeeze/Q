@@ -15,6 +15,7 @@ import { headingAt } from './heading.ts';
 import { Dialog } from '../../components/Dialog.tsx';
 import { ErrorBoundary } from '../../components/ErrorBoundary.tsx';
 import { ApiError, isPagesDemo, message } from '../../services/api.ts';
+import { platform } from '../../platform/adapter.ts';
 import { ReaderAssistant } from '../ai/ReaderAssistant.tsx';
 import type { AssistantJumpTarget, IncomingAiPayload } from '../ai/contracts.ts';
 import { SelectionMenu, type SelectionMenuAnchor } from '../ai/SelectionMenu.tsx';
@@ -428,7 +429,17 @@ export default function NoteViewer({
           <button type="button" title="保存 Markdown (Ctrl+S)" disabled={busy || !dirty || !loaded.writable || conflicted} onClick={() => void save()}>
             保存 Markdown
           </button>
-          <a href={loaded.obsidianUri}>在 Obsidian 定位</a>
+          <a
+            href={loaded.obsidianUri}
+            onClick={(event) => {
+              if (!platform.isDesktop) return;
+              if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+              event.preventDefault();
+              void platform.openExternal(loaded.obsidianUri).then((opened) => {
+                if (!opened) setFeedback('无法打开 Obsidian，请确认已安装并注册 obsidian:// 协议。');
+              });
+            }}
+          >在 Obsidian 定位</a>
           <button type="button" onClick={async () => {
             try {
               await navigator.clipboard.writeText(loaded.obsidianUri);

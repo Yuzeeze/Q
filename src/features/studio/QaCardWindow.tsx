@@ -81,6 +81,8 @@ export function QaCardWindow({
   canSend,
   onFocus,
   onFrameChange,
+  resolveDragPosition,
+  onDragEnd,
   onCommit,
   onToggleCollapse,
   initialDraft,
@@ -100,6 +102,7 @@ export function QaCardWindow({
   onAddReview,
   onHoverPreview,
   onExpandedChange,
+  closeExpandedTick,
 }: {
   card: StudioCard;
   childCards: StudioCard[];
@@ -114,6 +117,8 @@ export function QaCardWindow({
   canSend: boolean;
   onFocus: () => void;
   onFrameChange: (patch: Partial<StudioFrame>) => void;
+  resolveDragPosition?: (cardId: string, raw: { x: number; y: number }, frame: StudioFrame) => { x: number; y: number; dockSide?: 'left' | 'right' | null };
+  onDragEnd?: () => void;
   onCommit: () => void;
   onToggleCollapse: () => void;
   initialDraft?: string;
@@ -133,6 +138,7 @@ export function QaCardWindow({
   onAddReview?: (kind: 'review' | 'mistake', card: StudioCard) => Promise<boolean>;
   onHoverPreview: (info: { text: string; x: number; y: number } | null) => void;
   onExpandedChange?: (open: boolean) => void;
+  closeExpandedTick?: number;
 }) {
   const isCustomEmpty = card.messages.length === 0 && !streaming;
   const [detailOpen, setDetailOpen] = useState(isCustomEmpty);
@@ -192,7 +198,17 @@ export function QaCardWindow({
       expandedScrollRef.current = null;
     }
     setExpanded(next);
-  }, [expanded]);
+    if (!next) onHoverPreview(null);
+  }, [expanded, onHoverPreview]);
+
+  const prevCloseExpandedTickRef = useRef(closeExpandedTick ?? 0);
+  useEffect(() => {
+    const nextTick = closeExpandedTick ?? 0;
+    if (nextTick > prevCloseExpandedTickRef.current) {
+      prevCloseExpandedTickRef.current = nextTick;
+      if (expanded) toggleExpanded(false);
+    }
+  }, [closeExpandedTick, expanded, toggleExpanded]);
 
   useLayoutEffect(() => {
     const anchor = expandedScrollRef.current;
@@ -321,7 +337,7 @@ export function QaCardWindow({
       hadHighlightsRef.current = childHighlights.length > 0;
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [card.messages, childHighlights, streaming, card.frame.collapsed]);
+  }, [card.messages, childHighlights, streaming, card.frame.collapsed, expanded]);
 
   const lastAssistant = card.messages.findLast((m) => m.role === 'assistant');
 
@@ -418,7 +434,10 @@ export function QaCardWindow({
                 type="button"
                 className="studio-qa-locate"
                 title={anchorNumber ? `${locateBtn.title}（原文序号 #${anchorNumber}）` : locateBtn.title}
-                onClick={() => onLocateSource(card.source)}
+                onClick={() => {
+                  if (expanded) toggleExpanded(false);
+                  onLocateSource(card.source);
+                }}
               >
                 <MapPin size={12} /> {locateBtn.text}{anchorNumber ? ` #${anchorNumber}` : ''}
               </button>
@@ -441,7 +460,10 @@ export function QaCardWindow({
                     type="button"
                     className="studio-qa-extra-pill"
                     title="点击回跳此补充来源"
-                    onClick={() => onLocateSource(extra)}
+                    onClick={() => {
+                      if (expanded) toggleExpanded(false);
+                      onLocateSource(extra);
+                    }}
                   >
                     <MapPin size={10} /> {formatExtraSourcePill(extra)}
                   </button>
@@ -519,6 +541,8 @@ export function QaCardWindow({
                   if (!hit) return;
                   event.preventDefault();
                   event.stopPropagation();
+                  onHoverPreview(null);
+                  if (expanded) toggleExpanded(false);
                   onOpenCard(hit.cardId);
                 }}
                 onMouseMove={(event) => {
@@ -705,6 +729,8 @@ export function QaCardWindow({
       badge={card.model ? <span className="studio-card-model">{card.model}</span> : null}
       onFocus={onFocus}
       onFrameChange={onFrameChange}
+      resolveDragPosition={resolveDragPosition}
+      onDragEnd={onDragEnd}
       onCommit={onCommit}
       actions={
         <>

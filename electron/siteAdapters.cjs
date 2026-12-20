@@ -15,9 +15,35 @@ const KNOWN_EMBED_PLAYER_HOST_RE =
   /(?:youtube(?:-nocookie)?\.com\/embed\/|player\.vimeo\.com\/|player\.bilibili\.com\/|video\.cs50\.io\/|panopto\.|kaltura\.|wistia\.|loom\.com\/embed\/|echo360\.|brightcove\.)/i;
 
 const BILIBILI_CLEAN_CSS = `
-/* Q StudyStudio · Reversible Bilibili Clean Mode (preserves multi-P & video-pod collections) */
+/* Q StudyStudio · Reversible Bilibili Clean Mode (hides nav, clutter, comments, uploader & recs; preserves player, title, description & multi-P/video-pod collections) */
+#biliMainHeader,
+.bili-header,
+#bili-header-container,
+.bili-header__bar,
+.bili-header__channel,
+.bili-header__banner,
+.fixed-header,
+#danmukuBox,
+.danmaku-box,
+.danmaku-wrap,
+.up-panel-container,
+.up-info-container,
+#v_upinfo,
+#arc_toolbar_report,
+.video-toolbar-container,
+.video-toolbar-left,
+.video-toolbar-right,
+.bpx-player-sending-area,
+.bpx-player-dm-input,
+#commentapp,
+#comment,
+.comment-container,
+bili-comments,
 .recommend-list-v1,
 .rec-list,
+.rec-footer,
+.video-page-card-small,
+.video-page-special-card-small,
 .ad-report,
 .video-card-ad-small,
 .slide-ad-exp,
@@ -29,18 +55,39 @@ const BILIBILI_CLEAN_CSS = `
 .right-bottom-banner,
 .fixed-sidenav-storage,
 .palette-button-wrap,
-.video-ai-assistant {
+.video-ai-assistant,
+.video-tag-container,
+.tag-panel {
   display: none !important;
 }
-/* Narrow-pane layout polish: keep video player crisp and prevent horizontal overflow while keeping multi-P pod usable */
+/* Tighter top spacing once header is removed; preserve crisp player & multi-P pod */
 html, body {
   overflow-x: hidden !important;
 }
 #app .video-container-v1 {
   max-width: 100% !important;
+  margin-top: 0 !important;
+  padding-top: 12px !important;
   padding-left: 12px !important;
   padding-right: 12px !important;
   gap: 12px !important;
+}
+#app .left-container,
+#app .right-container {
+  padding-top: 0 !important;
+}
+.video-info-container {
+  height: auto !important;
+  padding-top: 4px !important;
+  padding-bottom: 8px !important;
+}
+/* Explicitly keep multi-P episode list & collection pod visible and scrollable */
+#multi_page,
+.video-pod,
+.base-video-sections-v1 {
+  display: block !important;
+  width: 100% !important;
+  max-width: 100% !important;
 }
 @media (max-width: 1120px) {
   #app .video-container-v1 {
@@ -57,14 +104,6 @@ html, body {
     width: 100% !important;
     margin-left: 0 !important;
     padding-top: 8px !important;
-  }
-  /* Explicitly keep multi-P episode list & collection pod visible and scrollable */
-  #multi_page,
-  .video-pod,
-  .base-video-sections-v1 {
-    display: block !important;
-    width: 100% !important;
-    max-width: 100% !important;
   }
 }
 `;

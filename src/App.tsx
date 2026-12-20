@@ -905,27 +905,45 @@ export function App() {
       </main>
     </div>
     {studioOpen && !isPagesDemo && (
-      <Suspense fallback={<div className="studio-shell"><p className="studio-doc-empty">正在进入精读画布…</p></div>}>
-        <StudyStudio
-          course={home ? undefined : course}
-          roots={roots}
-          pdfPositions={workspace.pdfPositions}
-          initialDoc={studioDoc}
-          appOccluded={jump || Boolean(settings) || Boolean(form) || Boolean(quickReview) || Boolean(viewer)}
-          onOpenQuickJump={() => setJump(true)}
-          onDirtyNotesChange={(titles) => { studioDirtyNotesRef.current = titles; }}
-          onRememberPdf={(rootId, path, page) => {
-            // The workspace writer serializes edits. Always retain the latest page.
-            void pdfQueue.schedule(rootId, path, page);
-          }}
-          onAddAnchor={addAnchor}
-          onExit={() => {
-            void pdfQueue.flush();
-            studioDirtyNotesRef.current = [];
-            setStudioOpen(false);
-          }}
-        />
-      </Suspense>
+      <ErrorBoundary
+        fallback={
+          <div className="studio-shell">
+            <div className="studio-empty-reader" role="alert">
+              <h3>精读画布遇到渲染异常</h3>
+              <p>已拦截异常以避免整窗白屏。你可以返回课程页或重新进入精读画布。</p>
+              <div className="studio-empty-actions">
+                <button type="button" className="primary" onClick={() => {
+                  void pdfQueue.flush();
+                  studioDirtyNotesRef.current = [];
+                  setStudioOpen(false);
+                }}>返回课程</button>
+              </div>
+            </div>
+          </div>
+        }
+      >
+        <Suspense fallback={<div className="studio-shell"><p className="studio-doc-empty">正在进入精读画布…</p></div>}>
+          <StudyStudio
+            course={home ? undefined : course}
+            roots={roots}
+            pdfPositions={workspace.pdfPositions}
+            initialDoc={studioDoc}
+            appOccluded={jump || Boolean(settings) || Boolean(form) || Boolean(quickReview) || Boolean(viewer)}
+            onOpenQuickJump={() => setJump(true)}
+            onDirtyNotesChange={(titles) => { studioDirtyNotesRef.current = titles; }}
+            onRememberPdf={(rootId, path, page) => {
+              // The workspace writer serializes edits. Always retain the latest page.
+              void pdfQueue.schedule(rootId, path, page);
+            }}
+            onAddAnchor={addAnchor}
+            onExit={() => {
+              void pdfQueue.flush();
+              studioDirtyNotesRef.current = [];
+              setStudioOpen(false);
+            }}
+          />
+        </Suspense>
+      </ErrorBoundary>
     )}
     {jump && <QuickJump courses={available} commands={kernelSnapshot.commands} currentId={course?.id} reviews={workspace.home.reviewItems ?? []}
       capture={capture} openReview={setQuickReview}

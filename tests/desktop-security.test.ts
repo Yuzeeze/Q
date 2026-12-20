@@ -14,8 +14,10 @@ import { createPlatformAdapter, sanitizeExternalUrl } from '../src/platform/adap
 
 const require = createRequire(import.meta.url);
 const electronSecurity = require('../electron/security.cjs') as {
+  deriveStableLoopbackPort: (dataDirectory: string) => number;
   isBlockedThirdPartyUrl: (url: string) => { blocked: boolean; reason?: string };
   isAllowedExternalUrl: (url: string) => boolean;
+  isExternalAppProtocolUrl: (url: string) => boolean;
   isAllowedThirdPartyNavigationUrl: (url: string) => boolean;
   isTrustedShellOrigin: (url: string, trustedOrigin: string) => boolean;
   isTrustedShellSubframeUrl: (url: string, trustedOrigin: string) => boolean;
@@ -200,6 +202,21 @@ test('electron security module blocks loopback/private/mapped IPv6/unsafe protoc
   }
   assert.equal(electronSecurity.isAllowedExternalUrl('file:///C:/Windows/notepad.exe'), false);
   assert.equal(electronSecurity.isAllowedExternalUrl('javascript:alert(1)'), false);
+  assert.equal(electronSecurity.isAllowedExternalUrl('obsidian://open?vault=Notes&file=a.md'), true);
+  assert.equal(electronSecurity.isAllowedExternalUrl('vscode://file/C:/project/a.ts'), true);
+  assert.equal(electronSecurity.isExternalAppProtocolUrl('obsidian://open?vault=Notes&file=a.md'), true);
+  assert.equal(electronSecurity.isExternalAppProtocolUrl('vscode://file/C:/project/a.ts'), true);
+  assert.equal(electronSecurity.isExternalAppProtocolUrl('https://example.com/'), false);
+  assert.equal(electronSecurity.isExternalAppProtocolUrl('http://127.0.0.1:5173/'), false);
+  assert.equal(electronSecurity.isExternalAppProtocolUrl('file:///C:/Windows/notepad.exe'), false);
+  assert.equal(electronSecurity.isExternalAppProtocolUrl('javascript:alert(1)'), false);
+
+  const p1 = electronSecurity.deriveStableLoopbackPort('C:\\Users\\demo\\Q\\data');
+  const p2 = electronSecurity.deriveStableLoopbackPort('c:\\users\\demo\\q\\data');
+  const p3 = electronSecurity.deriveStableLoopbackPort('C:\\Users\\demo\\other\\data');
+  assert.ok(p1 >= 41000 && p1 < 49000, `expected port in [41000, 49000), got ${p1}`);
+  assert.equal(p1, p2, 'same data directory should keep stable loopback origin across restarts');
+  assert.notEqual(p1, p3, 'distinct data directories should map to distinct preferred ports');
 });
 
 test('platform adapter detects desktop/web/pages modes and blocks unsafe external URLs (XSS/protocol guard)', async () => {
@@ -225,7 +242,13 @@ test('platform adapter detects desktop/web/pages modes and blocks unsafe externa
   assert.equal(desktopAdapter.mode, 'desktop');
   assert.equal(await desktopAdapter.openExternal('javascript:alert(1)'), false);
   assert.equal(await desktopAdapter.openExternal('https://www.bilibili.com/'), true);
-  assert.deepEqual(openedDesktop, ['https://www.bilibili.com/']);
+  assert.equal(await desktopAdapter.openExternal('obsidian://open?vault=Test&file=a.md'), true);
+  assert.equal(await desktopAdapter.openExternal('vscode://file/C:/a.ts'), true);
+  assert.deepEqual(openedDesktop, [
+    'https://www.bilibili.com/',
+    'obsidian://open?vault=Test&file=a.md',
+    'vscode://file/C:/a.ts',
+  ]);
   assert.equal(await desktopAdapter.closeWindow(), true);
   assert.equal(desktopCloseRequests, 1);
 

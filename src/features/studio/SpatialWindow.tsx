@@ -37,6 +37,8 @@ export function SpatialWindow({
   className = '',
   onFocus,
   onFrameChange,
+  resolveDragPosition,
+  onDragEnd,
   onCommit,
   children,
 }: {
@@ -49,6 +51,8 @@ export function SpatialWindow({
   className?: string;
   onFocus: () => void;
   onFrameChange: (patch: Partial<StudioFrame>) => void;
+  resolveDragPosition?: (cardId: string, raw: { x: number; y: number }, frame: StudioFrame) => { x: number; y: number; dockSide?: 'left' | 'right' | null };
+  onDragEnd?: () => void;
   onCommit?: () => void;
   children: ReactNode;
 }) {
@@ -62,10 +66,13 @@ export function SpatialWindow({
     id: number;
   } | null>(null);
 
+  const dockClass = frame.dockSide ? `is-docked-${frame.dockSide}` : '';
+
   return (
     <section
       data-studio-card={cardId}
-      className={`studio-window ${className} ${frame.collapsed ? 'is-collapsed' : ''}`.trim()}
+      data-dock-side={frame.dockSide || undefined}
+      className={`studio-window ${className} ${frame.collapsed ? 'is-collapsed' : ''} ${dockClass}`.trim()}
       style={{
         left: `${frame.x}px`,
         top: `${frame.y}px`,
@@ -96,20 +103,32 @@ export function SpatialWindow({
         onPointerMove={(event) => {
           const drag = dragOrigin.current;
           if (!drag || drag.id !== event.pointerId) return;
-          motion.schedule({
+          const raw = {
             x: Math.round(drag.ox + (event.clientX - drag.sx)),
             y: Math.round(drag.oy + (event.clientY - drag.sy)),
-          });
+          };
+          if (resolveDragPosition) {
+            const resolved = resolveDragPosition(cardId, raw, frame);
+            motion.schedule({
+              x: resolved.x,
+              y: resolved.y,
+              dockSide: resolved.dockSide ?? undefined,
+            });
+            return;
+          }
+          motion.schedule(raw);
         }}
         onPointerUp={(event) => {
           const drag = dragOrigin.current;
           if (!drag || drag.id !== event.pointerId) return;
           dragOrigin.current = null;
           motion.flush();
+          onDragEnd?.();
           onCommit?.();
         }}
         onPointerCancel={() => {
           motion.flush();
+          onDragEnd?.();
           onCommit?.();
           dragOrigin.current = null;
         }}

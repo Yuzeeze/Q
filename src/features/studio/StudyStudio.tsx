@@ -7,6 +7,7 @@ import { StudioTemplateMenu } from './StudioTemplateMenu.tsx';
 import { StudioConnectionMenu, useStudioConnection } from './StudioConnectionMenu.tsx';
 import { useCardStreams } from './useCardStreams.ts';
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
   BookOpen,
@@ -25,6 +26,12 @@ import {
 import { reviewAnchorFor, type ReviewAnchor, appendExtraSource, buildStagedLabel, studioDocKey, type StudioDocumentRef } from './studioDocuments.ts';
 import type { RootGrant } from '../../../shared/files.ts';
 import { StudioCanvas } from './StudioCanvas.tsx';
+import {
+  buildCanvasEdges,
+  computeInitialClusterLayout,
+  computeSideSnap,
+  type SnapGuideState,
+} from './canvasLayout.ts';
 import {
   buildFollowUpWithStagedContext,
   buildTemplatePrompt,
@@ -164,6 +171,9 @@ export default function StudyStudio({
   } | null>(null);
   const [hoverPreview, setHoverPreview] = useState<{ text: string; x: number; y: number } | null>(null);
   const [anchorOrderMap, setAnchorOrderMap] = useState<Record<string, number>>({});
+  const [closeExpandedTick, setCloseExpandedTick] = useState(0);
+  const [snapGuide, setSnapGuide] = useState<SnapGuideState | null>(null);
+  const lastSnapGuideKeyRef = useRef('');
   const {
     streamingByCard, errorByCard, imageByCard, setImageByCard, runCardStream, stopCardStream, abortAllStreams, resetStreams,
   } = useCardStreams({ provider, model, reasoningEffort: connection.reasoning.effort, aiReady, session, updateStudio, setAiMenuOpen });
@@ -392,6 +402,9 @@ export default function StudyStudio({
         setActiveCardId(id);
         revealInList(id);
       }
+      if (source.surface === 'card') {
+        setCloseExpandedTick((n) => n + 1);
+      }
       updateStudio((prev) => ({ ...prev, cards: [...prev.cards, newCard] }), true);
 
       if (promptText) {
@@ -436,6 +449,9 @@ export default function StudyStudio({
 
       setActiveCardId(targetCardId);
       revealInList(targetCardId);
+      if (source.surface === 'card') {
+        setCloseExpandedTick((n) => n + 1);
+      }
       setComposerFocusTickByCard((prev) => ({ ...prev, [targetCardId]: (prev[targetCardId] ?? 0) + 1 }));
       updateStudio((prev) => {
         const maxZ = Math.max(1, ...prev.cards.map((c) => c.frame.z));
@@ -593,26 +609,51 @@ export default function StudyStudio({
   );
 
   const arrangeCards = useCallback(() => {
+    setSnapGuide(null);
+    lastSnapGuideKeyRef.current = '';
     updateStudio((prev) => {
       const canvasW = canvasRef.current?.clientWidth ?? 900;
-      const cols = Math.max(1, Math.floor((canvasW - 36) / 440));
-      let idx = 0;
+      const edges = buildCanvasEdges(prev.cards, prev.edges);
       return {
         ...prev,
         viewport: { x: 0, y: 0 },
-        cards: prev.cards.map((c) => {
-          if (!c.frame.open) return c;
-          const col = idx % cols;
-          const row = Math.floor(idx / cols);
-          idx++;
-          return {
-            ...c,
-            frame: { ...c.frame, x: 24 + col * 436, y: 20 + row * 396, collapsed: false },
-          };
-        }),
+        cards: computeInitialClusterLayout(prev.cards, canvasW, edges),
       };
     }, true);
   }, [updateStudio]);
+
+  const resolveDragPosition = useCallback((cardId: string, raw: { x: number; y: number }, frame: StudioFrame) => {
+    const canvasEl = canvasRef.current;
+    const canvasW = canvasEl?.clientWidth ?? 0;
+    const canvasH = canvasEl?.clientHeight ?? 0;
+    const currentStudio = studioRef.current;
+    const snapped = computeSideSnap({
+      rawX: raw.x,
+      rawY: raw.y,
+      cardId,
+      cardW: frame.w,
+      cardH: frame.h,
+      collapsed: frame.collapsed,
+      canvasW,
+      canvasH,
+      viewport: currentStudio.viewport,
+      siblings: currentStudio.cards,
+    });
+    const key = snapped.guide
+      ? `${snapped.guide.dockSide ?? ''}|${snapped.guide.verticalX ?? ''}|${snapped.guide.horizontalY ?? ''}`
+      : '';
+    if (key !== lastSnapGuideKeyRef.current) {
+      lastSnapGuideKeyRef.current = key;
+      setSnapGuide(snapped.guide);
+    }
+    return snapped;
+  }, []);
+
+  const clearSnapGuide = useCallback(() => {
+    if (!lastSnapGuideKeyRef.current) return;
+    lastSnapGuideKeyRef.current = '';
+    setSnapGuide(null);
+  }, []);
 
   const prevChildrenRef = useRef(new Map<string, StudioCard[]>());
   const { byId, byParent } = useMemo(() => {
@@ -658,6 +699,7 @@ export default function StudyStudio({
   };
 
   const openCards = useMemo(() => studio.cards.filter((c) => c.frame.open), [studio.cards]);
+  const canvasEdges = useMemo(() => buildCanvasEdges(openCards, studio.edges), [openCards, studio.edges]);
   const frontZ = useMemo(() => openCards.reduce((z, card) => Math.max(z, card.frame.z), 0), [openCards]);
   const appendTargets = useMemo<AppendCardTarget[]>(() => {
     const qaCards = openCards.filter(
@@ -985,6 +1027,8 @@ export default function StudyStudio({
           <StudioCanvas
             canvasRef={canvasRef} viewport={studio.viewport} empty={!openCards.length}
             widestCard={Math.max(0, ...openCards.map(card => card.frame.w))}
+            edges={canvasEdges}
+            snapGuide={snapGuide}
             onPan={(viewport) => updateStudio((prev) => ({ ...prev, viewport }))}
             onCommit={() => persistStudio(studioRef.current, false)}
           >
@@ -1036,6 +1080,8 @@ export default function StudyStudio({
                     card={card}
                     onFocus={onFocus}
                     onFrameChange={onFrameChange}
+                    resolveDragPosition={resolveDragPosition}
+                    onDragEnd={clearSnapGuide}
                     onCommit={() => persistStudio(studioRef.current, false)}
                     onToggleCollapse={onToggleCollapse}
                     onHide={onHide}
@@ -1073,6 +1119,8 @@ export default function StudyStudio({
                   canSend={aiReady}
                   onFocus={onFocus}
                   onFrameChange={onFrameChange}
+                  resolveDragPosition={resolveDragPosition}
+                  onDragEnd={clearSnapGuide}
                   onCommit={() => persistStudio(studioRef.current, false)}
                   onToggleCollapse={onToggleCollapse}
                   onHide={onHide}
@@ -1127,6 +1175,7 @@ export default function StudyStudio({
                   onExpandedChange={(open) => {
                     setWebModal(`expanded:${card.id}`, open);
                   }}
+                  closeExpandedTick={closeExpandedTick}
                   onAppendNote={(md) => noteHandle.current?.appendMarkdown(md)}
                   onAddReview={handleReviewCard}
                   onStop={() => stopCardStream(card.id)}
@@ -1182,8 +1231,8 @@ export default function StudyStudio({
         )}
       </div>
 
-      {/* Color-coded Ask Template Menu */}
-      {pendingMenu && (
+      {/* Color-coded Ask Template Menu (portaled to body to sit above expanded QA sheets at z-index 97) */}
+      {pendingMenu && createPortal(
         <AskTemplateMenu
           rect={pendingMenu.rect}
           avoidRect={pendingMenu.source.surface === 'web' && !pendingMenu.fromWebCrop ? webViewportRect : null}
@@ -1211,11 +1260,12 @@ export default function StudyStudio({
               : undefined
           }
           onClose={() => dismissPendingMenu(true)}
-        />
+        />,
+        document.body,
       )}
 
-      {/* Hover Answer Preview Tooltip over Document/Card Highlights */}
-      {hoverPreview && (
+      {/* Hover Answer Preview Tooltip over Document/Card Highlights (portaled above expanded QA sheets) */}
+      {hoverPreview && createPortal(
         <div
           className="studio-hover-preview"
           style={{
@@ -1224,7 +1274,8 @@ export default function StudyStudio({
           }}
         >
           {hoverPreview.text}
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );

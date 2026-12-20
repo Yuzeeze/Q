@@ -7,14 +7,20 @@ import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import { mathMarkdown } from '../src/features/notes/math.ts';
+import { createStripCjkSentinelPlugin, prepareCjkMarkdown } from '../src/features/notes/cjkMarkdown.ts';
 
 function renderMathHtml(source: string): string {
+  const mathText = mathMarkdown(source);
+  const prepared = prepareCjkMarkdown(mathText);
+  const plugins = prepared.sentinel
+    ? [remarkGfm, remarkMath, createStripCjkSentinelPlugin(prepared.sentinel)]
+    : [remarkGfm, remarkMath];
   return renderToStaticMarkup(
     React.createElement(Markdown, {
       skipHtml: true,
-      remarkPlugins: [remarkGfm, remarkMath],
+      remarkPlugins: plugins,
       rehypePlugins: [[rehypeKatex, { trust: false, strict: 'ignore' }]],
-    }, mathMarkdown(source)),
+    }, prepared.text),
   );
 }
 
@@ -125,4 +131,37 @@ test('handles streaming partial delimiters, empty delimiters and long content gr
   const elapsed = performance.now() - start;
   assert.ok(transformed.includes('$$x_199 = 199$$'));
   assert.ok(elapsed < 200, `mathMarkdown should stay fast (took ${elapsed.toFixed(1)}ms)`);
+});
+
+test('renders CJK bold and italic around punctuation, lists, headings, and inline math without leaking asterisks or sentinels', () => {
+  const source = [
+    '- **第 $1$ 列的项：**删掉第一行、第一列，剩下的是下三角矩阵。',
+    '- **第 $s$ 列的项：**删掉第一行、最后一列。',
+    '',
+    '## **标题一：**首行展开',
+    '先看**注意：**再看**结论**。',
+    '**（a）**前文**（b）**后文。',
+    '这是**（关键步骤）**推导，且*注：*这里也应为斜体。',
+    '**注意：**这里有 `**code**` 和 $a**b$，然后**结论：**完成。',
+  ].join('\n');
+
+  const html = renderMathHtml(source);
+  const visible = html.replace(/<span class="katex-mathml">[\s\S]*?<\/span>/g, '');
+
+  assert.equal(visible.includes('\uE000'), false, 'sentinel must be completely stripped from rendered output');
+  assert.equal(visible.includes('\u200b'), false, 'must not insert zero-width spaces');
+  assert.ok(visible.includes('<strong>第 '), 'first list bold should render');
+  assert.ok(visible.includes(' 列的项：</strong>删掉第一行'), 'closing bold after fullwidth colon should render');
+  assert.ok(visible.includes('<h2><strong>标题一：</strong>首行展开</h2>'), 'bold inside heading should render');
+  assert.ok(visible.includes('先看<strong>注意：</strong>再看<strong>结论</strong>。'), 'multiple bold spans must not cross-pair');
+  assert.ok(visible.includes('<strong>（a）</strong>前文<strong>（b）</strong>后文。'), 'fullwidth parentheses pairs must render cleanly');
+  assert.ok(visible.includes('这是<strong>（关键步骤）</strong>推导'), 'opening bold before fullwidth paren should render');
+  assert.ok(visible.includes('<em>注：</em>这里也应为斜体'), 'CJK italic after colon should render');
+  assert.ok(visible.includes('<code>**code**</code>'), 'inline code asterisks must stay verbatim');
+  assert.ok(visible.includes('<strong>结论：</strong>完成。'), 'second bold after code/math must render');
+  // Outside inline code and math, zero raw ** may remain
+  const withoutCodeAndMath = visible
+    .replace(/<code>[\s\S]*?<\/code>/g, '')
+    .replace(/<span class="katex">[\s\S]*?<\/span>/g, '');
+  assert.equal(withoutCodeAndMath.includes('**'), false, `unexpected raw ** in: ${withoutCodeAndMath}`);
 });

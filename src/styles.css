@@ -1027,7 +1027,7 @@ dialog .panel { margin-bottom: 0; box-shadow: none; background: color-mix(in srg
   position: fixed;
   z-index: 70;
   inset: auto auto 24px 50%;
-  transform: translateX(-50%);
+  translate: -50% 0;
   max-width: min(32rem, calc(100vw - 32px));
   padding: 8px 16px;
   border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--border-glass));
@@ -1040,6 +1040,13 @@ dialog .panel { margin-bottom: 0; box-shadow: none; background: color-mix(in srg
   box-shadow: var(--shadow-popover);
   backdrop-filter: var(--blur-glass);
   pointer-events: none;
+}
+/* Inside StudyStudio, anchor toasts in the right DOM canvas above expanded QA sheets (z-index 97) and clear of WebContentsView. */
+html:has(.studio-shell) .workspace-toast {
+  inset: auto 24px 20px auto;
+  translate: 0 0;
+  z-index: 100;
+  max-width: min(26rem, calc(100vw - 48px));
 }
 .workspace-toast > button { pointer-events: auto; }
 /* Keep save feedback visible above the undo bar instead of being replaced by it. */

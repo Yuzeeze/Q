@@ -13,8 +13,10 @@ const { app, BaseWindow, WebContentsView, clipboard, dialog, ipcMain, session, s
 const {
   LOOPBACK_PROXY_BYPASS_RULES,
   assertTrustedIpcSender,
+  deriveStableLoopbackPort,
   evaluateDesktopTokenInjection,
   isAllowedExternalUrl,
+  isExternalAppProtocolUrl,
   isBlockedThirdPartyUrl,
   isTrustedShellOrigin,
   isTrustedShellSubframeUrl,
@@ -268,8 +270,13 @@ function registerTrustedIpc() {
   ipcMain.handle('q:open-external', async (event, rawUrl) => {
     assertTrustedIpcSender(event, shellView?.webContents, trustedOrigin);
     if (typeof rawUrl !== 'string' || !isAllowedExternalUrl(rawUrl)) return false;
-    await shell.openExternal(rawUrl);
-    return true;
+    try {
+      await shell.openExternal(rawUrl);
+      return true;
+    } catch (err) {
+      console.error('OPEN_EXTERNAL_FAILED:', err);
+      return false;
+    }
   });
 
   ipcMain.handle('q:copy-text', async (event, text) => {
@@ -356,9 +363,22 @@ function prepareShellWindow(trustedSession) {
 
   // Strict trusted shell navigation lockdown:
   // Main frame may NEVER navigate or redirect away from trustedOrigin.
+  // Same-frame clicks to allowlisted desktop app protocols (obsidian:, vscode:)
+  // are delegated to the OS instead of silently dropped.
+  let lastExternalAppLaunch = { url: '', at: 0 };
+  const openExternalAppOnce = (url) => {
+    if (!isExternalAppProtocolUrl(url)) return;
+    const now = Date.now();
+    if (lastExternalAppLaunch.url === url && now - lastExternalAppLaunch.at < 500) return;
+    lastExternalAppLaunch = { url, at: now };
+    void shell.openExternal(url).catch((err) => {
+      console.error('OPEN_EXTERNAL_FAILED:', err);
+    });
+  };
   shellView.webContents.on('will-navigate', (event, url) => {
     if (isTrustedShellOrigin(url, trustedOrigin)) return;
     event.preventDefault();
+    openExternalAppOnce(url);
   });
   shellView.webContents.on('will-redirect', (event, url) => {
     if (isTrustedShellOrigin(url, trustedOrigin)) return;
@@ -367,7 +387,10 @@ function prepareShellWindow(trustedSession) {
   // Subframes inside trusted shell may ONLY load /plugin-runtime or about:blank.
   shellView.webContents.on('will-frame-navigate', (details) => {
     if (details.isMainFrame) {
-      if (!isTrustedShellOrigin(details.url, trustedOrigin)) details.preventDefault();
+      if (!isTrustedShellOrigin(details.url, trustedOrigin)) {
+        details.preventDefault();
+        openExternalAppOnce(details.url);
+      }
       return;
     }
     if (!isTrustedShellSubframeUrl(details.url, trustedOrigin)) {
@@ -376,9 +399,40 @@ function prepareShellWindow(trustedSession) {
   });
   shellView.webContents.setWindowOpenHandler(({ url }) => {
     if (isAllowedExternalUrl(url)) {
-      void shell.openExternal(url);
+      void shell.openExternal(url).catch((err) => {
+        console.error('OPEN_EXTERNAL_FAILED:', err);
+      });
     }
     return { action: 'deny' };
+  });
+  shellView.webContents.on('render-process-gone', (_event, details) => {
+    console.error('SHELL_RENDER_PROCESS_GONE:', details);
+    try {
+      const logLine = `${new Date().toISOString()} reason=${details.reason} exitCode=${details.exitCode}\n`;
+      fs.appendFileSync(path.join(app.getPath('userData'), 'shell-crash.log'), logLine, 'utf8');
+    } catch {
+      // Ignore crash log write errors
+    }
+    if (shuttingDown || verifyDesktopSecurity) return;
+    // Hide native web views so they don't float over an empty/reloading shell
+    if (studyWebManager) {
+      void studyWebManager.hide({ pauseVideo: true }).catch(() => undefined);
+    }
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      const choice = dialog.showMessageBoxSync(mainWindow, {
+        type: 'error',
+        title: 'Q Learning Workspace 页面意外崩溃',
+        message: `主界面渲染进程已退出（原因：${details.reason}，退出码：${details.exitCode}）。`,
+        buttons: ['重新加载界面', '退出'],
+        defaultId: 0,
+        cancelId: 1,
+      });
+      if (choice === 0 && shellView && !shellView.webContents.isDestroyed()) {
+        shellView.webContents.reload();
+      } else {
+        void shutdownGracefully(1);
+      }
+    }
   });
 
   bootTimings.prepareWindowViewMs = Math.round(performance.now() - tWin0);
@@ -457,7 +511,17 @@ async function bootBackend() {
 
   bootTimings.createAppMs = Math.round(performance.now() - tCreateApp0);
   const tFastifyListen0 = performance.now();
-  const address = await fastifyApp.listen({ host: '127.0.0.1', port: 0 });
+  const preferredPort = deriveStableLoopbackPort(dataDirectory);
+  let address;
+  try {
+    address = await fastifyApp.listen({ host: '127.0.0.1', port: preferredPort });
+  } catch (err) {
+    if (err && (err.code === 'EADDRINUSE' || err.code === 'EACCES')) {
+      address = await fastifyApp.listen({ host: '127.0.0.1', port: 0 });
+    } else {
+      throw err;
+    }
+  }
   bootTimings.fastifyListenMs = Math.round(performance.now() - tFastifyListen0);
   const bound = fastifyApp.server.address();
   const actualPort = bound && typeof bound === 'object' ? bound.port : 0;

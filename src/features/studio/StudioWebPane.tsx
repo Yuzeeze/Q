@@ -164,6 +164,9 @@ export function StudioWebPane({
   const [siteLabel, setSiteLabel] = useState<string>('');
   const [cleanModeSupported, setCleanModeSupported] = useState(false);
   const [cleanMode, setCleanMode] = useState(false);
+  const [selectionMode, setSelectionMode] = useState(false);
+  const selectionModeRef = useRef(false);
+  selectionModeRef.current = selectionMode;
   const [loadError, setLoadError] = useState('');
   const [notice, setNotice] = useState('');
   const [cropHint, setCropHint] = useState('');
@@ -171,6 +174,8 @@ export function StudioWebPane({
 
   // Region crop reuses the PDF crop algorithm and image preparation pipeline.
   const [cropping, setCropping] = useState(false);
+  const croppingRef = useRef(false);
+  croppingRef.current = cropping;
   const [cropBusy, setCropBusy] = useState(false);
   const [cropCapture, setCropCapture] = useState<CropCaptureState | null>(null);
   const [cropBox, setCropBox] = useState<LocalBox | null>(null);
@@ -481,6 +486,7 @@ export function StudioWebPane({
         setLoading(false);
         setLoadError(`网页加载失败（${evt.errorDescription || evt.errorCode}），可点击刷新或用外部浏览器打开。`);
       } else if (evt.type === 'selection' && evt.key === viewKey) {
+        if (!selectionModeRef.current || croppingRef.current) return;
         emitSelectionAsAskRef.current(evt);
       } else if (evt.type === 'selection-cleared' && evt.key === viewKey) {
         onDismissMenuRef.current?.();
@@ -641,15 +647,20 @@ export function StudioWebPane({
     }
   }
 
-  async function triggerSelectionAsk() {
-    if (!studyWeb) return;
+  async function toggleSelectionMode() {
+    if (!studyWeb || cropping) return;
     setNotice('');
-    const sel = await studyWeb.getSelection().catch(() => null);
-    if (!sel) {
-      setNotice('请先在网页中划选一段文字，再点击「划词提问」。');
+    if (selectionMode) {
+      setSelectionMode(false);
+      onDismissMenuRef.current?.();
+      void studyWeb.clearSelection?.().catch(() => undefined);
       return;
     }
-    emitSelectionAsAsk(sel);
+    setSelectionMode(true);
+    const sel = await studyWeb.getSelection?.().catch(() => null);
+    if (sel && selectionModeRef.current) {
+      emitSelectionAsAsk(sel);
+    }
   }
 
   const timeBadge = (mediaCapability === 'full' || mediaCapability === 'read-only')
@@ -743,7 +754,7 @@ export function StudioWebPane({
               className={cleanMode ? 'quiet-button is-active-toggle' : 'quiet-button'}
               aria-pressed={cleanMode}
               disabled={cropping}
-              title={`切换 ${siteLabel || '当前站点'} 纯净模式（仅隐藏推荐流与 Shorts，保留分 P / 播放列表，随时可恢复）`}
+              title={`切换 ${siteLabel || '当前站点'} 纯净模式（隐藏顶栏、推荐流、评论与干扰栏，保留分 P / 播放列表，随时可恢复）`}
               onClick={() => void studyWeb.setCleanMode(!cleanMode)}
             >
               <EyeOff size={13} /> 纯净
@@ -751,10 +762,11 @@ export function StudioWebPane({
           )}
           <button
             type="button"
-            className="quiet-button"
-            title="将网页当前选中文字加入提问菜单（划选后也会自动弹出）"
+            className={selectionMode ? 'quiet-button is-active-toggle' : 'quiet-button'}
+            aria-pressed={selectionMode}
             disabled={cropping}
-            onClick={() => void triggerSelectionAsk()}
+            title={selectionMode ? '划词提问已开启（在网页中划选文字即可弹出提问菜单，再点击关闭）' : '点击开启划词提问模式（再点击关闭）'}
+            onClick={() => void toggleSelectionMode()}
           >
             <MessageSquareQuote size={14} /> 划词
           </button>
