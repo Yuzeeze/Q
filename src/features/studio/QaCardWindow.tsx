@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ArrowUp,
@@ -21,6 +21,7 @@ import { extractSelectionWithTex } from '../ai/selectionTex.ts';
 import { applyDomHighlights, findMarkedCard, type InlineHighlightSpec } from './domHighlights.ts';
 import { SpatialWindow } from './SpatialWindow.tsx';
 import { platform } from '../../platform/adapter.ts';
+import { runSingleFlight } from '../../services/singleFlight.ts';
 
 export interface StagedFollowUpContext {
   quote: string;
@@ -129,7 +130,7 @@ export function QaCardWindow({
   onOpenCard: (cardId: string) => void;
   onLocateSource: (source: StudioSource) => void;
   onAppendNote?: (markdown: string) => void;
-  onAddReview?: (kind: 'review' | 'mistake', card: StudioCard) => void;
+  onAddReview?: (kind: 'review' | 'mistake', card: StudioCard) => Promise<boolean>;
   onHoverPreview: (info: { text: string; x: number; y: number } | null) => void;
   onExpandedChange?: (open: boolean) => void;
 }) {
@@ -141,14 +142,105 @@ export function QaCardWindow({
     onDraftChange(text);
   };
   const [notice, setNotice] = useState('');
+  const [reviewBusy, setReviewBusy] = useState<'review' | 'mistake' | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [titleEditing, setTitleEditing] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
   const threadRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  const expandedScrollRef = useRef<{
+    index: number;
+    offset: number;
+    scrollTop: number;
+    scrollRatio: number;
+    atBottom: boolean;
+  } | null>(null);
 
   const expandedChangeRef = useRef(onExpandedChange);
   expandedChangeRef.current = onExpandedChange;
+
+  const toggleExpanded = useCallback((next: boolean) => {
+    if (next === expanded) return;
+    const thread = threadRef.current;
+    if (thread && thread.scrollTop > 0) {
+      const maxScrollTop = Math.max(0, thread.scrollHeight - thread.clientHeight);
+      const atBottom = maxScrollTop > 0 && thread.scrollHeight - thread.scrollTop - thread.clientHeight <= 24;
+      if (atBottom) {
+        expandedScrollRef.current = {
+          index: -1,
+          offset: 0,
+          scrollTop: thread.scrollTop,
+          scrollRatio: 1,
+          atBottom: true,
+        };
+      } else {
+        const messages = Array.from(thread.querySelectorAll<HTMLElement>(
+          ':scope > .studio-qa-user, :scope > .studio-qa-answer',
+        ));
+        const threadTop = thread.getBoundingClientRect().top;
+        const index = messages.findIndex((message) => message.getBoundingClientRect().bottom > threadTop);
+        const anchor = index >= 0 ? messages[index] : null;
+        expandedScrollRef.current = {
+          index,
+          offset: anchor ? anchor.getBoundingClientRect().top - threadTop : 0,
+          scrollTop: thread.scrollTop,
+          scrollRatio: maxScrollTop > 0 ? thread.scrollTop / maxScrollTop : 0,
+          atBottom: false,
+        };
+      }
+    } else {
+      expandedScrollRef.current = null;
+    }
+    setExpanded(next);
+  }, [expanded]);
+
+  useLayoutEffect(() => {
+    const anchor = expandedScrollRef.current;
+    expandedScrollRef.current = null;
+    const thread = threadRef.current;
+    if (!anchor || !thread) return;
+
+    const align = (): boolean => {
+      const activeThread = threadRef.current;
+      if (!activeThread) return true;
+      if (anchor.atBottom) {
+        const before = activeThread.scrollTop;
+        activeThread.scrollTop = activeThread.scrollHeight;
+        return Math.abs(activeThread.scrollTop - before) <= 2
+          && activeThread.scrollHeight - activeThread.scrollTop - activeThread.clientHeight <= 2;
+      }
+      const messages = Array.from(activeThread.querySelectorAll<HTMLElement>(
+        ':scope > .studio-qa-user, :scope > .studio-qa-answer',
+      ));
+      const target = messages[anchor.index];
+      if (target) {
+        const delta = target.getBoundingClientRect().top - activeThread.getBoundingClientRect().top - anchor.offset;
+        if (Math.abs(delta) <= 2) return true;
+        const prev = activeThread.scrollTop;
+        activeThread.scrollTop = prev + delta;
+        return Math.abs(activeThread.scrollTop - prev) < 1;
+      }
+      const maxScrollTop = Math.max(0, activeThread.scrollHeight - activeThread.clientHeight);
+      activeThread.scrollTop = anchor.scrollTop > 0 ? anchor.scrollRatio * maxScrollTop : 0;
+      return true;
+    };
+
+    // Run synchronously for the initial ballpark position, then always re-check
+    // across at least 2 animation frames so we re-align AFTER Chromium's first
+    // post-reparent content-visibility: auto layout pass at the new container width.
+    align();
+    let raf = 0;
+    let frame = 0;
+    const maxFrames = 6;
+    const settle = () => {
+      frame += 1;
+      const converged = align();
+      if ((converged && frame >= 2) || frame >= maxFrames) return;
+      raf = window.requestAnimationFrame(settle);
+    };
+    raf = window.requestAnimationFrame(settle);
+    return () => window.cancelAnimationFrame(raf);
+  }, [expanded]);
 
   useEffect(() => {
     expandedChangeRef.current?.(expanded);
@@ -160,30 +252,50 @@ export function QaCardWindow({
   useEffect(() => {
     if (!expanded) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing) setExpanded(false);
+      if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing) toggleExpanded(false);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [expanded]);
+  }, [expanded, toggleExpanded]);
 
   useEffect(() => {
-    if (composerFocusTick && composerFocusTick > 0) {
-      window.requestAnimationFrame(() => {
-        composerRef.current?.focus();
-      });
-    }
+    if (!composerFocusTick || composerFocusTick <= 0) return;
+    const raf = window.requestAnimationFrame(() => {
+      composerRef.current?.focus();
+    });
+    return () => window.cancelAnimationFrame(raf);
   }, [composerFocusTick]);
 
-  useEffect(() => {
-    if (threadRef.current && streaming) {
-      threadRef.current.scrollTop = threadRef.current.scrollHeight;
+  const wasStreamingRef = useRef(false);
+  useLayoutEffect(() => {
+    const thread = threadRef.current;
+    if (!thread) return;
+    if (streaming) {
+      wasStreamingRef.current = true;
+      thread.scrollTop = thread.scrollHeight;
+      return;
     }
-  }, [streamingText, streaming, expanded]);
+    if (wasStreamingRef.current) {
+      wasStreamingRef.current = false;
+      let raf = 0;
+      let remaining = 2;
+      const pinBottom = () => {
+        const activeThread = threadRef.current;
+        if (!activeThread) return;
+        activeThread.scrollTop = activeThread.scrollHeight;
+        if (remaining <= 0) return;
+        remaining -= 1;
+        raf = window.requestAnimationFrame(pinBottom);
+      };
+      pinBottom();
+      return () => window.cancelAnimationFrame(raf);
+    }
+  }, [streamingText, streaming, card.messages.length, expanded]);
 
   const childHighlights = useMemo<InlineHighlightSpec[]>(
     () =>
       childCards.map((child) => {
-        const lastReply = [...child.messages].reverse().find((m) => m.role === 'assistant')?.content ?? child.noteText ?? child.title;
+        const lastReply = child.messages.findLast((m) => m.role === 'assistant')?.content ?? child.noteText ?? child.title;
         return {
           id: child.id,
           color: child.color,
@@ -194,20 +306,24 @@ export function QaCardWindow({
     [childCards],
   );
 
+  const hadHighlightsRef = useRef(false);
+
   // Apply recursive highlights inside assistant answers of this card
   useEffect(() => {
     const host = threadRef.current;
     if (!host || streaming) return;
+    if (childHighlights.length === 0 && !hadHighlightsRef.current) return;
     const articles = Array.from(host.querySelectorAll<HTMLElement>('.studio-qa-answer .markdown-preview'));
     const raf = window.requestAnimationFrame(() => {
       for (const article of articles) {
         applyDomHighlights(article, childHighlights);
       }
+      hadHighlightsRef.current = childHighlights.length > 0;
     });
     return () => window.cancelAnimationFrame(raf);
   }, [card.messages, childHighlights, streaming, card.frame.collapsed]);
 
-  const lastAssistant = [...card.messages].reverse().find((m) => m.role === 'assistant');
+  const lastAssistant = card.messages.findLast((m) => m.role === 'assistant');
 
   const startTitleEdit = () => {
     if (!onRenameCard) return;
@@ -253,6 +369,19 @@ export function QaCardWindow({
     setDraft('');
     setNotice('');
     onSendFollowUp(text || (pendingImage ? '请识别并逐步解析这张截图。' : '请结合上述补充内容继续解答。'));
+  }
+
+  async function addReview(kind: 'review' | 'mistake') {
+    if (!onAddReview) return;
+    await runSingleFlight({
+      busy: reviewBusy !== null,
+      setBusy: (busy) => setReviewBusy(busy ? kind : null),
+      operation: () => onAddReview(kind, card),
+      pending: () => setNotice('正在保存…'),
+      success: () => setNotice(kind === 'review' ? '已记入复习' : '已记入错题'),
+      failure: () => setNotice('未保存，请重试或检查 300 条上限。'),
+      rejected: () => setNotice('保存失败，请重试。'),
+    });
   }
 
   const canLocate = Boolean(
@@ -459,19 +588,15 @@ export function QaCardWindow({
               <>
                 <button
                   type="button"
-                  onClick={() => {
-                    onAddReview('review', card);
-                    setNotice('已记入复习');
-                  }}
+                  disabled={reviewBusy !== null}
+                  onClick={() => void addReview('review')}
                 >
                   <BookmarkPlus size={12} /> 复习
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    onAddReview('mistake', card);
-                    setNotice('已记入错题');
-                  }}
+                  disabled={reviewBusy !== null}
+                  onClick={() => void addReview('mistake')}
                 >
                   错题
                 </button>
@@ -534,7 +659,7 @@ export function QaCardWindow({
         className="studio-qa-expanded-backdrop"
         role="presentation"
         onPointerDown={(event) => {
-          if (event.target === event.currentTarget) setExpanded(false);
+          if (event.target === event.currentTarget) toggleExpanded(false);
         }}
       >
         <section
@@ -560,7 +685,7 @@ export function QaCardWindow({
                 className="studio-qa-expanded-restore"
                 aria-label="关闭精读，返回画布"
                 title="关闭精读，保留卡片（Esc）"
-                onClick={() => setExpanded(false)}
+                onClick={() => toggleExpanded(false)}
               >
                 <X size={14} /> 返回画布
               </button>
@@ -586,7 +711,7 @@ export function QaCardWindow({
           <button type="button" aria-label="修改标题" title="修改标题" onClick={startTitleEdit}>
             <Pencil size={13} />
           </button>
-          <button type="button" aria-label="展开精读" title="展开精读" onClick={() => setExpanded(true)}>
+          <button type="button" aria-label="展开精读" title="展开精读" onClick={() => toggleExpanded(true)}>
             <Maximize2 size={13} />
           </button>
           <button type="button" aria-label={card.frame.collapsed ? '展开卡片' : '折叠卡片'} onClick={onToggleCollapse}>

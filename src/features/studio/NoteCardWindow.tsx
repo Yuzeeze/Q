@@ -1,6 +1,8 @@
+import { useState } from 'react';
 import { BookmarkPlus, ChevronDown, ChevronUp, MapPin, Trash2, EyeOff } from 'lucide-react';
 import { formatMediaTimestamp, type StudioCard, type StudioFrame, type StudioSource } from '../../../shared/studio.ts';
 import { SpatialWindow } from './SpatialWindow.tsx';
+import { runSingleFlight } from '../../services/singleFlight.ts';
 
 export function NoteCardWindow({
   card,
@@ -23,8 +25,22 @@ export function NoteCardWindow({
   onDelete: () => void;
   onChangeText: (text: string, persist?: boolean) => void;
   onLocateSource: (source: StudioSource) => void;
-  onAddReview?: (kind: 'review' | 'mistake', card: StudioCard) => void;
+  onAddReview?: (kind: 'review' | 'mistake', card: StudioCard) => Promise<boolean>;
 }) {
+  const [reviewBusy, setReviewBusy] = useState(false);
+  const [reviewNotice, setReviewNotice] = useState('');
+  async function addReview() {
+    if (!onAddReview) return;
+    await runSingleFlight({
+      busy: reviewBusy,
+      setBusy: setReviewBusy,
+      operation: () => onAddReview('review', card),
+      pending: () => setReviewNotice('正在保存…'),
+      success: () => setReviewNotice('已加入复习清单'),
+      failure: () => setReviewNotice('未保存，请重试或检查 300 条上限。'),
+      rejected: () => setReviewNotice('保存失败，请重试。'),
+    });
+  }
   return (
     <SpatialWindow
       className="studio-note-window"
@@ -38,7 +54,7 @@ export function NoteCardWindow({
       actions={
         <>
           {onAddReview && (
-            <button type="button" title="加入复习清单" aria-label="加入复习清单" onClick={() => onAddReview('review', card)}>
+            <button type="button" title="加入复习清单" aria-label="加入复习清单" disabled={reviewBusy} onClick={() => void addReview()}>
               <BookmarkPlus size={13} />
             </button>
           )}
@@ -75,6 +91,7 @@ export function NoteCardWindow({
           onChange={(e) => onChangeText(e.target.value, false)}
           onBlur={(e) => onChangeText(e.target.value, true)}
         />
+        {reviewNotice && <small className="studio-note-review-notice" role="status">{reviewNotice}</small>}
       </div>
     </SpatialWindow>
   );

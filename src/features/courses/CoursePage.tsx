@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
-import { Archive, ArrowDown, ArrowUp, ChevronDown, Pencil, Sparkles } from 'lucide-react';
+import { Archive, ArrowDown, ArrowLeft, ArrowUp, ChevronDown, Pencil, Sparkles } from 'lucide-react';
 import type { Layout } from 'react-grid-layout';
 import { newResource } from '../resources/ResourceEditor.tsx';
 import { courseResources, firstFreePosition, overlaps } from '../../../shared/workspace.ts';
@@ -162,6 +162,9 @@ export function CoursePage({
           startLayout();
           requestAnimationFrame(() => addButton.current?.focus({ preventScroll: true }));
         }}>编辑布局</button>
+        <button type="button" className="course-exit-button" title="退出当前课程并返回首页" onClick={showHome}>
+          <ArrowLeft className="tool-icon" aria-hidden="true" />退出课程
+        </button>
       </div>}
     </header>
     {draft && <section className="layout-toolbar" aria-label="布局编辑工具">

@@ -153,41 +153,114 @@ test('stale write locks are recovered while live locks still reject concurrent w
 test('concurrent processes recovering the same stale write lock allow only one writer', async (t) => {
   const directory = await temporaryDirectory(t);
   const workerScript = `
+    import { createInterface } from 'node:readline';
     import { pathToFileURL } from 'node:url';
-    import { setTimeout } from 'node:timers/promises';
     const { withWriteLock } = await import(pathToFileURL(process.env.FS_MODULE).href);
-    const wait = Number(process.env.START_AT) - Date.now();
-    if (wait > 0) await setTimeout(wait);
+    const rl = createInterface({ input: process.stdin });
+    const pendingLines = [];
+    const waiters = [];
+    rl.on('line', (line) => {
+      const trimmed = line.trim();
+      if (waiters.length) waiters.shift()(trimmed);
+      else pendingLines.push(trimmed);
+    });
+    const nextCommand = () => pendingLines.length
+      ? Promise.resolve(pendingLines.shift())
+      : new Promise((resolve) => waiters.push(resolve));
+
+    process.stdout.write('READY\\n');
+    const go = await nextCommand();
+    if (go !== 'GO') throw new Error('expected GO, got ' + go);
+
     try {
       await withWriteLock(process.env.LOCK_PATH, async () => {
-        await setTimeout(90);
+        process.stdout.write('ENTERED\\n');
+        const release = await nextCommand();
+        if (release !== 'RELEASE') throw new Error('expected RELEASE, got ' + release);
       });
-      process.stdout.write('ENTERED\\n');
     } catch (error) {
       process.stdout.write((error?.code || 'ERR') + '\\n');
+    } finally {
+      rl.close();
     }
   `;
   const fsModule = join(process.cwd(), 'server', 'filesystem.ts');
+  const RACER_COUNT = 4;
   for (let round = 0; round < 3; round += 1) {
     const lock = join(directory, `race-${round}.lock`);
     await writeFile(lock, JSON.stringify({ pid: 999_999, at: Date.now() - 60_000 }));
-    const startAt = Date.now() + 180;
-    const outcomes = await Promise.all(Array.from({ length: 4 }, () => new Promise<string>((resolve, reject) => {
+    const racers = Array.from({ length: RACER_COUNT }, () => {
       const child = spawn(process.execPath, ['--input-type=module', '-e', workerScript], {
-        env: { ...process.env, FS_MODULE: fsModule, LOCK_PATH: lock, START_AT: String(startAt) },
+        env: { ...process.env, FS_MODULE: fsModule, LOCK_PATH: lock },
         windowsHide: true,
-        stdio: ['ignore', 'pipe', 'pipe'],
+        stdio: ['pipe', 'pipe', 'pipe'],
       });
-      let out = '';
       let err = '';
-      child.stdout.on('data', (chunk) => { out += String(chunk); });
+      let buffer = '';
+      let resolveReady!: () => void;
+      let rejectReady!: (error: Error) => void;
+      let resolveOutcome!: (value: string) => void;
+      let rejectOutcome!: (error: Error) => void;
+      let outcomeSettled = false;
+      const ready = new Promise<void>((resolve, reject) => { resolveReady = resolve; rejectReady = reject; });
+      const outcome = new Promise<string>((resolve, reject) => { resolveOutcome = resolve; rejectOutcome = reject; });
+      const exited = new Promise<number | null>((resolve, reject) => {
+        child.once('error', (error) => {
+          rejectReady(error);
+          if (!outcomeSettled) { outcomeSettled = true; rejectOutcome(error); }
+          reject(error);
+        });
+        child.once('exit', (code) => {
+          if (!outcomeSettled) {
+            outcomeSettled = true;
+            rejectOutcome(new Error(err || `racer exited before outcome with code ${code}`));
+          }
+          resolve(code);
+        });
+      });
       child.stderr.on('data', (chunk) => { err += String(chunk); });
-      child.once('error', reject);
-      child.once('exit', (code) => code === 0 ? resolve(out.trim()) : reject(new Error(err || 'exit ' + code)));
-    })));
-    assert.equal(outcomes.filter((value) => value === 'ENTERED').length, 1, 'round ' + round + ': ' + outcomes.join(','));
-    assert.equal(outcomes.filter((value) => value === 'store_busy').length, 3, 'round ' + round + ': ' + outcomes.join(','));
-    await assert.rejects(readFile(lock), { code: 'ENOENT' });
+      child.stdout.on('data', (chunk) => {
+        buffer += String(chunk);
+        for (let nl = buffer.indexOf('\n'); nl !== -1; nl = buffer.indexOf('\n')) {
+          const line = buffer.slice(0, nl).trim();
+          buffer = buffer.slice(nl + 1);
+          if (line === 'READY') {
+            resolveReady();
+          } else if (line && !outcomeSettled) {
+            outcomeSettled = true;
+            resolveOutcome(line);
+          }
+        }
+      });
+      return { child, ready, outcome, exited };
+    });
+
+    try {
+      // Phase 1: READY — wait until all racers finished module boot
+      await Promise.all(racers.map((r) => r.ready));
+      // Phase 2: GO — release all racers simultaneously
+      for (const r of racers) r.child.stdin.write('GO\n');
+      // Phase 3: Race outcome — winner holds lock while all losers finish racing
+      const outcomes = await Promise.all(racers.map((r) => r.outcome));
+      const winners = racers.filter((_, index) => outcomes[index] === 'ENTERED');
+      const losers = racers.filter((_, index) => outcomes[index] !== 'ENTERED');
+      assert.equal(winners.length, 1, 'round ' + round + ': ' + outcomes.join(','));
+      assert.equal(outcomes.filter((value) => value === 'store_busy').length, RACER_COUNT - 1, 'round ' + round + ': ' + outcomes.join(','));
+      // Confirm all losers cleanly exited while the winner still holds the lock
+      const loserCodes = await Promise.all(losers.map((r) => r.exited));
+      assert.deepEqual(loserCodes, Array(RACER_COUNT - 1).fill(0));
+      assert.ok(await readFile(lock, 'utf8'), 'winner must still hold lock until RELEASE');
+      // Phase 4: RELEASE — let the sole winner leave the critical section and remove lock
+      winners[0].child.stdin.write('RELEASE\n');
+      assert.equal(await winners[0].exited, 0);
+      await assert.rejects(readFile(lock), { code: 'ENOENT' });
+    } finally {
+      await Promise.all(racers.map(({ child, exited }) => {
+        if (child.exitCode !== null || child.signalCode !== null) return exited.catch(() => undefined);
+        child.kill();
+        return exited.catch(() => undefined);
+      }));
+    }
   }
 });
 

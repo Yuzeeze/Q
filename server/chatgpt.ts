@@ -1,5 +1,5 @@
 import { resolve } from 'node:path';
-import { createChatGPT, type CredentialEncryption } from '@siwc/local';
+import type { ChatGPTClient, CredentialEncryption } from '@siwc/local';
 import { transformKey } from './windowsSecrets.ts';
 
 export const protection: CredentialEncryption = {
@@ -13,7 +13,10 @@ export const protection: CredentialEncryption = {
   },
 };
 
-export function createAccount(directory: string, openBrowser?: (url:string)=>void) {
+export async function createAccount(directory: string, openBrowser?: (url:string)=>void): Promise<ChatGPTClient> {
+  // Load the ChatGPT SDK (and its openai/jose/lockfile deps) on first account use,
+  // never during server module import or route registration.
+  const { createChatGPT } = await import('@siwc/local');
   return createChatGPT({
     appId: 'q-learning-workspace', appName: 'Q Learning Workspace',
     redirectPort: 0, sendHostId: true, openBrowser,

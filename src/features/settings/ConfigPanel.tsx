@@ -14,6 +14,7 @@ import type { LocalResource } from '../../services/actionRouter.tsx';
 import type { RootGrant } from '../../../shared/files.ts';
 import { RootPanel } from './RootPanel.tsx';
 import { downloadJson } from '../../services/downloadJson.ts';
+import { exportConfig } from './exportConfig.ts';
 import { isPagesDemo } from '../../services/api.ts';
 import { foldersToReconnect } from './folderReferences.ts';
 
@@ -28,11 +29,7 @@ const mlwPackSchema = z.strictObject({
 });
 type MlwPack = z.infer<typeof mlwPackSchema>;
 
-export function exportConfig(workspace: Workspace) {
-  downloadJson('learning-workspace.json', workspace);
-}
-
-export function exportMlwPack(workspace: Workspace) {
+function exportMlwPack(workspace: Workspace) {
   const pack: MlwPack = {
     format: 'mlw-pack',
     version: 1,

@@ -307,9 +307,20 @@ export const homeSchema = z.strictObject({
 export type Home = z.infer<typeof homeSchema>;
 export type ReviewItem = NonNullable<Home['reviewItems']>[number];
 
+// Raising the cap would make workspaces unreadable by older clients that still
+// validate .max(300), so the limit stays and callers warn before it is hit.
+export const REVIEW_ITEMS_LIMIT = 300;
+export const REVIEW_ITEMS_WARN_AT = 270;
+
+export function reviewCapacityNotice(count: number): string | undefined {
+  if (count >= REVIEW_ITEMS_LIMIT) return `复习与错题已满 ${REVIEW_ITEMS_LIMIT} 条，请先在 Ctrl+K 的「复习与错题库」清理旧记录。`;
+  if (count >= REVIEW_ITEMS_WARN_AT) return `复习与错题已用 ${count}/${REVIEW_ITEMS_LIMIT} 条，接近上限，可在 Ctrl+K 的「复习与错题库」清理旧记录。`;
+  return undefined;
+}
+
 export function appendReview(home: Home, record: ReviewItem): Home {
   const items = home.reviewItems ?? [];
-  if (items.length >= 300) throw new Error('复习与错题记录已达到上限。请用 Ctrl+K 查找并清理旧记录。');
+  if (items.length >= REVIEW_ITEMS_LIMIT) throw new Error('复习与错题记录已达到上限。请用 Ctrl+K 查找并清理旧记录。');
   return { ...home, reviewItems: [...items, record] };
 }
 

@@ -57,55 +57,129 @@ function spawnLockWorker(dataDir: string, mode: 'desktop' | 'web', holdMs: numbe
   });
 }
 
+function spawnReleasableHolder(dataDir: string, mode: 'desktop' | 'web') {
+  const script = `
+    import { createInterface } from 'node:readline';
+    import { acquireDataDirectoryLock } from ${JSON.stringify(lockModuleUrl)};
+    const rl = createInterface({ input: process.stdin });
+    const pendingLines = [];
+    const waiters = [];
+    rl.on('line', (line) => {
+      const trimmed = line.trim();
+      if (waiters.length) waiters.shift()(trimmed);
+      else pendingLines.push(trimmed);
+    });
+    const nextCommand = () => pendingLines.length
+      ? Promise.resolve(pendingLines.shift())
+      : new Promise((resolve) => waiters.push(resolve));
+    const lock = await acquireDataDirectoryLock(${JSON.stringify(dataDir)}, {
+      mode: ${JSON.stringify(mode)},
+      port: 55100 + Math.floor(Math.random() * 1000),
+      appVersion: '0.1.0',
+      schemaVersion: 1,
+    });
+    console.log('ACQUIRED:' + JSON.stringify({ pid: process.pid, token: lock.info.token }));
+    const command = await nextCommand();
+    rl.close();
+    await lock.release();
+    process.exit(command === 'RELEASE' ? 0 : 1);
+  `;
+  const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+    windowsHide: true,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  let stdout = '';
+  let stderr = '';
+  let buffer = '';
+  let resolveAcquired!: (payload: { pid: number; token: string }) => void;
+  let rejectAcquired!: (err: Error) => void;
+  const acquired = new Promise<{ pid: number; token: string }>((resolve, reject) => {
+    resolveAcquired = resolve;
+    rejectAcquired = reject;
+  });
+  child.once('error', (err) => rejectAcquired(err));
+  child.once('exit', (code) => rejectAcquired(new Error(`holder exited before release: code=${code}, out=${stdout}, err=${stderr}`)));
+  child.stderr.on('data', (d) => { stderr += String(d); });
+  child.stdout.on('data', (d) => {
+    const chunk = String(d);
+    stdout += chunk;
+    buffer += chunk;
+    for (let nl = buffer.indexOf('\n'); nl !== -1; nl = buffer.indexOf('\n')) {
+      const line = buffer.slice(0, nl).trim();
+      buffer = buffer.slice(nl + 1);
+      if (line.startsWith('ACQUIRED:')) {
+        resolveAcquired(JSON.parse(line.slice('ACQUIRED:'.length)) as { pid: number; token: string });
+      }
+    }
+  });
+  return { child, acquired };
+}
+
 test('new desktop and new web processes mutually exclude on the same data directory', { timeout: 20_000 }, async () => {
   await withTempDir(async (dir) => {
     await createStore(dir).load();
 
-    // 1) Desktop holds lock -> Web process rejected with exit code 2
-    const desktopHolder = spawnLockWorker(dir, 'desktop', 2500);
-    let desktopOut = '';
-    desktopHolder.stdout.on('data', (d) => { desktopOut += String(d); });
-    const acquiredReady = new Promise<void>((resolveReady, rejectReady) => {
-      desktopHolder.stdout.on('data', () => {
-        if (desktopOut.includes('ACQUIRED:')) resolveReady();
+    const tracked: { child: ReturnType<typeof spawn>; closed: Promise<number | null> }[] = [];
+    const track = (child: ReturnType<typeof spawn>) => {
+      const closed = new Promise<number | null>((resolveClosed) => {
+        child.once('close', (code) => resolveClosed(code));
+        child.once('error', () => resolveClosed(null));
       });
-      desktopHolder.once('exit', (code) => rejectReady(new Error(`holder exited early: ${code}`)));
-    });
-    await acquiredReady;
+      tracked.push({ child, closed });
+      return closed;
+    };
+    const rejectionFrom = (out: string) => {
+      const line = out.split(/\r?\n/).find((l) => l.startsWith('REJECTED:'));
+      assert.ok(line, `expected REJECTED line, out=${out}`);
+      return JSON.parse(line.slice('REJECTED:'.length)) as { pid: number; code: string; holderPid: number | null };
+    };
 
-    const webChallenger = spawnLockWorker(dir, 'web', 100);
-    let webOut = '';
-    webChallenger.stdout.on('data', (d) => { webOut += String(d); });
-    const [webCode] = await once(webChallenger, 'exit');
-    assert.equal(webCode, 2, `expected web challenger exit 2, got ${webCode}, out=${webOut}`);
-    assert.match(webOut, /REJECTED:/u);
+    try {
+      // 1) Desktop holds lock -> Web challenger rejected while holder still holds
+      const desktopHolder = spawnReleasableHolder(dir, 'desktop');
+      const desktopClosed = track(desktopHolder.child);
+      const desktopPayload = await desktopHolder.acquired;
 
-    desktopHolder.kill();
-    await once(desktopHolder, 'exit');
+      const webChallenger = spawnLockWorker(dir, 'web', 100);
+      const webClosed = track(webChallenger);
+      let webOut = '';
+      webChallenger.stdout.on('data', (d) => { webOut += String(d); });
+      assert.equal(await webClosed, 2, `expected web challenger exit 2, out=${webOut}`);
+      assert.equal(rejectionFrom(webOut).holderPid, desktopPayload.pid);
 
-    // Clean up any killed lock so reverse test starts fresh
-    await rm(join(dir, 'server.lock'), { force: true });
+      // Holder must still own the on-disk lock after the challenger exited
+      const heldByDesktop = JSON.parse(await readFile(join(dir, 'server.lock'), 'utf8')) as { pid: number };
+      assert.equal(heldByDesktop.pid, desktopPayload.pid);
 
-    // 2) Web holds lock -> Desktop process rejected with exit code 2
-    const webHolder = spawnLockWorker(dir, 'web', 2500);
-    let webHolderOut = '';
-    webHolder.stdout.on('data', (d) => { webHolderOut += String(d); });
-    await new Promise<void>((resolveReady, rejectReady) => {
-      webHolder.stdout.on('data', () => {
-        if (webHolderOut.includes('ACQUIRED:')) resolveReady();
-      });
-      webHolder.once('exit', (code) => rejectReady(new Error(`web holder exited early: ${code}`)));
-    });
+      desktopHolder.child.stdin!.write('RELEASE\n');
+      assert.equal(await desktopClosed, 0);
+      await assert.rejects(readFile(join(dir, 'server.lock')), { code: 'ENOENT' });
 
-    const desktopChallenger = spawnLockWorker(dir, 'desktop', 100);
-    let desktopChallengerOut = '';
-    desktopChallenger.stdout.on('data', (d) => { desktopChallengerOut += String(d); });
-    const [desktopCode] = await once(desktopChallenger, 'exit');
-    assert.equal(desktopCode, 2);
-    assert.match(desktopChallengerOut, /REJECTED:/u);
+      // 2) Web holds lock -> Desktop challenger rejected while holder still holds
+      const webHolder = spawnReleasableHolder(dir, 'web');
+      const webHolderClosed = track(webHolder.child);
+      const webPayload = await webHolder.acquired;
 
-    webHolder.kill();
-    await once(webHolder, 'exit');
+      const desktopChallenger = spawnLockWorker(dir, 'desktop', 100);
+      const desktopChallengerClosed = track(desktopChallenger);
+      let desktopChallengerOut = '';
+      desktopChallenger.stdout.on('data', (d) => { desktopChallengerOut += String(d); });
+      assert.equal(await desktopChallengerClosed, 2, `expected desktop challenger exit 2, out=${desktopChallengerOut}`);
+      assert.equal(rejectionFrom(desktopChallengerOut).holderPid, webPayload.pid);
+
+      const heldByWeb = JSON.parse(await readFile(join(dir, 'server.lock'), 'utf8')) as { pid: number };
+      assert.equal(heldByWeb.pid, webPayload.pid);
+
+      webHolder.child.stdin!.write('RELEASE\n');
+      assert.equal(await webHolderClosed, 0);
+      await assert.rejects(readFile(join(dir, 'server.lock')), { code: 'ENOENT' });
+    } finally {
+      await Promise.all(tracked.map(({ child, closed }) => {
+        if (child.exitCode !== null || child.signalCode !== null) return closed;
+        child.kill();
+        return closed;
+      }));
+    }
   });
 });
 
@@ -175,35 +249,115 @@ test('6 concurrent processes racing to recover a stale lock yield exactly 1 winn
     }), 'utf8');
 
     const RACER_COUNT = 6;
-    const children = Array.from({ length: RACER_COUNT }, (_, idx) =>
-      spawnLockWorker(dir, idx % 2 === 0 ? 'desktop' : 'web', 6000),
-    );
-    const results = children.map((child) => {
+    const spawnBarrierRacer = (mode: 'desktop' | 'web') => {
+      const script = `
+        import { createInterface } from 'node:readline';
+        import { acquireDataDirectoryLock, DataDirectoryLockError } from ${JSON.stringify(lockModuleUrl)};
+        const rl = createInterface({ input: process.stdin });
+        const pendingLines = [];
+        const waiters = [];
+        rl.on('line', (line) => {
+          const trimmed = line.trim();
+          if (waiters.length) waiters.shift()(trimmed);
+          else pendingLines.push(trimmed);
+        });
+        const nextCommand = () => pendingLines.length
+          ? Promise.resolve(pendingLines.shift())
+          : new Promise((resolve) => waiters.push(resolve));
+
+        console.log('READY');
+        const go = await nextCommand();
+        if (go !== 'GO') { rl.close(); process.exit(1); }
+
+        try {
+          const lock = await acquireDataDirectoryLock(${JSON.stringify(dir)}, {
+            mode: ${JSON.stringify(mode)},
+            port: 55100 + Math.floor(Math.random() * 1000),
+            appVersion: '0.1.0',
+            schemaVersion: 1,
+          });
+          console.log('ACQUIRED:' + JSON.stringify({ pid: process.pid, token: lock.info.token, recovered: lock.recoveredStaleLock, reason: lock.staleRecoveryReason }));
+          const rel = await nextCommand();
+          rl.close();
+          await lock.release();
+          process.exit(rel === 'RELEASE' ? 0 : 1);
+        } catch (err) {
+          rl.close();
+          if (err instanceof DataDirectoryLockError) {
+            console.log('REJECTED:' + JSON.stringify({ pid: process.pid, code: err.code, holderPid: err.holder?.pid ?? null }));
+            process.exit(2);
+          }
+          console.error(err);
+          process.exit(1);
+        }
+      `;
+      const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+        windowsHide: true,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
       let stdout = '';
       let stderr = '';
-      child.stdout.on('data', (d) => { stdout += String(d); });
-      child.stderr.on('data', (d) => { stderr += String(d); });
-      const decided = new Promise<{ kind: 'acquired' | 'rejected' | 'error'; stdout: string; stderr: string; code: number | null }>((resolveDecided) => {
-        child.stdout.on('data', () => {
-          if (stdout.includes('ACQUIRED:')) {
-            resolveDecided({ kind: 'acquired', stdout, stderr, code: null });
+      let buffer = '';
+      let resolveReady!: () => void;
+      let rejectReady!: (err: Error) => void;
+      let outcomeSettled = false;
+      let resolveDecided!: (value: { kind: 'acquired' | 'rejected' | 'error'; line: string; stdout: string; stderr: string; code: number | null }) => void;
+      const ready = new Promise<void>((resolve, reject) => { resolveReady = resolve; rejectReady = reject; });
+      const decided = new Promise<{ kind: 'acquired' | 'rejected' | 'error'; line: string; stdout: string; stderr: string; code: number | null }>((resolve) => {
+        resolveDecided = resolve;
+      });
+      const exited = new Promise<number | null>((resolve) => {
+        child.once('error', (err) => {
+          rejectReady(err);
+          if (!outcomeSettled) {
+            outcomeSettled = true;
+            resolveDecided({ kind: 'error', line: '', stdout, stderr: stderr + String(err), code: null });
           }
+          resolve(null);
         });
         child.once('exit', (code) => {
-          if (stdout.includes('REJECTED:')) {
-            resolveDecided({ kind: 'rejected', stdout, stderr, code });
-          } else if (stdout.includes('ACQUIRED:')) {
-            resolveDecided({ kind: 'acquired', stdout, stderr, code });
-          } else {
-            resolveDecided({ kind: 'error', stdout, stderr, code });
+          if (!outcomeSettled) {
+            outcomeSettled = true;
+            const rejLine = stdout.split(/\r?\n/).find((l) => l.startsWith('REJECTED:')) ?? '';
+            const acqLine = stdout.split(/\r?\n/).find((l) => l.startsWith('ACQUIRED:')) ?? '';
+            if (rejLine) resolveDecided({ kind: 'rejected', line: rejLine, stdout, stderr, code });
+            else if (acqLine) resolveDecided({ kind: 'acquired', line: acqLine, stdout, stderr, code });
+            else resolveDecided({ kind: 'error', line: '', stdout, stderr, code });
           }
+          resolve(code);
         });
       });
-      return { child, decided };
-    });
+      child.stderr.on('data', (d) => { stderr += String(d); });
+      child.stdout.on('data', (d) => {
+        const chunk = String(d);
+        stdout += chunk;
+        buffer += chunk;
+        for (let nl = buffer.indexOf('\n'); nl !== -1; nl = buffer.indexOf('\n')) {
+          const line = buffer.slice(0, nl).trim();
+          buffer = buffer.slice(nl + 1);
+          if (line === 'READY') {
+            resolveReady();
+          } else if (line.startsWith('ACQUIRED:') && !outcomeSettled) {
+            outcomeSettled = true;
+            resolveDecided({ kind: 'acquired', line, stdout, stderr, code: null });
+          }
+        }
+      });
+      return { child, ready, decided, exited };
+    };
+
+    const racers = Array.from({ length: RACER_COUNT }, (_, idx) =>
+      spawnBarrierRacer(idx % 2 === 0 ? 'desktop' : 'web'),
+    );
 
     try {
-      const outcomes = await Promise.all(results.map((r) => r.decided));
+      // Phase 1: READY — wait until all 6 processes finished booting
+      await Promise.all(racers.map((r) => r.ready));
+      // Phase 2: GO — fire all 6 racers simultaneously
+      for (const r of racers) r.child.stdin.write('GO\n');
+      // Phase 3: Race outcomes — winner holds lock while all 5 challengers finish racing & exit(2)
+      const outcomes = await Promise.all(racers.map((r) => r.decided));
+      const winnerIdx = outcomes.findIndex((o) => o.kind === 'acquired');
       const winners = outcomes.filter((o) => o.kind === 'acquired');
       const rejected = outcomes.filter((o) => o.kind === 'rejected' && o.code === 2);
       const unexpected = outcomes.filter((o) => o.kind === 'error');
@@ -212,20 +366,24 @@ test('6 concurrent processes racing to recover a stale lock yield exactly 1 winn
       assert.equal(winners.length, 1, `expected exactly 1 simultaneous winner, got ${winners.length}: ${JSON.stringify(outcomes)}`);
       assert.equal(rejected.length, RACER_COUNT - 1, `expected ${RACER_COUNT - 1} rejections`);
 
-      // Verify server.lock on disk belongs to the single winner
-      const winnerPayload = JSON.parse(winners[0].stdout.trim().split('ACQUIRED:')[1]) as { pid: number; token: string };
+      // Verify server.lock on disk belongs to the single winner while it is still holding the lock
+      const winnerPayload = JSON.parse(winners[0].line.slice('ACQUIRED:'.length)) as { pid: number; token: string };
       const diskLock = JSON.parse(await readFile(join(dir, 'server.lock'), 'utf8')) as { pid: number; token: string };
       assert.equal(diskLock.pid, winnerPayload.pid);
       assert.equal(diskLock.token, winnerPayload.token);
 
       const backups = await readdir(join(dir, 'backups'));
       assert.ok(backups.some((name) => name.includes('stale-recovery')));
+
+      // Phase 4: RELEASE — allow winner to release lock cleanly and verify removal
+      racers[winnerIdx].child.stdin.write('RELEASE\n');
+      assert.equal(await racers[winnerIdx].exited, 0);
+      await assert.rejects(readFile(join(dir, 'server.lock')), { code: 'ENOENT' });
     } finally {
-      await Promise.all(children.map((c) => {
-        if (c.exitCode !== null || c.signalCode !== null) return Promise.resolve();
-        const exited = once(c, 'exit').catch(() => undefined);
-        c.kill();
-        return exited;
+      await Promise.all(racers.map(({ child, exited }) => {
+        if (child.exitCode !== null || child.signalCode !== null) return exited.catch(() => undefined);
+        child.kill();
+        return exited.catch(() => undefined);
       }));
     }
   });
@@ -328,12 +486,12 @@ test('PID reuse detection recovers lock when OS reassigns stale PID to a differe
   });
 });
 
-test('new desktop/web detects pre-Stage-1 legacy web server lacking server.lock on same data directory, without false positives', { timeout: 20_000 }, async () => {
+test('new desktop/web detects legacy web server lacking server.lock on same data directory, without false positives', { timeout: 20_000 }, async () => {
   await withTempDir(async (dir) => {
     const store = createStore(dir);
     const snap = await store.load();
 
-    // Simulate pre-Stage-1 legacy Q web server: serves GET /api/workspace (same data dir), NO server.lock, NO /api/runtime/health
+    // Simulate legacy Q web server: serves GET /api/workspace (same data dir), NO server.lock, NO /api/runtime/health
     const legacyServer = createServer((req, res) => {
       if (req.url === '/api/workspace') {
         res.writeHead(200, { 'Content-Type': 'application/json', Connection: 'close' });

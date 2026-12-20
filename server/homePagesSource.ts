@@ -4,7 +4,7 @@ import { promisify } from 'node:util';
 import { AppError } from './filesystem.ts';
 import { readResponseBody } from './responseBody.ts';
 
-// Desktop Obsidian exposes requestUrl. The browser edition keeps that bridge scoped to known providers.
+// Public-source and weather requests are restricted to explicit provider hosts.
 const publisherHosts = new Set(['www.qstheory.cn', 'qstheory.cn', 'zjnews.zjol.com.cn']);
 const hosts = new Set([
   ...publisherHosts, 'api.open-meteo.com', 'geocoding-api.open-meteo.com',

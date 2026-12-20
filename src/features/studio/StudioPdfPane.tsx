@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react';
 import { getDocument, GlobalWorkerOptions, TextLayer } from 'pdfjs-dist';
-import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from 'pdfjs-dist';
+import type { PDFDocumentLoadingTask, PDFDocumentProxy, PDFPageProxy, RenderTask } from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { ChevronLeft, ChevronRight, Crop, ZoomIn, ZoomOut } from 'lucide-react';
 import type { FileLocation } from '../../../shared/actions.ts';
@@ -27,6 +27,8 @@ function releaseCanvas(canvas: HTMLCanvasElement) {
   canvas.width = 0;
   canvas.height = 0;
 }
+
+type PageTextContent = Awaited<ReturnType<PDFPageProxy['getTextContent']>>;
 
 function cardPreviewText(card: StudioCard): string {
   if (card.kind === 'note') return card.noteText?.trim() || '（空便签）';
@@ -64,9 +66,14 @@ export function StudioPdfPane({
   const [zoom, setZoom] = useState(sessionState?.zoom ?? 1.1);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(''), 4000);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
   const [cropping, setCropping] = useState(false);
   const [cropBox, setCropBox] = useState<LocalBox | null>(null);
-  const [pageTextCache, setPageTextCache] = useState('');
+  const [pageTextCache, setPageTextCache] = useState<{ pdf: PDFDocumentProxy; number: number; text: string } | null>(null);
   const [rendered, setRendered] = useState<{ number: number; zoom: number; width: number; height: number }>();
 
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -74,18 +81,25 @@ export function StudioPdfPane({
   const canvasHost = useRef<HTMLDivElement>(null);
   const textHost = useRef<HTMLDivElement>(null);
   const displayedCanvas = useRef<HTMLCanvasElement | undefined>(undefined);
+  const pageTextRef = useRef<{ pdf: PDFDocumentProxy; number: number; content: PageTextContent } | null>(null);
   const cropDrag = useRef<{ startX: number; startY: number; pointerId: number } | null>(null);
+  const cropGeneration = useRef(0);
   const scrollTopRef = useRef<number>(sessionState?.scrollTop ?? 0);
   const restoredScrollRef = useRef(false);
-  const initialSessionRef = useRef(sessionState);
-  initialSessionRef.current = sessionState;
+  const latestSessionRef = useRef(sessionState);
+  latestSessionRef.current = sessionState;
   const onSessionRef = useRef(onSessionChange);
   onSessionRef.current = onSessionChange;
 
   const number = pdf ? Math.max(1, Math.min(pdf.numPages, page)) : 1;
+  // Selections may only start once the displayed canvas matches the target page/zoom of the current document.
+  const ready = !!pdf && !!rendered && rendered.number === number && rendered.zoom === zoom;
+  const shownPageText = ready && pageTextCache && pageTextCache.pdf === pdf && pageTextCache.number === number
+    ? pageTextCache.text
+    : '';
 
   useEffect(() => {
-    const saved = initialSessionRef.current;
+    const saved = latestSessionRef.current;
     setPage(saved?.page ?? initialPage ?? 1);
     setZoom(saved?.zoom ?? 1.1);
     scrollTopRef.current = saved?.scrollTop ?? 0;
@@ -98,10 +112,11 @@ export function StudioPdfPane({
 
   useEffect(() => {
     if (!rendered || restoredScrollRef.current || scrollTopRef.current <= 0) return;
-    restoredScrollRef.current = true;
-    window.requestAnimationFrame(() => {
+    const raf = window.requestAnimationFrame(() => {
+      restoredScrollRef.current = true;
       if (scrollRef.current) scrollRef.current.scrollTop = scrollTopRef.current;
     });
+    return () => window.cancelAnimationFrame(raf);
   }, [rendered]);
 
   useImperativeHandle(handleRef, () => ({
@@ -138,7 +153,19 @@ export function StudioPdfPane({
   useEffect(() => () => {
     if (displayedCanvas.current) releaseCanvas(displayedCanvas.current);
     displayedCanvas.current = undefined;
+    pageTextRef.current = null;
+    setRendered(undefined);
   }, [pdf]);
+
+  useEffect(() => {
+    cropDrag.current = null;
+    setCropBox(null);
+  }, [pdf, number, zoom]);
+
+  // Invalidate in-flight crop requests synchronously, before a new page/zoom can keep showing the old canvas.
+  useLayoutEffect(() => () => {
+    cropGeneration.current += 1;
+  }, [pdf, number, zoom]);
 
   useEffect(() => {
     if (!cropping) return;
@@ -162,6 +189,12 @@ export function StudioPdfPane({
     const tHost = textHost.current;
     if (!pdf || !host || !tHost) return;
     setError('');
+    const cachedText = pageTextRef.current;
+    const reusableText = cachedText && cachedText.pdf === pdf && cachedText.number === number
+      ? cachedText.content
+      : undefined;
+    // Only the current page of the current document may stay cached.
+    if (!reusableText) pageTextRef.current = null;
 
     void pdf.getPage(number).then(async (entry) => {
       if (done) return;
@@ -185,26 +218,29 @@ export function StudioPdfPane({
         await renderTask.promise;
         if (done) return;
 
-        const prev = displayedCanvas.current;
-        host.replaceChildren(canvas);
-        displayedCanvas.current = canvas;
-        if (prev) releaseCanvas(prev);
-        setRendered({ number, zoom, width: cssWidth, height: cssHeight });
-
-        const textContent = await entry.getTextContent();
-        if (done) return;
-        const plain = textContent.items.map((item) => ('str' in item ? item.str : '')).join(' ').trim();
-        setPageTextCache(plain.slice(0, 2600));
-
         const layerEl = document.createElement('div');
         layerEl.className = 'textLayer';
         layerEl.style.setProperty('--total-scale-factor', String(viewport.scale));
         layerEl.style.width = `${cssWidth}px`;
         layerEl.style.height = `${cssHeight}px`;
+        const prev = displayedCanvas.current;
+        host.replaceChildren(canvas);
+        // Swap the text host together with the canvas so a stale layer never overlays the new page/zoom.
+        tHost.replaceChildren(layerEl);
+        displayedCanvas.current = canvas;
+        if (prev) releaseCanvas(prev);
+        setRendered({ number, zoom, width: cssWidth, height: cssHeight });
+
+        const textContent = reusableText ?? await entry.getTextContent();
+        if (done) return;
+        pageTextRef.current = { pdf, number, content: textContent };
+        const plain = textContent.items.map((item) => ('str' in item ? item.str : '')).join(' ').trim();
+        setPageTextCache({ pdf, number, text: plain.slice(0, 2600) });
+
+        // Render inside the attached container; a detached TextLayer can mis-measure text.
         textLayer = new TextLayer({ textContentSource: textContent, container: layerEl, viewport });
         await textLayer.render();
         if (done) return;
-        tHost.replaceChildren(layerEl);
         // Ask PDF.js for metadata only. Never allocate offscreen page canvases.
         if (typeof window.requestIdleCallback === 'function' && !document.hidden) {
           prefetch = requestIdleCallback(() => {
@@ -253,17 +289,22 @@ export function StudioPdfPane({
     const canvas = displayedCanvas.current;
     setCropBox(null);
     setCropping(false);
-    if (!stage || !canvas) return;
+    if (!stage || !canvas || !ready) return;
+    const pageNumber = number;
+    const contextSnippet = shownPageText;
     const rect = stage.getBoundingClientRect();
     const mapped = mapBoxToCanvasPixels(box, rect.width, rect.height, canvas.width, canvas.height);
     if (!mapped) {
       setNotice('框选区域太小，已取消。');
       return;
     }
+    const generation = cropGeneration.current;
+    let cropped: HTMLCanvasElement | undefined;
     try {
-      const cropped = cropCanvasRegion(canvas, mapped);
+      cropped = cropCanvasRegion(canvas, mapped);
       const dataUrl = await prepareImage(cropped);
-      releaseCanvas(cropped);
+      // Async prep may outlive a page/zoom/document swap; only report if the same generation and canvas are still current.
+      if (cropGeneration.current !== generation || displayedCanvas.current !== canvas) return;
       setNotice('');
       onSelectAsk({
         rect: anchorViewportRect,
@@ -273,14 +314,17 @@ export function StudioPdfPane({
           rootId: location.rootId,
           path: location.path,
           title: title.slice(0, 180),
-          page: number,
-          quote: `第 ${number} 页框选区域`,
-          contextSnippet: pageTextCache,
+          page: pageNumber,
+          quote: `第 ${pageNumber} 页框选区域`,
+          contextSnippet,
           rect: mapped.norm,
         },
       });
     } catch (err) {
+      if (cropGeneration.current !== generation) return;
       setNotice(message(err));
+    } finally {
+      if (cropped) releaseCanvas(cropped);
     }
   }
 
@@ -306,10 +350,11 @@ export function StudioPdfPane({
           </button>
           <button
             type="button"
-            className={cropping ? 'primary' : 'quiet-button'}
+            className={cropping ? 'quiet-button is-active-toggle' : 'quiet-button'}
             aria-pressed={cropping}
             disabled={!pdf}
             onClick={() => {
+              setNotice('');
               setCropping((v) => !v);
               setCropBox(null);
             }}
@@ -319,8 +364,8 @@ export function StudioPdfPane({
         </div>
       </div>
 
-      {cropping && <div className="studio-doc-banner">在下方 PDF 上拖动框选公式或图表，松开后选择提问模板（Esc 取消）。</div>}
-      {notice && <div className="studio-doc-banner" role="status">{notice}</div>}
+      {cropping && !notice && <div className="studio-doc-banner studio-crop-hint">在下方 PDF 上拖动框选公式或图表，松开后选择提问模板（Esc 取消）。</div>}
+      {notice && <div className="studio-doc-banner studio-crop-hint" role="status">{notice}</div>}
       {error && <div className="studio-doc-banner is-error" role="alert">{error}</div>}
       {!pdf && !error && <p className="studio-doc-empty">正在加载 PDF…</p>}
 
@@ -338,7 +383,7 @@ export function StudioPdfPane({
             className="pdf-page-stage"
             style={rendered ? { width: `${rendered.width}px`, height: `${rendered.height}px` } : undefined}
             onMouseUp={() => {
-              if (cropping) return;
+              if (cropping || !ready) return;
               const sel = window.getSelection();
               const extracted = extractSelectionWithTex(sel, textHost.current);
               if (!extracted || !stageRef.current) return;
@@ -356,14 +401,14 @@ export function StudioPdfPane({
                   title: title.slice(0, 180),
                   page: number,
                   quote: extracted.text.slice(0, 3500),
-                  contextSnippet: pageTextCache || extracted.text.slice(0, 2000),
+                  contextSnippet: shownPageText || extracted.text.slice(0, 2000),
                   rect: { x: Number(x.toFixed(4)), y: Number(y.toFixed(4)), w: Number(w.toFixed(4)), h: Number(h.toFixed(4)) },
                 },
               });
             }}
           >
             <div ref={canvasHost} className="pdf-canvas-host" />
-            <div ref={textHost} className="pdf-text-host" hidden={cropping} />
+            <div ref={textHost} className="pdf-text-host" hidden={cropping} style={ready ? undefined : { pointerEvents: 'none' }} />
 
             {/* Persistent colored PDF highlight boxes for every anchored card on this page */}
             {pageHighlights.map((card) => {
@@ -395,7 +440,7 @@ export function StudioPdfPane({
                 role="application"
                 aria-label="框选 PDF 区域提问"
                 onPointerDown={(event) => {
-                  if (event.button !== 0 || !stageRef.current) return;
+                  if (event.button !== 0 || !ready || !stageRef.current) return;
                   event.preventDefault();
                   event.currentTarget.setPointerCapture(event.pointerId);
                   const rect = stageRef.current.getBoundingClientRect();

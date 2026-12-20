@@ -47,7 +47,7 @@ function normalizeUrlForComparison(rawUrl) {
  * Manages up to MAX_WEB_INSTANCES (2) isolated third-party WebContentsViews inside
  * Q's main BaseWindow for StudyStudio's StudioWebPane reading surface.
  *
- * Stage 2.3 generic web & video architecture:
+ * Embedded web and video behavior:
  * - Multi-frame (`framesInSubtree`) HTML5 `<video>` probing across main pages and embedded iframes.
  * - Deterministic multi-video active-player ranking (playing > audible > visible viewport area > progress).
  * - Honest capability reporting & graceful degradation (`full`, `read-only`, `iframe-unloaded`, `unavailable`);
@@ -80,6 +80,8 @@ function createStudyWebManager({
   let activeKey = null;
   let currentBounds = { x: 0, y: 0, width: 0, height: 0 };
   let visible = false;
+  let frameSequence = 0;
+  let pendingFrame = null;
   let frozen = false;
   let fullscreenKey = null;
   let cropSession = null; // { key, wasPlaying, mediaCapability }
@@ -381,7 +383,7 @@ function createStudyWebManager({
 
     const wc = view.webContents;
 
-    // Navigation & redirect security boundary (reusing Stage 1 security.cjs)
+    // Navigation and redirects share the shell's URL security boundary.
     wc.on('will-navigate', (event, url) => {
       if (!isAllowedUrl(url)) {
         event.preventDefault();
@@ -399,6 +401,7 @@ function createStudyWebManager({
       return { action: 'deny' };
     });
 
+    let selectionRevision = 0;
     // Forward global LearningSpace shortcuts (Ctrl+K, non-fullscreen Esc) to shellView
     wc.on('before-input-event', (event, input) => {
       if (input.type !== 'keyDown') return;
@@ -409,18 +412,21 @@ function createStudyWebManager({
         shellView.webContents.focus();
         emit({ type: 'shortcut', key: 'Ctrl+K', viewKey: key });
       } else if (input.key === 'Escape' && fullscreenKey !== key) {
+        selectionRevision++;
+        entry.hasActiveSelection = false;
         emit({ type: 'shortcut', key: 'Escape', viewKey: key });
       }
     });
 
     // Native main-process mouse & keyboard selection hook for zero-preload web text selection ask
     const scheduleSelectionProbe = (delayMs = 70) => {
+      const revision = ++selectionRevision;
       if (entry.selectionTimer) clearTimeout(entry.selectionTimer);
       entry.selectionTimer = setTimeout(() => {
         entry.selectionTimer = null;
-        if (activeKey !== key || !visible || frozen || !isViewUsable(entry)) return;
+        if (revision !== selectionRevision || activeKey !== key || !visible || frozen || cropSession || !isViewUsable(entry)) return;
         void probeSelection(entry, () => currentBounds).then((sel) => {
-          if (!sel || activeKey !== key || !visible || frozen) return;
+          if (!sel || revision !== selectionRevision || activeKey !== key || !visible || frozen || cropSession) return;
           entry.hasActiveSelection = true;
           emit({ type: 'selection', ...sel });
         });
@@ -429,7 +435,8 @@ function createStudyWebManager({
 
     wc.on('input-event', (_event, inputEvent) => {
       if (!inputEvent || activeKey !== key || !visible || frozen) return;
-      if (inputEvent.type === 'mouseDown') {
+      if (inputEvent.type === 'mouseDown' || inputEvent.type === 'mouseWheel') {
+        selectionRevision++;
         if (entry.selectionTimer) {
           clearTimeout(entry.selectionTimer);
           entry.selectionTimer = null;
@@ -474,6 +481,9 @@ function createStudyWebManager({
     };
 
     wc.on('did-start-loading', () => {
+      selectionRevision++;
+      if (activeKey === key && entry.hasActiveSelection) emit({ type: 'selection-cleared', key });
+      entry.hasActiveSelection = false;
       entry.loading = true;
       entry.cleanCssKey = null;
       entry.cleanCssProfile = null;
@@ -655,6 +665,7 @@ function createStudyWebManager({
 
     activeKey = key;
     visible = true;
+    pendingFrame = null;
     frozen = false;
     cropSession = null;
     syncActiveBounds();
@@ -685,6 +696,7 @@ function createStudyWebManager({
       return null;
     }
     visible = false;
+    pendingFrame = null;
     frozen = false;
     cropSession = null;
     let snapshot = null;
@@ -700,21 +712,38 @@ function createStudyWebManager({
     return snapshot;
   }
 
-  async function freezeFrameImpl() {
+  // The shell paints the replacement underneath the native view before acknowledging it.
+  function presentFrame(id) {
+    if (!pendingFrame || pendingFrame.id !== id || pendingFrame.key !== activeKey || !visible) return false;
+    const entry = pool.get(activeKey);
+    if (!isViewUsable(entry)) return false;
+    pendingFrame = null;
+    frozen = true;
+    entry.view.setVisible(false);
+    focusShellView();
+    return true;
+  }
+
+  function stageFrame(defer) {
+    const id = ++frameSequence;
+    pendingFrame = { id, key: activeKey };
+    if (!defer) presentFrame(id);
+    return id;
+  }
+
+  async function freezeFrameImpl(defer) {
     if (!activeKey) return { dataUrl: null, state: null };
     const entry = pool.get(activeKey);
     if (!entry || !isViewUsable(entry)) return { dataUrl: null, state: null };
     await probeMediaState(entry, false);
     const state = snapshotEntryState(entry);
     const dataUrl = await capture.captureViewPngDataUrl(entry);
-    frozen = true;
-    entry.view.setVisible(false);
-    focusShellView();
-    return { dataUrl, state };
+    return { dataUrl, state, frameId: stageFrame(defer && Boolean(dataUrl)) };
   }
 
   function unfreezeImpl() {
     if (cropSession) return false;
+    pendingFrame = null;
     frozen = false;
     syncActiveBounds();
     return true;
@@ -725,7 +754,7 @@ function createStudyWebManager({
    * Pauses the active video (across mainFrame or iframe) if controllable, records honest capability
    * & whether it was playing, captures 1 memory-only PNG frame, and hides the native view.
    */
-  async function beginCropImpl() {
+  async function beginCropImpl(defer) {
     if (!activeKey) {
       return { dataUrl: null, state: null, hasVideo: false, wasPlaying: false, paused: true, pauseFailed: false, mediaCapability: 'unavailable' };
     }
@@ -748,10 +777,8 @@ function createStudyWebManager({
       pauseFailed,
       mediaCapability: media.mediaCapability,
     };
-    frozen = true;
-    entry.view.setVisible(false);
-    focusShellView();
     return {
+      frameId: dataUrl ? stageFrame(defer) : null,
       dataUrl,
       bounds: { ...currentBounds },
       state,
@@ -771,6 +798,7 @@ function createStudyWebManager({
     const prevCrop = cropSession;
     cropSession = null;
     if (!keepFrozen) {
+      pendingFrame = null;
       frozen = false;
       syncActiveBounds();
     }
@@ -819,6 +847,7 @@ function createStudyWebManager({
       await attachImpl({ key: targetKey, url: entry.url });
     }
     cropSession = null;
+    pendingFrame = null;
     frozen = false;
     visible = true;
     syncActiveBounds();
@@ -943,18 +972,22 @@ function createStudyWebManager({
     const entry = pool.get(activeKey);
     if (!entry || !isViewUsable(entry)) return null;
     await probeMediaState(entry, false);
-    return probeSelection(entry, () => currentBounds);
+    const selection = await probeSelection(entry, () => currentBounds);
+    entry.hasActiveSelection = Boolean(selection);
+    return selection;
   }
 
   async function clearSelectionImpl() {
     if (!activeKey) return false;
     const entry = pool.get(activeKey);
     if (!entry || !isViewUsable(entry)) return false;
+    entry.hasActiveSelection = false;
     return clearSelectionInPage(entry);
   }
 
   async function releaseAllImpl({ clearCheckpoints = false } = {}) {
     visible = false;
+    pendingFrame = null;
     frozen = false;
     cropSession = null;
     const keys = [...pool.keys()];
@@ -995,9 +1028,10 @@ function createStudyWebManager({
 
   const attach = (payload) => enqueue(() => attachImpl(payload));
   const hide = (opts) => enqueue(() => hideImpl(opts));
-  const freezeFrame = () => enqueue(() => freezeFrameImpl());
+  const freezeFrame = (defer = false) => enqueue(() => freezeFrameImpl(defer));
+  const frameReady = (id) => enqueue(() => presentFrame(id));
   const unfreeze = () => enqueue(() => unfreezeImpl());
-  const beginCrop = () => enqueue(() => beginCropImpl());
+  const beginCrop = (defer = false) => enqueue(() => beginCropImpl(defer));
   const endCrop = (opts) => enqueue(() => endCropImpl(opts));
   const locate = (opts) => enqueue(() => locateImpl(opts));
   const setCleanMode = (enabled) => enqueue(() => setCleanModeImpl(enabled));
@@ -1011,6 +1045,7 @@ function createStudyWebManager({
     updateBounds,
     hide,
     freezeFrame,
+    frameReady,
     unfreeze,
     beginCrop,
     endCrop,
@@ -1041,8 +1076,6 @@ function createStudyWebManager({
 module.exports = {
   MAX_WEB_INSTANCES,
   CDP_SCREENSHOT_POLICY,
-  sanitizeBounds,
   extractEpisodeFromUrl,
-  normalizeUrlForComparison,
   createStudyWebManager,
 };

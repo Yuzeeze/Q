@@ -1,8 +1,6 @@
 .ai-slot:not([hidden]){display:contents}
-.ai-slot[hidden],.q-dock[hidden]{display:none}
+.ai-slot[hidden]{display:none}
 .q-assistant{display:flex;flex-direction:column;gap:11px;min-width:0;color:var(--text);background:var(--surface-glass-strong);backdrop-filter:var(--blur-glass);border:1px solid var(--border-glass);padding:16px;border-radius:22px;box-shadow:0 12px 44px #162b4517;font-size:14px;line-height:1.6;overflow:auto;overscroll-behavior:contain}
-.q-dock{position:fixed;inset:78px 18px 18px auto;z-index:58;width:min(415px,calc(100vw - 36px))}
-.q-dock .q-assistant{height:100%}
 .q-assistant header,.q-options,.q-account,.q-providers{display:flex;align-items:center;gap:8px}
 .q-assistant header strong{font-size:16px}
 .q-assistant :is(header,.q-options)>button:last-child,.q-account button{margin-left:auto}
@@ -29,7 +27,7 @@
 .q-compose textarea,.q-compose select{background:none;border:0;box-shadow:none;width:100%;min-width:0;padding:5px;color:var(--text);font-size:14px}
 .q-compose textarea{resize:vertical;max-height:25vh;line-height:1.55}
 .q-compose:focus-within{border-color:var(--accent)}
-.q-question,.q-partial{white-space:pre-wrap}
+.q-question{white-space:pre-wrap}
 .q-question{background:var(--accent-soft);margin:16px 0 12px auto;border-radius:16px 16px 4px 16px;max-width:90%;width:fit-content;padding:10px 14px}
 .q-answer{min-width:0;max-width:100%}
 .q-answer .markdown-preview{padding:0;border:0;background:none;max-height:none;font-size:14px;min-width:0;max-width:100%}
@@ -39,26 +37,16 @@
 .reader-dialog:has(.ai-slot:not([hidden]))>.dialog-header{grid-column:1/-1;margin-bottom:0}
 .reader-dialog:has(.ai-slot:not([hidden]))>.file-viewer{overflow:auto;align-content:start;padding:4px}
 .q-split-handle{position:relative;cursor:col-resize;touch-action:none;display:flex;align-items:center;justify-content:center;outline:none;user-select:none}
-.q-split-dock{position:absolute;left:-12px;top:16px;bottom:16px;width:14px;z-index:2}
 .q-split-reader{width:10px;align-self:stretch;margin-block:8px}
 .q-split-grip{width:3px;height:44px;border-radius:99px;background:color-mix(in srgb,var(--border-strong,var(--border)) 82%,transparent);transition:background-color .16s ease,height .16s ease,width .16s ease}
 .q-split-handle:hover .q-split-grip,.q-split-handle:focus-visible .q-split-grip,.q-split-handle[data-dragging="true"] .q-split-grip{width:4px;height:68px;background:var(--accent)}
 .q-split-handle:focus-visible{border-radius:8px;box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 45%,transparent)}
-@media(max-width:999px){
-.q-split-dock{display:none}
-}
 @media(max-width:820px){
 .reader-dialog:has(.ai-slot:not([hidden]))[open]{grid-template-columns:100%;grid-template-rows:auto minmax(100px,1fr) minmax(0,55%);gap:10px}
 .q-split-reader{display:none}
-.q-dock{inset:65px 8px 8px;width:auto}
 .q-assistant{padding:10px;gap:6px}
 }
 
-@media(min-width:1000px){
-.workbench:has(>.q-dock:not([hidden])){--chat-width:clamp(352px,29vw,510px)}
-.workbench:has(>.q-dock:not([hidden]))>.shell{margin-right:calc(var(--chat-width) + 20px);width:auto;align-self:stretch}
-.workbench>.q-dock{width:var(--chat-width);right:14px;bottom:14px}
-}
 .q-assistant .q-options button{flex-shrink:0;white-space:nowrap;padding-inline:7px;gap:3px}
 .q-compose .q-options{gap:4px;flex-wrap:wrap}
 .q-compose select{flex:1;width:0}

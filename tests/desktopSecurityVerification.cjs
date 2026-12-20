@@ -27,7 +27,7 @@ async function runDesktopSecurityVerification(context) {
 
   const outDir = process.env.MLW_STAGE1_REPORT_DIR
     ? path.resolve(process.env.MLW_STAGE1_REPORT_DIR)
-    : path.join(projectRoot, 'spike', 'stage1-verify-results');
+    : path.join(projectRoot, 'test-results', 'desktop-security');
   fs.mkdirSync(outDir, { recursive: true });
 
   const shellState = await shellView.webContents.executeJavaScript(`(async () => {
@@ -74,7 +74,7 @@ async function runDesktopSecurityVerification(context) {
   const externalProxy = await webSession.resolveProxy('https://www.coursera.org/');
   const bilibiliProxy = await webSession.resolveProxy('https://www.bilibili.com/');
 
-  // Stage 1.1 Proof A: Redirect token leak check (trustedOrigin /api -> external HTTP receiver)
+  // Redirects must not leak the trusted-origin token to an external receiver.
   let externalReceivedToken = null;
   let externalHitCount = 0;
   const sinkServer = http.createServer((req, res) => {
@@ -99,7 +99,7 @@ async function runDesktopSecurityVerification(context) {
   sinkServer.closeAllConnections?.();
   await new Promise((resolveClose) => sinkServer.close(resolveClose));
 
-  // Stage 1.1 Proof B: Subframe inside trusted shellView CANNOT obtain X-MLW-Token
+  // Subframes in the trusted shell must not obtain X-MLW-Token.
   const subframeProbeResult = await shellView.webContents.executeJavaScript(`(async () => {
     const iframe = document.createElement('iframe');
     iframe.src = '/plugin-runtime';
@@ -219,7 +219,7 @@ async function runDesktopSecurityVerification(context) {
   let dpapiExistingCopyChecked = false;
   let dpapiExistingCopyStatus = null;
   if (process.platform === 'win32') {
-    const sampleSecret = 'q-stage1-dpapi-verify-' + Date.now();
+    const sampleSecret = 'q-desktop-security-dpapi-verify-' + Date.now();
     const cipher = await transformKey(sampleSecret, 'protect');
     const plain = await transformKey(cipher, 'unprotect');
     dpapiRoundtripOk = plain === sampleSecret;

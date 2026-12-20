@@ -1,12 +1,12 @@
 import { constants } from 'node:fs';
-import { lstat, open, opendir, realpath } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { lstat, open, opendir } from 'node:fs/promises';
+import { basename } from 'node:path';
 import { relativePathSchema } from '../shared/actions.ts';
 import { fileKind, MAX_NOTE_BYTES } from '../shared/files.ts';
 import type { FileKind, RootGrant } from '../shared/files.ts';
 import { AppError, hasCode } from './filesystem.ts';
 import type { RootStore } from './roots.ts';
-import { inside } from './roots.ts';
+import { checkPath } from './resources.ts';
 
 const MAX_INDEX_FILES = 2_000;
 const MAX_INSPECTED_ENTRIES = 20_000;
@@ -89,38 +89,6 @@ function estimateDocumentWeight(doc: IndexedDocument): number {
     // Include the original text, its lowercase copy, and the arrays built from it.
     + 4 * doc.lowerText.length + 32 * doc.lines.length
     + doc.headings.reduce((sum, heading) => sum + 96 + 2 * (heading.text.length + heading.lower.length), 0);
-}
-
-async function checkAuthorizedPath(root: string, relPath: string, directory = false): Promise<string> {
-  if (!relPath && directory) return root;
-  if (!relativePathSchema.safeParse(relPath).success) {
-    throw new AppError(400, 'invalid_file', '路径无效。');
-  }
-  let current = root;
-  const pieces = relPath.split('/');
-  try {
-    for (const [index, piece] of pieces.entries()) {
-      current = join(current, piece);
-      const info = await lstat(current);
-      if (info.isSymbolicLink()) {
-        throw new AppError(403, 'symlink_denied', '不支持符号链接或目录联接。');
-      }
-      const expectDir = directory || index < pieces.length - 1;
-      if (expectDir ? !info.isDirectory() : !info.isFile() || info.nlink > 1) {
-        throw new AppError(400, 'invalid_file', '文件类型无效。');
-      }
-    }
-    const canonical = await realpath(current);
-    if (!inside(root, canonical)) {
-      throw new AppError(403, 'path_escape', '路径越界。');
-    }
-    return canonical;
-  } catch (error) {
-    if (hasCode(error, 'ENOENT') || hasCode(error, 'ENOTDIR')) {
-      throw new AppError(404, 'file_missing', '文件不存在。');
-    }
-    throw error;
-  }
 }
 
 async function readBoundedMarkdown(path: string, limit: number): Promise<Buffer | null> {
@@ -359,7 +327,7 @@ export function createSearchIndexService(
 
         if (entry.isDirectory()) {
           try {
-            const childDir = await checkAuthorizedPath(root.directory, relPath, true);
+            const childDir = await checkPath(root.directory, relPath, true);
             await walk(childDir, relPath, depth + 1);
           } catch (error) {
             if (error instanceof AppError && [400, 403, 404].includes(error.status)) continue;
@@ -378,7 +346,7 @@ export function createSearchIndexService(
         if (!kind) continue;
 
         try {
-          const canonical = await checkAuthorizedPath(root.directory, relPath, false);
+          const canonical = await checkPath(root.directory, relPath, false);
           const info = await lstat(canonical);
           if (!info.isFile() || info.isSymbolicLink() || info.nlink > 1) continue;
 
@@ -437,7 +405,7 @@ export function createSearchIndexService(
       }
     }
 
-    const rootDir = await checkAuthorizedPath(root.directory, '', true);
+    const rootDir = await checkPath(root.directory, '', true);
     await walk(rootDir, '', 0);
 
     const cached: RootIndexCache = {

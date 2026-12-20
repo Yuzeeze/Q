@@ -27,7 +27,7 @@ const electronSecurity = require('../electron/security.cjs') as {
 };
 
 async function withTempDir(fn: (dir: string) => Promise<void>) {
-  const dir = await mkdtemp(join(tmpdir(), 'mlw-stage1-'));
+  const dir = await mkdtemp(join(tmpdir(), 'mlw-desktop-security-'));
   try {
     await fn(dir);
   } finally {
@@ -209,6 +209,7 @@ test('platform adapter detects desktop/web/pages modes and blocks unsafe externa
   assert.equal(sanitizeExternalUrl('https://www.coursera.org/learn/c'), 'https://www.coursera.org/learn/c');
 
   const openedDesktop: string[] = [];
+  let desktopCloseRequests = 0;
   const desktopAdapter = createPlatformAdapter({
     envMode: 'production',
     bridge: {
@@ -218,12 +219,15 @@ test('platform adapter detects desktop/web/pages modes and blocks unsafe externa
       getRuntimeInfo: async () => ({
         mode: 'desktop', electronVersion: '45.7.0', chromiumVersion: '156.0.0.0', nodeVersion: '24.23.0', appVersion: '0.1.0',
       }),
+      closeWindow: async () => { desktopCloseRequests++; return true; },
     },
   });
   assert.equal(desktopAdapter.mode, 'desktop');
   assert.equal(await desktopAdapter.openExternal('javascript:alert(1)'), false);
   assert.equal(await desktopAdapter.openExternal('https://www.bilibili.com/'), true);
   assert.deepEqual(openedDesktop, ['https://www.bilibili.com/']);
+  assert.equal(await desktopAdapter.closeWindow(), true);
+  assert.equal(desktopCloseRequests, 1);
 
   const openedWeb: string[] = [];
   const webAdapter = createPlatformAdapter({
@@ -234,6 +238,7 @@ test('platform adapter detects desktop/web/pages modes and blocks unsafe externa
   assert.equal(webAdapter.mode, 'web');
   assert.equal(await webAdapter.openExternal('https://example.com'), true);
   assert.deepEqual(openedWeb, ['https://example.com/']);
+  assert.equal(await webAdapter.closeWindow(), false);
 
   const pagesAdapter = createPlatformAdapter({ envMode: 'pages', bridge: undefined });
   assert.equal(pagesAdapter.mode, 'pages');

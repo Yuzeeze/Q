@@ -63,7 +63,7 @@ export function normalizeQWeatherHost(raw: string): string {
   return withoutTrailingDot;
 }
 
-export function validateQWeatherApiKey(raw: string): string {
+function validateQWeatherApiKey(raw: string): string {
   if (typeof raw !== 'string') {
     throw new AppError(400, 'invalid_qweather_key', '和风天气 API Key 无效。');
   }

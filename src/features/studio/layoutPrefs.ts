@@ -9,7 +9,7 @@ export interface SceneLayoutPref {
 
 export type StudioLayoutPrefsMap = Partial<Record<StudioReadingScene, SceneLayoutPref>>;
 
-export const STUDIO_LAYOUT_PREFS_STORAGE_KEY = 'q.studio.layoutPrefs.v1';
+const STUDIO_LAYOUT_PREFS_STORAGE_KEY = 'q.studio.layoutPrefs.v1';
 
 const VIDEO_URL_PATTERNS = [
   /(?:^|\.)bilibili\.com\/(?:video|bangumi|cheese)\//i,
@@ -36,7 +36,7 @@ export function classifyReadingScene(doc?: { kind: 'markdown' | 'pdf' | 'web'; u
   return 'web';
 }
 
-export function clampLayoutForViewport(
+function clampLayoutForViewport(
   layout: SceneLayoutPref,
   viewportWidth: number,
 ): SceneLayoutPref {

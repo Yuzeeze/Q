@@ -22,6 +22,9 @@ const MarkdownPreview = memo(function MarkdownPreview({ text, enableMath = true,
       const resolved = src && resolveImageSrc?.(src);
       return resolved ? <img src={resolved} alt={alt ?? ''} loading="lazy" /> : <span>{alt || '图片'}</span>;
     },
+    table: ({ children }: { children?: React.ReactNode }) => (
+      <div className="markdown-table-scroll"><table>{children}</table></div>
+    ),
     a: ({ href, children }: { href?: string; children?: React.ReactNode }) => {
       const safeHref = href ? sanitizeExternalUrl(href) : null;
       if (!safeHref) return <span>{children}</span>;

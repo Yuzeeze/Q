@@ -128,10 +128,6 @@ export class CmaWeatherCache {
 
 const defaultCmaCache = new CmaWeatherCache();
 
-export function clearCmaWeatherCache(): void {
-  defaultCmaCache.clear();
-}
-
 export function isValidCmaStationId(stationId: string): boolean {
   return typeof stationId === 'string' && STATION_ID_PATTERN.test(stationId);
 }

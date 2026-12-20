@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { FocusMode, FocusTimer } from '../../../shared/home.ts';
 import { Dialog } from '../../components/Dialog.tsx';
+import { runSingleFlight } from '../../services/singleFlight.ts';
 
 export function FocusCompleteBar({ timer, disabled, hasTask, canStart, finishTask, start, addReview, close }: {
   timer: FocusTimer;
@@ -14,6 +15,7 @@ export function FocusCompleteBar({ timer, disabled, hasTask, canStart, finishTas
 }) {
   const [review, setReview] = useState<string>();
   const [error, setError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
   return <aside className="focus-complete-bar" aria-label="计时结算">
     <strong role="status">{timer.mode === 'focus' ? '专注完成' : '休息结束'}</strong>
     {hasTask && <button type="button" disabled={disabled} onClick={() => void finishTask()}>标记任务完成</button>}
@@ -28,12 +30,18 @@ export function FocusCompleteBar({ timer, disabled, hasTask, canStart, finishTas
       <form className="form" onSubmit={async (event) => {
         event.preventDefault();
         if (!review.trim()) return;
-        if (await addReview(review.trim())) setReview(undefined);
-        else setError('卡点未能保存。');
+        await runSingleFlight({
+          busy: submitting,
+          setBusy: setSubmitting,
+          operation: () => addReview(review.trim()),
+          success: () => setReview(undefined),
+          failure: () => setError('卡点未能保存。'),
+          rejected: () => setError('保存失败，请重试。'),
+        });
       }}>
         <label>卡点内容<textarea value={review} maxLength={240} required onChange={(event) => setReview(event.target.value)} /></label>
         {error && <p className="error" role="alert">{error}</p>}
-        <button type="submit" className="primary" disabled={disabled || !review.trim()}>保存卡点</button>
+        <button type="submit" className="primary" disabled={disabled || submitting || !review.trim()}>保存卡点</button>
       </form>
     </Dialog>}
   </aside>;

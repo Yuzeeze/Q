@@ -21,6 +21,7 @@ import { SelectionMenu, type SelectionMenuAnchor } from '../ai/SelectionMenu.tsx
 import { extractSelectionWithTex } from '../ai/selectionTex.ts';
 import { RelatedAnswersButton } from '../ai/RelatedAnswersButton.tsx';
 import { loadNote, saveNote } from '../../services/fileApi.ts';
+import { runSingleFlight } from '../../services/singleFlight.ts';
 import { useBeforeUnloadWarning } from '../../services/useBeforeUnloadWarning.ts';
 import { applyEditorChanges } from './editorText.ts';
 
@@ -139,6 +140,7 @@ export default function NoteViewer({
   const [error, setError] = useState('');
   const [feedback, setFeedback] = useState('');
   const [busy, setBusy] = useState(false);
+  const [anchorBusy, setAnchorBusy] = useState(false);
   const [showPreview, setShowPreview] = useState(Boolean(initialHeading || initialAnchor));
   const [conflicted, setConflicted] = useState(false);
   const [disk, setDisk] = useState<NoteDocument>();
@@ -164,6 +166,28 @@ export default function NoteViewer({
     const selected = (selection.current || (state && range ? state.sliceDoc(range.from, range.to) : '')).trim().replace(/\s+/gu, ' ').slice(0, 220);
     const heading = selection.current ? previewHeading.current : state && range ? headingAt(state.doc.toString(), range.from) : undefined;
     return { selected, heading };
+  }
+
+  async function addToolbarAnchor(kind: 'review' | 'mistake') {
+    if (!onAddAnchor) return;
+    await runSingleFlight({
+      busy: anchorBusy,
+      setBusy: setAnchorBusy,
+      operation: () => {
+        const { selected, heading } = anchorSelection();
+        const label = selected || (heading ? `${title} · ${heading}` : title);
+        return onAddAnchor(kind, label.slice(0, 240), {
+          kind: 'markdown',
+          location: { rootId: location.rootId, path: location.path },
+          title: title.slice(0, 160),
+          ...(heading ? { heading } : {}),
+          ...(selected ? { excerpt: selected } : {}),
+        });
+      },
+      success: () => setFeedback(kind === 'review' ? '已锚定并加入复习清单' : '已锚定并记入错题本'),
+      failure: () => setFeedback('未保存。请检查工作区状态或是否已达 300 条上限，已有记录已保留。'),
+      rejected: () => setFeedback('保存失败，请重试。已有记录已保留。'),
+    });
   }
 
   // Track Markdown preview selection (with KaTeX TeX source extraction!)
@@ -428,32 +452,8 @@ export default function NoteViewer({
             }}
           />
           {onAddAnchor && <>
-            <button type="button" className="quiet-button" disabled={busy} onClick={async () => {
-              const { selected, heading } = anchorSelection();
-              const label = selected || (heading ? `${title} · ${heading}` : title);
-              const saved = await onAddAnchor('review', label.slice(0, 240), {
-                kind: 'markdown',
-                location: { rootId: location.rootId, path: location.path },
-                title: title.slice(0, 160),
-                ...(heading ? { heading } : {}),
-                ...(selected ? { excerpt: selected } : {}),
-              });
-              if (saved) setFeedback('已锚定并加入复习清单');
-              else setFeedback('未保存。请检查工作区状态或是否已达 300 条上限，已有记录已保留。');
-            }}>加入复习</button>
-            <button type="button" className="quiet-button" disabled={busy} onClick={async () => {
-              const { selected, heading } = anchorSelection();
-              const label = selected || (heading ? `${title} · ${heading}` : title);
-              const saved = await onAddAnchor('mistake', label.slice(0, 240), {
-                kind: 'markdown',
-                location: { rootId: location.rootId, path: location.path },
-                title: title.slice(0, 160),
-                ...(heading ? { heading } : {}),
-                ...(selected ? { excerpt: selected } : {}),
-              });
-              if (saved) setFeedback('已锚定并记入错题本');
-              else setFeedback('未保存。请检查工作区状态或是否已达 300 条上限，已有记录已保留。');
-            }}>记入错题</button>
+            <button type="button" className="quiet-button" disabled={busy || anchorBusy} onClick={() => void addToolbarAnchor('review')}>加入复习</button>
+            <button type="button" className="quiet-button" disabled={busy || anchorBusy} onClick={() => void addToolbarAnchor('mistake')}>记入错题</button>
           </>}
         </>}
       </div>
@@ -514,7 +514,6 @@ export default function NoteViewer({
       />
     </div>
     {loaded && <ReaderAssistant
-      mode="reader"
       open={assistant}
       close={() => setAssistant(false)}
       courseContext={courseContext}

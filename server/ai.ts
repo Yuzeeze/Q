@@ -4,15 +4,31 @@ import { resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import { registerHistory } from './aiHistory.ts';
-import { registerStudio } from './studio.ts';
 import { inspectRasterImage } from './rasterImage.ts';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import OpenAI from 'openai';
-import { ChatGPTError, type ChatGPTClient } from '@siwc/local';
+import type OpenAI from 'openai';
+import type { ChatGPTClient } from '@siwc/local';
 import { chatSchema, providerSchema, type Chat, type Provider } from '../shared/ai.ts';
 import { createAccount, protection } from './chatgpt.ts';
 import { AppError, atomicWrite, hasCode } from './filesystem.ts';
+
+// Defer the openai / ChatGPT SDKs (and their jose + lockfile deps) until first AI use so
+// server boot never imports them. Error classes are cached from the same module instances
+// the clients use, keeping instanceof classification identical to eager loading.
+let openaiModule: typeof import('openai') | undefined;
+let siwcModule: typeof import('@siwc/local') | undefined;
+async function loadOpenAI() { return (openaiModule ??= await import('openai')); }
+async function loadSiwc() {
+  siwcModule ??= await import('@siwc/local');
+  // The ChatGPT SDK throws openai APIError internally; keep that class resolvable too.
+  await loadOpenAI();
+  return siwcModule;
+}
+const asChatGPTError = (error: unknown) =>
+  siwcModule && error instanceof siwcModule.ChatGPTError ? error : undefined;
+const asOpenAIAPIError = (error: unknown) =>
+  openaiModule && error instanceof openaiModule.default.APIError ? error : undefined;
 
 const endpoints = {
   deepseek: 'https://api.deepseek.com',
@@ -35,8 +51,10 @@ function parse<T>(schema: z.ZodType<T>, body: unknown) {
 
 function failure(error: unknown) {
   if (error instanceof AppError) return error;
-  const status = error instanceof ChatGPTError || error instanceof OpenAI.APIError ? error.status : undefined;
-  const code = error instanceof ChatGPTError ? error.code : 'ai_failed';
+  const gpt = asChatGPTError(error);
+  const api = asOpenAIAPIError(error);
+  const status = gpt ? gpt.status : api ? api.status : undefined;
+  const code = gpt ? gpt.code : 'ai_failed';
   const message = status === 429 || code.includes('limit') ? '已达到使用限制，请查看额度或稍后重试。'
     : status === 402 ? '余额不足，未自动切换计费方式。'
     : status === 401 || status === 403 || code.includes('sharing') ? '授权、套餐或模型不可用，请检查连接和使用权限。'
@@ -47,28 +65,42 @@ function failure(error: unknown) {
 export function registerAi(app: FastifyInstance, directory: string, client?: ChatGPTClient) {
   let launch: ((url:string)=>void) | undefined;
   let loginError: string | undefined;
-  const account = client ?? createAccount(directory, url => launch?.(url));
+  let accountPromise: Promise<ChatGPTClient> | undefined;
+  const getAccount = () => accountPromise ??= (async () => {
+    await loadSiwc();
+    return client ?? createAccount(directory, url => launch?.(url));
+  })().catch(error => {
+    // Drop the rejected promise so the next call retries; concurrent callers still share it.
+    accountPromise = undefined;
+    throw error;
+  });
+  // Close/cancel must never trigger initialization, and a failed init must not break them.
+  const settledAccount = async () => {
+    try { return await accountPromise; } catch { return undefined; }
+  };
   const root = resolve(directory, 'ai');
   registerHistory(app, root);
-  registerStudio(app, root);
   const file = (provider: Provider) => resolve(root, provider + '.protected');
   const keyFingerprints = new Map<Provider, string>();
   const hashAccount = (provider: Provider, value: string) =>
     createHash('sha256').update(`${provider}:${value}`).digest('hex').slice(0, 16);
-  const openai = (provider: keyof typeof endpoints, apiKey: string) => new OpenAI({ apiKey, baseURL: endpoints[provider], organization: null, project: null,
-    maxRetries: 0, logLevel: 'off', fetchOptions: {redirect:'error'},
-    defaultHeaders: { authorization: 'Bearer ' + apiKey, 'openai-organization': null, 'openai-project': null } });
+  const openai = async (provider: keyof typeof endpoints, apiKey: string) => {
+    const { default: OpenAICtor } = await loadOpenAI();
+    return new OpenAICtor({ apiKey, baseURL: endpoints[provider], organization: null, project: null,
+      maxRetries: 0, logLevel: 'off', fetchOptions: {redirect:'error'},
+      defaultHeaders: { authorization: 'Bearer ' + apiKey, 'openai-organization': null, 'openai-project': null } });
+  };
   const other = async (provider: keyof typeof endpoints) => {
     const bytes = await readFile(file(provider)).catch(() => { throw new AppError(409,'no_key','请先连接 API 密钥。'); });
     const apiKey = await protection.decrypt(bytes);
     keyFingerprints.set(provider, hashAccount(provider, apiKey));
     return openai(provider, apiKey);
   };
-  app.addHook('preClose', async () => account.cancelSignIn());
+  app.addHook('preClose', async () => { (await settledAccount())?.cancelSignIn(); });
   app.post('/api/ai/status', async request => {
     const {provider} = parse(connection, request.body);
     if (provider === 'chatgpt') {
-      const {status,sharing,profileLabel} = await account.getSession();
+      const {status,sharing,profileLabel} = await (await getAccount()).getSession();
       const accountId = status === 'connected' && profileLabel ? hashAccount('chatgpt', profileLabel) : undefined;
       return {status,sharing,label:profileLabel,loginError,accountId};
     }
@@ -92,7 +124,7 @@ export function registerAi(app: FastifyInstance, directory: string, client?: Cha
     loginError = undefined;
     return new Promise((resolve,reject) => {
       launch = url => resolve({url});
-      void account.signIn({reconsent}).catch(e=>{
+      void getAccount().then(a=>a.signIn({reconsent})).catch(e=>{
         const error = failure(e);
         loginError = error.code;
         reject(error);
@@ -100,7 +132,7 @@ export function registerAi(app: FastifyInstance, directory: string, client?: Cha
     });
   });
   app.post('/api/ai/cancel',async () => {
-    account.cancelSignIn();
+    (await settledAccount())?.cancelSignIn();
     return {cancelled:true};
   });
   app.post('/api/ai/key', async request => {
@@ -113,7 +145,7 @@ export function registerAi(app: FastifyInstance, directory: string, client?: Cha
   app.post('/api/ai/disconnect', async request => {
     const {provider} = parse(connection,request.body);
     try {
-      if (provider === 'chatgpt') await account.disconnect();
+      if (provider === 'chatgpt') await (await getAccount()).disconnect();
       else await rm(file(provider),{force:true});
       keyFingerprints.delete(provider);
       return {removed:true};
@@ -124,10 +156,12 @@ export function registerAi(app: FastifyInstance, directory: string, client?: Cha
     const signal = AbortSignal.timeout(25000);
     try {
       if (provider === 'chatgpt') {
+        const account = await getAccount();
         try { return await account.listModels({signal}); }
         catch (error) {
           // Only retry read-only discovery. Never replay a generation or authorization.
-          if (!(error instanceof ChatGPTError) || !['network_error','connection_error'].includes(error.code)) throw error;
+          const gpt = asChatGPTError(error);
+          if (!gpt || !['network_error','connection_error'].includes(gpt.code)) throw error;
           await delay(350,undefined,{signal});
           return await account.listModels({signal});
         }
@@ -142,10 +176,10 @@ export function registerAi(app: FastifyInstance, directory: string, client?: Cha
     const signal = AbortSignal.timeout(15000);
     try {
       if (provider === 'chatgpt') {
-        const models = await account.listModels({signal});
+        const models = await (await getAccount()).listModels({signal});
         return { ok: true, latencyMs: Date.now() - t0, models };
       }
-      const client = key ? openai(provider, key) : await other(provider);
+      const client = key ? await openai(provider, key) : await other(provider);
       const result = await client.models.list({signal});
       return {
         ok: true,
@@ -157,7 +191,7 @@ export function registerAi(app: FastifyInstance, directory: string, client?: Cha
 
   async function answer({provider,model,input,images,reasoningEffort}: Chat, signal: AbortSignal, delta: (s:string)=>void) {
     if (provider === 'chatgpt') {
-      return (await account.streamResponse({model,input,imageUrls:images,reasoningEffort,signal,onDelta:delta})).text;
+      return (await (await getAccount()).streamResponse({model,input,imageUrls:images,reasoningEffort,signal,onDelta:delta})).text;
     }
     const messages: OpenAI.Chat.ChatCompletionMessageParam[] = [...input];
     if (images?.length) messages[messages.length-1] = {role:'user',content:[
@@ -196,11 +230,13 @@ export function registerAi(app: FastifyInstance, directory: string, client?: Cha
     active++;
     void answer(chat,signal,delta=>push({delta})).then(text=>push({done:true,text}),error=>{
       const {code,message} = failure(error);
-      if (chat.reasoningEffort && error instanceof ChatGPTError && error.status === 400 && (!error.param || error.param.startsWith('reasoning'))) {
+      const gpt = asChatGPTError(error);
+      if (chat.reasoningEffort && gpt && gpt.status === 400 && (!gpt.param || gpt.param.startsWith('reasoning'))) {
         push({ error: '请求未被接受，当前模型可能不支持该推理档位。请改为「模型默认」后重试。', code });
         return;
       }
-      push({error:chat.images?.length && (error instanceof OpenAI.APIError && error.status===400 || code.includes('unsupported'))
+      const api = asOpenAIAPIError(error);
+      push({error:chat.images?.length && ((api && api.status===400) || code.includes('unsupported'))
         ? '当前模型未接受图片，请换用支持图片的模型。附件已保留。' : message,code});
     }).finally(()=>{ active--; output.push(null); });
     return reply.type('application/x-ndjson; charset=utf-8').send(output);

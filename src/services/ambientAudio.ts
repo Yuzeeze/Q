@@ -1,5 +1,13 @@
 export const ambientSoundIds = ['rain', 'wind', 'fireplace', 'pink', 'brown', 'cafe'] as const;
 export type AmbientSoundId = typeof ambientSoundIds[number];
+export const ambientSoundLabels: Record<AmbientSoundId, string> = {
+  rain: '细雨',
+  wind: '微风',
+  fireplace: '炉火',
+  pink: '粉红噪音',
+  brown: '深沉棕噪',
+  cafe: '咖啡馆',
+};
 
 export type FocusChimeKind = 'bell' | 'bowl' | 'soft';
 

@@ -1,4 +1,3 @@
-import { recordAiTiming } from '../ai/streamTiming.ts';
 import { ReasoningControl, useReasoning } from '../ai/ReasoningControl.tsx';
 import { useEffect, useMemo, useState, type Dispatch, type SetStateAction, type RefObject } from 'react';
 import { providers, type AiModel, type Account, type Provider } from '../../../shared/ai.ts';
@@ -44,20 +43,16 @@ export function useStudioConnection() {
     async function check() {
       setAiLoading(true);
       try {
-        const started = performance.now();
         const state = await postAi<Account>('status', { provider }, stop.signal);
         if (stop.signal.aborted) return;
-        recordAiTiming('connection', performance.now() - started);
         setAccount(state);
         if (state.status === 'connecting') {
           timer = window.setTimeout(check, 1600);
           return;
         }
         if (state.status === 'connected' && (!gpt || state.sharing)) {
-          const modelsStarted = performance.now();
           const list = await postAi<AiModel[]>('models', { provider }, stop.signal);
           if (stop.signal.aborted) return;
-          recordAiTiming('models', performance.now() - modelsStarted);
           const merged = mergeModels(list, loadCustomModels(provider));
           setModels(list);
           setModel((old) =>
@@ -238,7 +233,7 @@ export function StudioConnectionMenu({ connection, aiPopoverRef, aiMenuOpen, set
                       value={customModelDraft}
                       onChange={(e) => setCustomModelDraft(e.target.value)}
                       onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
+                        if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                           e.preventDefault();
                           if (customModelDraft.trim()) handleAddCustomModels();
                         }

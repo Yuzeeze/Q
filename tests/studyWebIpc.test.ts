@@ -10,7 +10,7 @@ const { registerStudyWebIpc } = createRequire(import.meta.url)('../electron/stud
 test('study web preload forwards the explicit operations and rejects foreign frames before dispatch', async () => {
   const operations: Record<Exclude<keyof StudyWebBridge, 'onEvent'>, unknown[]> = {
     attach: [{ key: 'a' }], updateBounds: [{ width: 420 }], hide: [{ pauseVideo: true }],
-    freezeFrame: [], unfreeze: [], beginCrop: [], endCrop: [{ resumeIfWasPlaying: true }],
+    frameReady: [42], freezeFrame: [], unfreeze: [], beginCrop: [], endCrop: [{ resumeIfWasPlaying: true }],
     locate: [{ timestampSec: 15 }], setCleanMode: [true], getSelection: [], clearSelection: [],
     syncAnchors: ['a', []], navigate: ['open', 'https://example.org'], getState: ['a'], releaseAll: [{}],
   };
@@ -37,7 +37,8 @@ test('study web preload forwards the explicit operations and rejects foreign fra
   assert.equal(handlers.size, Object.keys(operations).length);
   for (const [name, args] of Object.entries(operations)) {
     senderFrame = mainFrame;
-    assert.deepEqual(await bridge[name](...args), { name, args });
+    const expected = name === 'freezeFrame' || name === 'beginCrop' ? [true] : args;
+    assert.deepEqual(await bridge[name](...args), { name, args: expected });
     senderFrame = { ...mainFrame };
     await assert.rejects(bridge[name](...args), /sender frame rejected/);
     senderFrame = mainFrame;

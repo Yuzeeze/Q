@@ -1,8 +1,7 @@
 import { memo, useMemo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties } from 'react';
 import { ArrowRight, BookOpen, CalendarDays, CheckCircle2, Cloud, CloudDrizzle, CloudFog, CloudLightning, CloudMoon, CloudRain, CloudSnow, CloudSun, LayoutGrid, ListTodo, MoonStar, PencilLine, RefreshCw, Settings2, Sun, Sunrise, Sunset, Volume2, VolumeX, Wind } from 'lucide-react';
-import { ambientAudio, ambientSoundIds } from '../../services/ambientAudio.ts';
-import type { AmbientSoundId } from '../../services/ambientAudio.ts';
+import { ambientAudio, ambientSoundIds, ambientSoundLabels } from '../../services/ambientAudio.ts';
 import { defaultHomeGrid, getHomeLayout, getHomePages, isHomeWidgetId, learningAge, localDay, MAX_HOME_PAGE_CARDS, pluginHomeId } from '../../../shared/home.ts';
 import type { Home, HomeCardId, HomeCardInstance, HomeGridSettings, HomeInstanceId, HomePageConfig, WeatherCondition } from '../../../shared/home.ts';
 import { HomePageTabs } from './HomePageTabs.tsx';
@@ -31,7 +30,6 @@ import { WeatherPopover } from './WeatherPopover.tsx';
 import { wallpaperImageUrl } from '../../services/fileApi.ts';
 import { WeatherSkyEffects as WeatherLayer } from './WeatherSkyEffects.tsx';
 import { HomeForm, type SettingsTarget, type BannerPluginChanges } from './HomeForm.tsx';
-export type { BannerPluginChanges } from './HomeForm.tsx';
 import './home.css';
 
 const skyIcons: Record<SkyPhase, typeof Sunrise> = {
@@ -41,15 +39,6 @@ const skyIcons: Record<SkyPhase, typeof Sunrise> = {
   dusk: Sunset,
   evening: CloudMoon,
   night: MoonStar,
-};
-
-const ambientSoundLabels: Record<AmbientSoundId, string> = {
-  rain: '细雨',
-  wind: '微风',
-  fireplace: '炉火',
-  pink: '粉红噪音',
-  brown: '深沉棕噪',
-  cafe: '咖啡馆',
 };
 
 const weatherIcons: Record<WeatherCondition, typeof Sun> = {

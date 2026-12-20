@@ -14,6 +14,7 @@ import { SelectionMenu, type SelectionMenuAnchor } from '../ai/SelectionMenu.tsx
 import { extractSelectionWithTex } from '../ai/selectionTex.ts';
 import { RelatedAnswersButton } from '../ai/RelatedAnswersButton.tsx';
 import { loadPdf } from '../../services/fileApi.ts';
+import { runSingleFlight } from '../../services/singleFlight.ts';
 import { cropCanvasRegion, mapBoxToCanvasPixels, normalizeDragBox, type LocalBox } from './crop.ts';
 
 type ReviewAnchor = NonNullable<NonNullable<Home['reviewItems']>[number]['anchor']>;
@@ -60,6 +61,7 @@ export default function PdfViewer({
   const [anchorNotice, setAnchorNotice] = useState('');
   const [pageJump, setPageJump] = useState('');
   const [saving, setSaving] = useState(false);
+  const [anchorBusy, setAnchorBusy] = useState(false);
   const [cropping, setCropping] = useState(false);
   const [cropBox, setCropBox] = useState<LocalBox | null>(null);
   const [selectionMenu, setSelectionMenu] = useState<(SelectionMenuAnchor & { normRect?: AiRect }) | null>(null);
@@ -357,6 +359,23 @@ export default function PdfViewer({
 
   const activeHighlightRect = highlight && highlight.page === number ? highlight.rect : undefined;
 
+  async function addPageAnchor(kind: 'review' | 'mistake') {
+    if (!onAddAnchor) return;
+    await runSingleFlight({
+      busy: anchorBusy,
+      setBusy: setAnchorBusy,
+      operation: () => onAddAnchor(kind, `${title} · 第 ${number} 页`.slice(0, 240), {
+        kind: 'pdf',
+        location: { rootId: location.rootId, path: location.path },
+        title: title.slice(0, 160),
+        page: number,
+      }),
+      success: () => setAnchorNotice(kind === 'review' ? `已将第 ${number} 页加入复习清单` : `已将第 ${number} 页记入错题本`),
+      failure: () => setAnchorNotice('未保存。请检查工作区状态或是否已达 300 条上限，已有记录已保留。'),
+      rejected: () => setAnchorNotice('保存失败，请重试。已有记录已保留。'),
+    });
+  }
+
   return <Dialog title={title} className="reader-dialog" onClose={() => { if (!saving) close(); }}>
     <div className="file-viewer form">
       <p className="muted preserve-lines">{location.path}</p>
@@ -411,26 +430,8 @@ export default function PdfViewer({
             </>
           )}
           {onAddAnchor && <>
-            <button type="button" className="quiet-button" disabled={saving} onClick={async () => {
-              const saved = await onAddAnchor('review', `${title} · 第 ${number} 页`.slice(0, 240), {
-                kind: 'pdf',
-                location: { rootId: location.rootId, path: location.path },
-                title: title.slice(0, 160),
-                page: number,
-              });
-              if (saved) setAnchorNotice(`已将第 ${number} 页加入复习清单`);
-              else setAnchorNotice('未保存。请检查工作区状态或是否已达 300 条上限，已有记录已保留。');
-            }}>本页加入复习</button>
-            <button type="button" className="quiet-button" disabled={saving} onClick={async () => {
-              const saved = await onAddAnchor('mistake', `${title} · 第 ${number} 页`.slice(0, 240), {
-                kind: 'pdf',
-                location: { rootId: location.rootId, path: location.path },
-                title: title.slice(0, 160),
-                page: number,
-              });
-              if (saved) setAnchorNotice(`已将第 ${number} 页记入错题本`);
-              else setAnchorNotice('未保存。请检查工作区状态或是否已达 300 条上限，已有记录已保留。');
-            }}>本页记入错题</button>
+            <button type="button" className="quiet-button" disabled={saving || anchorBusy} onClick={() => void addPageAnchor('review')}>本页加入复习</button>
+            <button type="button" className="quiet-button" disabled={saving || anchorBusy} onClick={() => void addPageAnchor('mistake')}>本页记入错题</button>
           </>}
           {anchorNotice && <small role="status" className="muted">{anchorNotice}</small>}
         </div>
@@ -563,7 +564,6 @@ export default function PdfViewer({
       </> : !loadError && <p role="status">正在加载 PDF…</p>}
     </div>
     {pdf && <ReaderAssistant
-      mode="reader"
       open={assistant}
       close={() => setAssistant(false)}
       courseContext={courseContext}

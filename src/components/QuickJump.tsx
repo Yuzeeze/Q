@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { parseQuickCapture } from '../../shared/quickCapture.ts';
 import type { QuickCaptureIntent } from '../../shared/quickCapture.ts';
 import type { Home } from '../../shared/home.ts';
+import { REVIEW_ITEMS_LIMIT, REVIEW_ITEMS_WARN_AT, reviewCapacityNotice } from '../../shared/home.ts';
 import type { Course } from '../../shared/workspace.ts';
 import type { SearchHit } from '../../server/searchIndex.ts';
 import type { CommandContribution } from '../features/plugins/kernel.ts';
@@ -162,7 +163,8 @@ export function QuickJump({ courses, commands = [], currentId, reviews, close, s
       {(['all','review','mistake'] as const).map(kind=><button type="button" key={kind} aria-pressed={library===kind}
         onClick={()=>{setLibrary(kind);setActive(0);input.current?.focus();if(list.current)list.current.scrollTop=0;}}>
         {{all:'全部',review:'复习',mistake:'错题'}[kind]}</button>)}
-      <small>{records.length} 条 · 已用 {reviews.length}/300</small>
+      <small>{records.length} 条 · 已用 {reviews.length}/{REVIEW_ITEMS_LIMIT}</small>
+      {reviews.length >= REVIEW_ITEMS_WARN_AT && <small role="status" className="error">{reviewCapacityNotice(reviews.length)} 点击记录可删除。</small>}
     </div>}
     {!trimmed && !library && <div className="jump-chips" aria-label="快速录入快捷入口">
       <button type="button" className="quiet-button jump-chip" onClick={()=>{setLibrary('all');setActive(0);input.current?.focus();}}>复习与错题库</button>

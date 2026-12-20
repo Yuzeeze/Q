@@ -5,7 +5,7 @@ import type { StudioFrame } from '../../../shared/studio.ts';
 type ResizeDir = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
 const HANDLES: ResizeDir[] = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'];
 
-export function computeResizedFrame(
+function computeResizedFrame(
   dir: ResizeDir,
   origin: Pick<StudioFrame, 'x' | 'y' | 'w' | 'h'>,
   dx: number,
@@ -124,8 +124,23 @@ export function SpatialWindow({
         HANDLES.map((dir) => (
           <div
             key={dir}
-            role="presentation"
+            role={dir === 's' ? 'separator' : 'presentation'}
+            aria-label={dir === 's' ? '调整卡片高度' : undefined}
+            aria-orientation={dir === 's' ? 'horizontal' : undefined}
+            aria-valuemin={dir === 's' ? 190 : undefined}
+            aria-valuemax={dir === 's' ? 1100 : undefined}
+            aria-valuenow={dir === 's' ? frame.h : undefined}
+            tabIndex={dir === 's' ? 0 : -1}
             className={`studio-resize studio-resize-${dir}`}
+            title={dir === 's' ? '拖动调整卡片高度；也可用方向键微调' : '拖动调整卡片大小'}
+            onKeyDown={(event) => {
+              if (dir !== 's' || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return;
+              event.preventDefault();
+              const delta = (event.key === 'ArrowDown' ? 1 : -1) * (event.shiftKey ? 24 : 6);
+              onFocus();
+              onFrameChange(computeResizedFrame(dir, frame, 0, delta));
+              onCommit?.();
+            }}
             onPointerDown={(event) => {
               if (event.button !== 0) return;
               onFocus();

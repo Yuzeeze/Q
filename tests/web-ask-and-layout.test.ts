@@ -40,7 +40,7 @@ function electronSpawnEnv(): NodeJS.ProcessEnv {
 }
 
 async function withTempDir(fn: (dir: string) => Promise<void>) {
-  const dir = await mkdtemp(join(tmpdir(), 'mlw-stage2-2-'));
+  const dir = await mkdtemp(join(tmpdir(), 'mlw-web-ask-layout-'));
   try {
     await fn(dir);
   } finally {
@@ -181,7 +181,7 @@ test('URL sanitization, episode extraction, schema compatibility, and AI prompt 
   );
 });
 
-test('Electron studyWebManager Stage 2.2: LRU episode/time/URL recovery, CDP boundaries, web selection, crop pause/restore, and source jump-back', { timeout: 120_000 }, async () => {
+test('Electron studyWebManager: LRU episode/time/URL recovery, CDP boundaries, web selection, crop pause/restore, and source jump-back', { timeout: 120_000 }, async () => {
   await withTempDir(async (dir) => {
     const fixtureServer = createServer((req, res) => {
       const parsed = new URL(req.url || '/', 'http://127.0.0.1');
@@ -255,7 +255,7 @@ test('Electron studyWebManager Stage 2.2: LRU episode/time/URL recovery, CDP bou
     const port = (fixtureServer.address() as { port: number }).port;
     const baseUrl = `http://127.0.0.1:${port}`;
 
-    const workerScript = join(dir, 'stage2-2-worker.cjs');
+    const workerScript = join(dir, 'web-ask-layout-worker.cjs');
     const userDataDir = join(dir, 'electron-userdata');
     await writeFile(workerScript, `'use strict';
 const { app, BaseWindow, session } = require('electron');
@@ -269,7 +269,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 app.whenReady().then(async () => {
   const win = new BaseWindow({ width: 1280, height: 820, show: true });
   win.moveTop();
-  const webSes = session.fromPartition('persist:test-stage22-web');
+  const webSes = session.fromPartition('persist:test-web-ask-layout-web');
   const baseUrl = ${JSON.stringify(baseUrl)};
   const events = [];
 
@@ -326,7 +326,10 @@ app.whenReady().then(async () => {
   await mgr.clearSelection();
 
   // 3) Video crop pause & cancel-restore (playing -> pause -> cancel -> resume)
-  const cropWhilePlaying = await mgr.beginCrop();
+  const cropWhilePlaying = await mgr.beginCrop(true);
+  if (mgr.getDebugInfo().frozen || !await mgr.frameReady(cropWhilePlaying.frameId)) {
+    throw new Error('crop must wait for a painted replacement');
+  }
   const statusDuringCrop = await viewA.webContents.executeJavaScript('window.__getStatus()');
   const cancelCropRes = await mgr.endCrop({ resumeIfWasPlaying: true });
   const statusAfterCancelCrop = await viewA.webContents.executeJavaScript('window.__getStatus()');
@@ -773,7 +776,7 @@ test('StudyStudio E2E: minimal append-to-existing-card flow, privacy-clean AI pa
       const layout = canvas.getByLabel('卡片布局');
       await canvas.evaluate(el => { el.style.flex = '0 0 340px'; });
       await page.locator('.studio-canvas.is-stacked').waitFor({ timeout: 4000 });
-      const table = canvas.locator('.studio-qa-answer table').first();
+      const table = canvas.locator('.studio-qa-answer .markdown-table-scroll').first();
       await table.waitFor({ timeout: 4000 });
       assert.ok(await table.evaluate(t => {
         const code = t.querySelector('td code')!;
@@ -781,9 +784,46 @@ test('StudyStudio E2E: minimal append-to-existing-card flow, privacy-clean AI pa
         return t.scrollWidth > t.clientWidth && code.getClientRects().length === 1
           && thread.scrollWidth <= thread.clientWidth + 1;
       }));
-      await canvas.getByLabel('放大回答文字').click();
-      assert.equal(await canvas.locator('.markdown-preview').first().evaluate(el => getComputedStyle(el).fontSize), '16px');
-      await canvas.getByLabel('恢复回答字号').click();
+      const readingSettings = canvas.getByRole('button', { name: '回答阅读设置' });
+      await readingSettings.click();
+      const readingPanel = canvas.getByRole('dialog', { name: '回答阅读设置面板' });
+      await readingPanel.getByLabel('放大回答文字').click();
+      const answerPreview = canvas.locator('.studio-qa-answer .markdown-preview').first();
+      assert.equal(await answerPreview.evaluate(el => getComputedStyle(el).fontSize), '16px');
+      await readingPanel.getByLabel('回答字体').selectOption('serif');
+      assert.match(await answerPreview.evaluate(el => getComputedStyle(el).fontFamily), /SimSun|Songti|Noto Serif/i);
+      await readingPanel.getByRole('button', { name: '回答文字颜色 #334155' }).click();
+      assert.equal(await answerPreview.evaluate(el => getComputedStyle(el).color), 'rgb(51, 65, 85)');
+      const canvasPrefs = await page.evaluate(() => localStorage.getItem('q.studio.canvasPreferences.v1'));
+      assert.ok(canvasPrefs?.includes('"font":"serif"') && canvasPrefs.includes('"color":"#334155"'), 'reading preferences must persist locally');
+      await readingSettings.click();
+      await qaWindow.getByLabel('展开精读').click();
+      const expandedPreview = sheet.locator('.studio-qa-answer .markdown-preview').first();
+      assert.equal(await expandedPreview.evaluate(el => getComputedStyle(el).fontSize), '16px');
+      assert.equal(await expandedPreview.evaluate(el => getComputedStyle(el).color), 'rgb(51, 65, 85)');
+      await sheet.getByLabel('关闭精读，返回画布').click();
+      await readingSettings.click();
+      await readingPanel.getByLabel('重置阅读设置').click();
+      assert.equal(await answerPreview.evaluate(el => getComputedStyle(el).fontSize), '15px');
+      await readingSettings.click();
+
+      const stackedCard = canvas.locator('.studio-qa-window').first();
+      const stackedHeight = await stackedCard.evaluate(el => el.getBoundingClientRect().height);
+      assert.ok(stackedHeight < 600, `single-column cards should not be forced to fill the pane (got ${stackedHeight}px)`);
+      const heightHandle = stackedCard.locator('.studio-resize-s');
+      const handleBox = await heightHandle.boundingBox();
+      assert.ok(handleBox, 'single-column cards must expose a height resize handle');
+      await page.mouse.move(handleBox.x + handleBox.width / 2, handleBox.y + handleBox.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(handleBox.x + handleBox.width / 2, handleBox.y + 70, { steps: 6 });
+      await page.mouse.up();
+      const resizedHeight = await stackedCard.evaluate(el => el.getBoundingClientRect().height);
+      assert.ok(resizedHeight >= stackedHeight + 55, `dragging the bottom edge must resize the card (${stackedHeight} -> ${resizedHeight})`);
+      await heightHandle.focus();
+      await page.keyboard.press('Shift+ArrowUp');
+      const keyboardHeight = await stackedCard.evaluate(el => el.getBoundingClientRect().height);
+      assert.equal(Math.round(keyboardHeight), Math.round(resizedHeight - 24), 'the height separator must support keyboard resizing');
+
       await page.getByRole('button', { name: '自由问答' }).click();
       assert.ok(await canvas.evaluate(el => {
         const outer = el.getBoundingClientRect();
@@ -848,6 +888,88 @@ test('StudyStudio E2E: minimal append-to-existing-card flow, privacy-clean AI pa
       await page.waitForFunction((n) => document.querySelectorAll('.studio-qa-window').length === n - 1, countBefore, { timeout: 3000 });
     } finally {
       if (browser) await browser.close();
+      await app.close();
+    }
+  });
+});
+
+test('Web selection stays beside the live reader and crop keeps the viewport fixed', async () => {
+  await withTempDir(async (dir) => {
+    const app = createApp({ dataDirectory: dir, staticDirectory: resolve('dist'), deferBackgroundInit: true });
+    const address = await app.listen({ host: '127.0.0.1', port: 0 });
+    const browser = await chromium.launch({ channel: 'msedge', headless: true });
+    try {
+      const page = await browser.newPage({ viewport: { width: 1707, height: 970 }, deviceScaleFactor: 1.5 });
+      page.setDefaultTimeout(6000);
+      await fetch(address + '/api/workspace');
+      await page.addInitScript(() => {
+        const listeners = new Set<(event: unknown) => void>();
+        let key = '';
+        const frame = () => ({ dataUrl: document.createElement('canvas').toDataURL(), frameId: 7 });
+        Object.assign(window, {
+          selectWeb: () => listeners.forEach(fn => fn({
+            type: 'selection', key, text: '跨段选区'.repeat(85),
+            rect: { left: 418, top: 393, width: 618, height: 328 },
+          })),
+          qDesktop: { mode: 'desktop', studyWeb: {
+            attach: async (opts: { key: string }) => { key = opts.key; return opts; },
+            hide: async () => null, updateBounds: async () => true, syncAnchors: async () => ({}),
+            onEvent: (fn: (event: unknown) => void) => { listeners.add(fn); return () => listeners.delete(fn); },
+            freezeFrame: async () => { document.body.dataset.frozen = 'yes'; return frame(); },
+            frameReady: async () => { document.body.dataset.ready = 'yes'; return true; },
+            beginCrop: async () => frame(), endCrop: async () => ({}), unfreeze: async () => true,
+          } },
+        });
+      });
+      await page.goto(address);
+      await page.getByRole('heading', { name: '习惯打卡' }).waitFor();
+      await page.keyboard.press('Control+k');
+      await page.getByRole('dialog', { name: /快速跳转/ }).getByRole('option', { name: /CS50x/ }).first().click();
+      await page.getByRole('heading', { name: 'CS50x', exact: true }).waitFor();
+      await page.getByRole('button', { name: '精读画布', exact: true }).first().click();
+      const stage = page.locator('.studio-web-stage');
+      await stage.waitFor();
+      const before = await stage.boundingBox();
+      assert.ok(before);
+      await page.evaluate('window.selectWeb()');
+      const menu = page.locator('.studio-ask-menu');
+      await menu.waitFor();
+      const box = await menu.boundingBox();
+      assert.ok(box && box.x >= before.x + before.width && box.x + box.width <= 1707);
+      await menu.locator('button').first().hover();
+      assert.deepEqual(await menu.boundingBox(), box);
+      assert.equal(await page.locator('body').getAttribute('data-frozen'), null);
+      await page.keyboard.press('Escape');
+      await menu.waitFor({ state: 'detached' });
+      await page.getByRole('button', { name: '框选提问', exact: true }).click();
+      await page.waitForSelector('body[data-ready=yes]');
+      assert.deepEqual(await stage.boundingBox(), before);
+      await page.mouse.move(before.x + 150, before.y + 170);
+      await page.mouse.down();
+      await page.mouse.move(before.x + 40, before.y + 30, { steps: 12 });
+      assert.deepEqual(await stage.boundingBox(), before);
+      await page.mouse.up();
+      await menu.waitFor();
+      await page.keyboard.press('Escape');
+      await page.locator('.studio-web-freeze').waitFor({ state: 'detached' });
+      assert.deepEqual(await stage.boundingBox(), before);
+
+      await page.getByRole('button', { name: '框选提问', exact: true }).click();
+      await page.locator('.studio-web-crop-overlay').click();
+      await page.getByText(/框选区域太小/).waitFor();
+      assert.deepEqual(await stage.boundingBox(), before);
+      await page.keyboard.press('Escape');
+      await page.locator('.studio-web-freeze').waitFor({ state: 'detached' });
+      assert.deepEqual(await stage.boundingBox(), before);
+
+      await page.getByRole('button', { name: '最大化阅读区' }).click();
+      await page.evaluate('window.selectWeb()');
+      await menu.waitFor();
+      await page.waitForSelector('body[data-frozen=yes]');
+      await page.keyboard.press('Escape');
+      await page.locator('.studio-web-freeze').waitFor({ state: 'detached' });
+    } finally {
+      await browser.close();
       await app.close();
     }
   });

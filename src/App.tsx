@@ -1,9 +1,8 @@
 import { lazy, Suspense, useMemo, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { PanelLeftClose, PanelLeftOpen, Search, Volume2 } from 'lucide-react';
+import { PanelLeftClose, PanelLeftOpen, Search, Volume2, X } from 'lucide-react';
 import type { AiAnchor } from '../shared/ai.ts';
 import type { StudioDocumentRef } from './features/studio/studioDocuments.ts';
-import { ambientAudio } from './services/ambientAudio.ts';
-import type { AmbientSoundId } from './services/ambientAudio.ts';
+import { ambientAudio, ambientSoundLabels } from './services/ambientAudio.ts';
 import { defaultAppearance, resolveEffectiveAppearance } from '../shared/appearance.ts';
 import type { Appearance } from '../shared/appearance.ts';
 import { builtinPlugins, installPlugin, MAX_PLUGIN_PACKAGES, pluginIntentAllowed, pluginMissingBuiltins } from '../shared/plugins.ts';
@@ -13,7 +12,7 @@ import { useRootWatch } from './services/watchClient.ts';
 import { applyWorkspacePreset } from '../shared/presets.ts';
 import { applyQuickCapture } from '../shared/applyQuickCapture.ts';
 import type { QuickCaptureIntent } from '../shared/quickCapture.ts';
-import { appendReview, commitHomePages, getHomePages, localDay, resolveFocusDurations } from '../shared/home.ts';
+import { appendReview, commitHomePages, getHomePages, localDay, resolveFocusDurations, reviewCapacityNotice } from '../shared/home.ts';
 import { FocusDaemon } from './features/home/FocusDaemon.tsx';
 import { FocusCompleteBar } from './features/home/FocusCompleteBar.tsx';
 import type { ReviewItem, FocusTimer, Home, HomeCardInstance, HomePageConfig } from '../shared/home.ts';
@@ -38,18 +37,20 @@ import { workspaceKernel } from './features/plugins/kernel.ts';
 import { runPlugin } from './features/plugins/runPlugin.ts';
 import { syncWorkspaceKernel } from './features/plugins/syncKernel.ts';
 import type { KernelHostActions } from './features/plugins/syncKernel.ts';
-import { ConfigPanel, exportConfig } from './features/settings/ConfigPanel.tsx';
+import { exportConfig } from './features/settings/exportConfig.ts';
 import type { SettingsSection } from './features/settings/ConfigPanel.tsx';
 import { appearanceVariables } from './features/settings/appearanceStyle.ts';
 import { isPagesDemo, message, requestRoots } from './services/api.ts';
 import { followInCurrentPage, routeHref } from './services/navigation.ts';
 import { useWorkspaceRoute } from './services/useWorkspaceRoute.ts';
 import { useWorkspace } from './services/useWorkspace.ts';
+import { createPdfPositionQueue } from './services/pdfPositionQueue.ts';
 import { useBeforeUnloadWarning } from './services/useBeforeUnloadWarning.ts';
 import { platform } from './platform/adapter.ts';
 
 const NoteViewer = lazy(() => import('./features/notes/NoteViewer.tsx'));
 const PdfViewer = lazy(() => import('./features/pdf/PdfViewer.tsx'));
+const ConfigPanel = lazy(() => import('./features/settings/ConfigPanel.tsx').then(m => ({ default: m.ConfigPanel })));
 const loadStudio = () => import('./features/studio/StudyStudio.tsx');
 const LazyStudio = lazy(loadStudio);
 let readyStudio: Awaited<ReturnType<typeof loadStudio>>['default'] | undefined;
@@ -59,9 +60,6 @@ function StudyStudio(props: React.ComponentProps<typeof LazyStudio>) {
   return <Panel {...props} />;
 }
 const narrowScreen = '(max-width: 760px)';
-const ambientLabels: Record<AmbientSoundId, string> = {
-  rain: '细雨', wind: '微风', fireplace: '炉火', pink: '粉红噪音', brown: '深沉棕噪', cafe: '咖啡馆',
-};
 
 export function App() {
   const state = useWorkspace();
@@ -98,7 +96,7 @@ export function App() {
   const [quickReview, setQuickReview] = useState<NonNullable<Home['reviewItems']>[number]>();
   const [focusCompleted, setFocusCompleted] = useState<FocusTimer>();
   const [jump, setJump] = useState(false);
-  const [aiOpen, setAiOpen] = useState(false);
+  const [studioOpen, setStudioOpen] = useState(false);
   const [studioDoc, setStudioDoc] = useState<StudioDocumentRef>();
   const studioDirtyNotesRef = useRef<string[]>([]);
   const [appearancePreview, setAppearancePreview] = useState<Appearance>();
@@ -107,8 +105,42 @@ export function App() {
   const [narrow, setNarrow] = useState(() => window.matchMedia(narrowScreen).matches);
   const [localError, setLocalError] = useState('');
   const [scrolled, setScrolled] = useState(false);
+  const [pdfSaveState, setPdfSaveState] = useState({ pending: false, failed: false, pendingCount: 0 });
   const main = useRef<HTMLElement>(null);
   const sidebarToggle = useRef<HTMLButtonElement>(null);
+  const commitTransformRef = useRef(state.commitTransform);
+  commitTransformRef.current = state.commitTransform;
+  const pdfQueueRef = useRef<ReturnType<typeof createPdfPositionQueue> | null>(null);
+  if (!pdfQueueRef.current) {
+    pdfQueueRef.current = createPdfPositionQueue({
+      commitBatch: (update) => commitTransformRef.current(update, 'pdf-position'),
+      debounceMs: 500,
+      onStateChange: setPdfSaveState,
+    });
+  }
+  const pdfQueue = pdfQueueRef.current;
+
+  useBeforeUnloadWarning(pdfSaveState.pending || pdfSaveState.failed);
+
+  useEffect(() => {
+    const onBeforeClose = (event: Event) => {
+      const detail = (event as CustomEvent<Promise<void>[]>).detail;
+      if (!Array.isArray(detail)) return;
+      detail.push(pdfQueue.flushForClose());
+    };
+    window.addEventListener('q-before-close', onBeforeClose);
+    return () => {
+      window.removeEventListener('q-before-close', onBeforeClose);
+    };
+  }, [pdfQueue]);
+
+  useEffect(() => {
+    pdfQueue.revive();
+    return () => {
+      void pdfQueue.flush();
+      pdfQueue.dispose();
+    };
+  }, [pdfQueue]);
 
   const [solarTick, setSolarTick] = useState(0);
   const rawAppearance = appearancePreview ?? workspace?.appearance ?? defaultAppearance;
@@ -363,7 +395,7 @@ export function App() {
   }, navigation ? 'page-navigation' : 'changes');
 
   function confirmStudioLeave(actionLabel: string): boolean {
-    if (!aiOpen || studioDirtyNotesRef.current.length === 0) return true;
+    if (!studioOpen || studioDirtyNotesRef.current.length === 0) return true;
     const names = studioDirtyNotesRef.current.join('、');
     const ok = window.confirm(`当前有未保存的笔记草稿（${names}）。确定放弃未保存修改并${actionLabel}吗？`);
     if (ok) studioDirtyNotesRef.current = [];
@@ -425,15 +457,31 @@ export function App() {
     } });
   };
   const viewingPosition = viewer && workspace.pdfPositions.find(({ rootId, path }) => rootId === viewer.rootId && path === viewer.path);
-  const addAnchor = async (kind: ReviewItem['kind'], title: string, anchor: NonNullable<ReviewItem['anchor']>) => {
-    const saved = await updateHome(latest => appendReview(latest, {
-      id: 'rev_' + crypto.randomUUID(), kind, title, date: localDay(new Date()),
-      ...(course ? { courseId: course.id } : {}), anchor,
-    }));
-    if (saved) setToast(kind === 'review' ? '已锚定并加入复习清单' : '已锚定并记入错题本');
+  const addAnchor = async (kind: ReviewItem['kind'], title: string, anchor?: NonNullable<ReviewItem['anchor']>) => {
+    let committedCount = 0;
+    const saved = await updateHome(latest => {
+      const next = appendReview(latest, {
+        id: 'rev_' + crypto.randomUUID(), kind, title, date: localDay(new Date()),
+        ...(course ? { courseId: course.id } : {}), ...(anchor ? { anchor } : {}),
+      });
+      committedCount = next.reviewItems?.length ?? 0;
+      return next;
+    });
+    if (saved) {
+      const capacity = reviewCapacityNotice(committedCount);
+      setToast((kind === 'review'
+        ? (anchor ? '已锚定并加入复习清单' : '已加入复习清单，可在 Ctrl+K 检索')
+        : (anchor ? '已锚定并记入错题本' : '已记入错题本，可在 Ctrl+K 检索'))
+        + (capacity ? ` ${capacity}` : ''));
+    } else {
+      setToast('这条记录未能保存，已有记录不受影响。请重试，或检查 300 条上限与工作区状态。');
+    }
     return saved;
   };
-  const closeViewer = () => setViewer(undefined);
+  const closeViewer = () => {
+    void pdfQueue.flush();
+    setViewer(undefined);
+  };
 
   const handlePluginIntent = (intent: PluginIntent) => {
     if (intent.kind === 'navigate') {
@@ -682,16 +730,16 @@ export function App() {
         <span className="jump-label">快速跳转</span><kbd>Ctrl K</kbd>
       </button>
       <div className="masthead-end">
-        {!isPagesDemo && <button type="button" aria-label="精读画布" aria-expanded={aiOpen} onClick={() => {
-          if (aiOpen && !confirmStudioLeave('退出精读画布')) return;
+        {!isPagesDemo && <button type="button" aria-label="精读画布" aria-expanded={studioOpen} onClick={() => {
+          if (studioOpen && !confirmStudioLeave('退出精读画布')) return;
           setStudioDoc(undefined);
-          setAiOpen(!aiOpen);
+          setStudioOpen(!studioOpen);
         }}>精读画布</button>}
         {ambientPluginEnabled && ambientState.active && <button type="button" className="quiet-button topbar-ambient-pill"
-          title={`正在播放环境音「${ambientLabels[ambientState.active]}」，点击停止`}
+          title={`正在播放环境音「${ambientSoundLabels[ambientState.active]}」，点击停止`}
           onClick={() => ambientAudio.stop()}>
           <Volume2 className="tool-icon" aria-hidden="true" />
-          <span>{ambientLabels[ambientState.active]}</span>
+          <span>{ambientSoundLabels[ambientState.active]}</span>
         </button>}
         <FocusDaemon timer={workspace.home.timer} disabled={disabled} compact={!home || scrolled} settle={updateHome}
           onComplete={(timer) => {
@@ -701,6 +749,10 @@ export function App() {
         {isPagesDemo && <small className="muted" title="更改只保存在当前浏览器">在线体验版</small>}
         <span aria-live="polite" className="save-status" data-pending={saveStatus !== '已保存'}>{saveStatus}</span>
         <button type="button" className="quiet-button settings-trigger" onClick={() => { setPluginTab('manage'); setSettings('appearance'); }}>设置</button>
+        {platform.isDesktop && <button type="button" className="quiet-button settings-trigger app-exit-button"
+          aria-label="退出应用" title="保存并退出应用" onClick={() => {
+            void platform.closeWindow().catch(() => setToast('退出失败，请重试。'));
+          }}><X className="tool-icon" aria-hidden="true" /></button>}
       </div>
     </header>
     <div className={'shell' + (sidebar ? '' : ' sidebar-hidden')} data-drawer={drawerOpen}>
@@ -740,9 +792,14 @@ export function App() {
           <p>{state.error || localError}</p>
           {state.draft && <div className="row">
             <button type="button" onClick={() => exportConfig(state.draft!)}>导出未保存配置</button>
-            {!state.conflict && <button type="button" disabled={state.saving} onClick={() => void perform(state.draft!)}>重试保存</button>}
+            {!state.conflict && <button type="button" disabled={state.saving} onClick={() => {
+              void perform(state.draft!).then((ok) => { if (ok && pdfQueue.hasPending) void pdfQueue.flush(); });
+            }}>重试保存</button>}
             <button type="button" disabled={state.saving} onClick={() => {
-              if (window.confirm('放弃未保存的配置并重新读取磁盘？')) void state.reload();
+              if (window.confirm('放弃未保存的配置并重新读取磁盘？')) {
+                pdfQueue.clear();
+                void state.reload();
+              }
             }}>重新读取磁盘</button>
           </div>}
         </section>}
@@ -814,13 +871,13 @@ export function App() {
               openWeb: platform.isDesktop && !isPagesDemo ? (item) => {
                 setViewer(undefined);
                 setStudioDoc({ kind: 'web', resourceId: item.id, url: item.url, title: item.title });
-                setAiOpen(true);
+                setStudioOpen(true);
               } : undefined,
             }}
             editCourse={() => setForm(course)} saveCourse={saveCourse} showHome={showHome}
             draft={layouts.drafts.get(course.id)} startLayout={() => layouts.begin(course)} editLayout={(widgets) => layouts.edit(course.id, widgets)}
             undoLayout={() => layouts.undo(course.id)} closeLayout={() => layouts.discard(course.id)}
-            openStudio={!isPagesDemo ? () => { setStudioDoc(undefined); setAiOpen(true); } : undefined}
+            openStudio={!isPagesDemo ? () => { setStudioDoc(undefined); setStudioOpen(true); } : undefined}
             canMoveUp={siblingIndex > 0} canMoveDown={siblingIndex < siblings.length - 1}
             shiftCourse={(shift) => {
               const other = siblings[siblingIndex + shift];
@@ -847,7 +904,7 @@ export function App() {
           </section>}
       </main>
     </div>
-    {aiOpen && !isPagesDemo && (
+    {studioOpen && !isPagesDemo && (
       <Suspense fallback={<div className="studio-shell"><p className="studio-doc-empty">正在进入精读画布…</p></div>}>
         <StudyStudio
           course={home ? undefined : course}
@@ -858,14 +915,14 @@ export function App() {
           onOpenQuickJump={() => setJump(true)}
           onDirtyNotesChange={(titles) => { studioDirtyNotesRef.current = titles; }}
           onRememberPdf={(rootId, path, page) => {
-            if (disabled) return;
-            const previous = workspace.pdfPositions.filter((pos) => pos.rootId !== rootId || pos.path !== path);
-            void state.commit({ ...workspace, pdfPositions: [...previous.slice(-499), { rootId, path, page }] });
+            // The workspace writer serializes edits. Always retain the latest page.
+            void pdfQueue.schedule(rootId, path, page);
           }}
           onAddAnchor={addAnchor}
           onExit={() => {
+            void pdfQueue.flush();
             studioDirtyNotesRef.current = [];
-            setAiOpen(false);
+            setStudioOpen(false);
           }}
         />
       </Suspense>
@@ -925,13 +982,21 @@ export function App() {
         if (saved && form === 'new') navigate({ page: 'course', id: next.id });
         return saved;
       }} />}
-    {settings && <ConfigPanel workspace={workspace} close={() => setSettings(undefined)} restore={state.commit} disabled={disabled}
-      initialSection={settings} initialPluginTab={pluginTab} onImported={(imported) => {
-        clearHomeDrafts();
-        layouts.clear();
-        if (!home) navigate(imported.activeCourseId ? { page: 'course', id: imported.activeCourseId } : { page: 'home' }, true);
-      }} roots={roots} rootsError={rootsError} updateRoots={setRoots} refreshRoots={refreshRoots}
-      openFile={setViewer} previewAppearance={setAppearancePreview} />}
+    {settings && <ErrorBoundary fallback={<Dialog title="设置" className="settings-dialog" onClose={() => setSettings(undefined)}>
+      <p className="error" role="alert">无法打开设置。可关闭此窗口，保存工作区更改后重试。</p>
+    </Dialog>}>
+      <Suspense fallback={<Dialog title="设置" className="settings-dialog" onClose={() => setSettings(undefined)}>
+        <p role="status">正在加载设置…</p>
+      </Dialog>}>
+        <ConfigPanel workspace={workspace} close={() => setSettings(undefined)} restore={state.commit} disabled={disabled}
+          initialSection={settings} initialPluginTab={pluginTab} onImported={(imported) => {
+            clearHomeDrafts();
+            layouts.clear();
+            if (!home) navigate(imported.activeCourseId ? { page: 'course', id: imported.activeCourseId } : { page: 'home' }, true);
+          }} roots={roots} rootsError={rootsError} updateRoots={setRoots} refreshRoots={refreshRoots}
+          openFile={setViewer} previewAppearance={setAppearancePreview} />
+      </Suspense>
+    </ErrorBoundary>}
     {viewer && <ErrorBoundary key={viewer.kind + ':' + viewer.rootId + '/' + viewer.path}
       fallback={<Dialog title={viewer.title} className="reader-dialog" onClose={closeViewer}>
         <p className="error" role="alert">无法打开阅读器。可关闭此窗口，或保存工作区更改后刷新页面重试。</p>
@@ -966,7 +1031,7 @@ export function App() {
               const target: StudioDocumentRef = { kind: 'markdown', rootId: viewer.rootId, path: viewer.path, title: viewer.title };
               setViewer(undefined);
               setStudioDoc(target);
-              setAiOpen(true);
+              setStudioOpen(true);
             } : undefined}
             close={closeViewer} />
           : <PdfViewer location={viewer} title={viewer.title} lastPage={viewer.initialPage ?? viewingPosition?.page ?? 1}
@@ -977,7 +1042,7 @@ export function App() {
               const target: StudioDocumentRef = { kind: 'pdf', rootId: viewer.rootId, path: viewer.path, title: viewer.title, page: viewer.initialPage ?? viewingPosition?.page ?? 1 };
               setViewer(undefined);
               setStudioDoc(target);
-              setAiOpen(true);
+              setStudioOpen(true);
             } : undefined}
             onOpenAnchor={(anchor) => {
               if (roots.length > 0 && !roots.some((root) => root.id === anchor.rootId)) {
@@ -997,14 +1062,12 @@ export function App() {
                 initialAnchorNonce: Date.now(),
               });
             }}
-            close={closeViewer} remember={async (page) => {
-              if (disabled) return false;
-              const previous = workspace.pdfPositions.filter(({ rootId, path }) => rootId !== viewer.rootId || path !== viewer.path);
-              return state.commit({ ...workspace, pdfPositions: [...previous.slice(-499), { rootId: viewer.rootId, path: viewer.path, page }] });
-            }} />}
+            close={closeViewer} remember={(page) =>
+              pdfQueue.schedule(viewer.rootId, viewer.path, page, { immediate: true })
+            } />}
       </Suspense>
     </ErrorBoundary>}
-    {captureUndo ? <div className="workspace-toast" role="status" aria-live="polite">
+    {captureUndo && <div className="workspace-toast" role="status" aria-live="polite">
       {captureUndo.label} <button type="button" className="quiet-button" disabled={disabled} onClick={async () => {
         const operation = captureUndo;
         let changed = false;
@@ -1018,7 +1081,8 @@ export function App() {
           setToast(changed ? '已撤销快速录入' : '记录已变化，无法安全撤销');
         }
       }}>撤销录入</button>
-    </div> : toast && <div className="workspace-toast" role="status" aria-live="polite">{toast}</div>}
+    </div>}
+    {toast && <div className={'workspace-toast' + (captureUndo ? ' is-stacked' : '')} role="status" aria-live="polite">{toast}</div>}
     {focusCompleted && <FocusCompleteBar timer={focusCompleted} disabled={disabled} canStart={workspace.home.timer.deadline === null}
       hasTask={focusCompleted.mode === 'focus' && !!workspace.courses.find(({ id }) => id === focusCompleted.courseId)
         ?.tasks.some(({ id, status }) => id === focusCompleted.taskId && status !== 'done')}

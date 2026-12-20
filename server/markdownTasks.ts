@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { lstat, mkdir, open, opendir, realpath } from 'node:fs/promises';
+import { lstat, mkdir, open, opendir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { relativePathSchema } from '../shared/actions.ts';
 import { fileKind, MAX_NOTE_BYTES } from '../shared/files.ts';
@@ -14,6 +14,7 @@ import type { MarkdownTaskStatus } from '../shared/markdownTasks.ts';
 import { AppError, atomicWrite, hasCode, withWriteLock } from './filesystem.ts';
 import type { RootStore } from './roots.ts';
 import { inside } from './roots.ts';
+import { checkPath } from './resources.ts';
 
 const MAX_SCAN_FILES = 500;
 const MAX_INSPECTED_ENTRIES = 16_000;
@@ -60,7 +61,6 @@ export interface ToggleMarkdownTaskInput {
   expectedRawLine?: string;
   lineHash?: string;
   fileVersion?: string;
-  expectedMtimeMs?: number;
 }
 
 export interface ToggleMarkdownTaskResult {
@@ -79,7 +79,6 @@ export interface RenameMarkdownTaskInput {
   expectedRawLine?: string;
   lineHash?: string;
   fileVersion?: string;
-  expectedMtimeMs?: number;
 }
 
 export interface RenameMarkdownTaskResult {
@@ -105,41 +104,10 @@ export interface CreateMarkdownTaskResult {
   backupFile?: string;
 }
 
-async function checkAuthorizedPath(root: string, relPath: string, directory = false): Promise<string> {
-  if (!relPath && directory) return root;
-  if (!relativePathSchema.safeParse(relPath).success) throw invalidFile();
-  let current = root;
-  const pieces = relPath.split('/');
-  try {
-    for (const [index, piece] of pieces.entries()) {
-      current = join(current, piece);
-      const info = await lstat(current);
-      if (info.isSymbolicLink()) {
-        throw new AppError(403, 'symlink_denied', '不支持符号链接或目录联接。');
-      }
-      const expectDir = directory || index < pieces.length - 1;
-      if (expectDir ? !info.isDirectory() : !info.isFile() || info.nlink > 1) {
-        throw invalidFile();
-      }
-    }
-    const canonical = await realpath(current);
-    if (!inside(root, canonical)) {
-      throw new AppError(403, 'path_escape', '路径超出了授权目录。');
-    }
-    return canonical;
-  } catch (error) {
-    if (hasCode(error, 'ENOENT') || hasCode(error, 'ENOTDIR')) {
-      throw new AppError(404, 'file_missing', '目标文件或目录不存在。');
-    }
-    throw error;
-  }
-}
-
 interface BoundedReadResult {
   bytes: Buffer;
   version: string;
   mode: number;
-  mtimeMs: number;
 }
 
 async function readAuthorizedFile(path: string, limit: number): Promise<BoundedReadResult> {
@@ -178,7 +146,6 @@ async function readAuthorizedFile(path: string, limit: number): Promise<BoundedR
       bytes,
       version: digest(`${info.mtimeNs.toString()}:${info.ino}:${digest(bytes)}`),
       mode: Number(info.mode & 0o777n),
-      mtimeMs: Number(info.mtimeNs / 1_000_000n),
     };
   } finally {
     await file.close();
@@ -262,7 +229,7 @@ export function createMarkdownTaskService(roots: RootStore, dataDirectory: strin
   async function scan(input: ScanMarkdownTasksInput): Promise<ScanMarkdownTasksResult> {
     const root = await roots.get(input.rootId);
     const folder = input.folder ?? '';
-    const startDir = await checkAuthorizedPath(root.directory, folder, true);
+    const startDir = await checkPath(root.directory, folder, true);
     const excludes = normalizeExcludes(input.excludeFolders);
 
     const tasks: MarkdownTaskItem[] = [];
@@ -290,7 +257,7 @@ export function createMarkdownTaskService(roots: RootStore, dataDirectory: strin
 
         if (entry.isDirectory()) {
           try {
-            const childDir = await checkAuthorizedPath(root.directory, relPath, true);
+            const childDir = await checkPath(root.directory, relPath, true);
             await walk(childDir, relPath, depth + 1);
           } catch (error) {
             if (error instanceof AppError && [400, 403, 404].includes(error.status)) continue;
@@ -306,7 +273,7 @@ export function createMarkdownTaskService(roots: RootStore, dataDirectory: strin
         if (!entry.isFile() || fileKind(entry.name) !== 'markdown') continue;
 
         try {
-          const canonical = await checkAuthorizedPath(root.directory, relPath, false);
+          const canonical = await checkPath(root.directory, relPath, false);
           const data = await readAuthorizedFile(canonical, MAX_NOTE_BYTES);
           if (totalBytes + data.bytes.length > MAX_TOTAL_READ_BYTES) {
             limited = true;
@@ -352,7 +319,6 @@ export function createMarkdownTaskService(roots: RootStore, dataDirectory: strin
     expectedRawLine?: string;
     lineHash?: string;
     fileVersion?: string;
-    expectedMtimeMs?: number;
     apply: (text: string, currentRawLine: string) => { ok: true; content: string } | { ok: false; reason: 'stale' | 'invalid' };
   }): Promise<{ fileVersion: string; rawLine: string; lineHash: string; backupFile: string }> {
     if (fileKind(params.path) !== 'markdown') throw invalidFile();
@@ -365,16 +331,13 @@ export function createMarkdownTaskService(roots: RootStore, dataDirectory: strin
       throw new AppError(403, 'read_only_root', '该授权目录仅允许只读访问。');
     }
 
-    const canonical = await checkAuthorizedPath(root.directory, params.path, false);
+    const canonical = await checkPath(root.directory, params.path, false);
     const key = lockKeyForPath(canonical);
     const lockPath = join(dataDirectory, 'note-locks', `${key}.lock`);
 
     return withWriteLock(lockPath, async () => {
       const current = await readAuthorizedFile(canonical, MAX_NOTE_BYTES);
       if (params.fileVersion !== undefined && current.version !== params.fileVersion) {
-        throw conflictError();
-      }
-      if (params.expectedMtimeMs !== undefined && Math.abs(current.mtimeMs - params.expectedMtimeMs) > 1) {
         throw conflictError();
       }
 
@@ -432,7 +395,6 @@ export function createMarkdownTaskService(roots: RootStore, dataDirectory: strin
       expectedRawLine: input.expectedRawLine,
       lineHash: input.lineHash,
       fileVersion: input.fileVersion,
-      expectedMtimeMs: input.expectedMtimeMs,
       apply: (text, currentRawLine) => updateMarkdownTaskStatus(text, input.line, currentRawLine, input.status),
     });
     return {
@@ -449,7 +411,6 @@ export function createMarkdownTaskService(roots: RootStore, dataDirectory: strin
       expectedRawLine: input.expectedRawLine,
       lineHash: input.lineHash,
       fileVersion: input.fileVersion,
-      expectedMtimeMs: input.expectedMtimeMs,
       apply: (text, currentRawLine) => updateMarkdownTaskTitle(text, input.line, currentRawLine, input.title),
     });
     const parsed = parseMarkdownTasks(result.rawLine, input.path)[0];
@@ -471,7 +432,7 @@ export function createMarkdownTaskService(roots: RootStore, dataDirectory: strin
     const parts = input.path.split('/');
     const parentRel = parts.slice(0, -1).join('/');
     const fileName = parts[parts.length - 1];
-    const canonicalParent = await checkAuthorizedPath(root.directory, parentRel, true);
+    const canonicalParent = await checkPath(root.directory, parentRel, true);
     const targetPath = join(canonicalParent, fileName);
     if (!inside(root.directory, dirname(targetPath))) {
       throw new AppError(403, 'path_escape', '路径超出了授权目录。');
@@ -506,7 +467,7 @@ export function createMarkdownTaskService(roots: RootStore, dataDirectory: strin
         } finally {
           await handle.close();
         }
-        const canonicalCreated = await checkAuthorizedPath(root.directory, input.path, false);
+        const canonicalCreated = await checkPath(root.directory, input.path, false);
         const saved = await readAuthorizedFile(canonicalCreated, MAX_NOTE_BYTES);
         const savedText = decodeUtf8PreservingBom(saved.bytes);
         const createdTask = parseMarkdownTasks(savedText, input.path).at(-1);
@@ -536,7 +497,7 @@ export function createMarkdownTaskService(roots: RootStore, dataDirectory: strin
       if (existingStat.isSymbolicLink()) {
         throw new AppError(403, 'symlink_denied', '不支持符号链接或目录联接。');
       }
-      const canonical = await checkAuthorizedPath(root.directory, input.path, false);
+      const canonical = await checkPath(root.directory, input.path, false);
       const current = await readAuthorizedFile(canonical, MAX_NOTE_BYTES);
       const currentText = decodeUtf8PreservingBom(current.bytes);
       const appended = appendMarkdownTask(currentText, input.title, status, input.dueAt);

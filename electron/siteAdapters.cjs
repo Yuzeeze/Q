@@ -149,7 +149,6 @@ const SITE_PROFILES = {
     cleanModeSupported: true,
     defaultCleanMode: true,
     cleanCss: BILIBILI_CLEAN_CSS,
-    preserveOriginalPage: false,
   },
   youtube: {
     id: 'youtube',
@@ -157,7 +156,6 @@ const SITE_PROFILES = {
     cleanModeSupported: true,
     defaultCleanMode: true,
     cleanCss: YOUTUBE_CLEAN_CSS,
-    preserveOriginalPage: false,
   },
   course: {
     id: 'course',
@@ -166,7 +164,6 @@ const SITE_PROFILES = {
     cleanModeSupported: false,
     defaultCleanMode: false,
     cleanCss: '',
-    preserveOriginalPage: true,
   },
   coursera: {
     id: 'coursera',
@@ -175,7 +172,6 @@ const SITE_PROFILES = {
     cleanModeSupported: false,
     defaultCleanMode: false,
     cleanCss: '',
-    preserveOriginalPage: true,
   },
   generic: {
     id: 'generic',
@@ -183,7 +179,6 @@ const SITE_PROFILES = {
     cleanModeSupported: false,
     defaultCleanMode: false,
     cleanCss: '',
-    preserveOriginalPage: true,
   },
 };
 
@@ -292,7 +287,6 @@ function scoreVideoCandidate(candidate, preferredFrameKey, preferredMediaIdentit
 }
 
 module.exports = {
-  SITE_PROFILES,
   KNOWN_EMBED_PLAYER_HOST_RE,
   detectSiteProfile,
   isKnownEmbedPlayerUrl,

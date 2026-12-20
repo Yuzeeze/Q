@@ -1,5 +1,0 @@
-[
-  { "wait": 9000 },
-  { "eval": "(() => { const gl = window.__eot.renderer.getContext(); const d = gl.getExtension('WEBGL_debug_renderer_info'); return { gpu: d ? gl.getParameter(d.UNMASKED_RENDERER_WEBGL) : 'n/a', entropy: window.__eot.state.entropy, clock: window.__eot.state.clock, calls: window.__eot.renderer.info.render.calls, tris: window.__eot.renderer.info.render.triangles, points: window.__eot.renderer.info.render.points }; })()" },
-  { "shot": "01-first" }
-]

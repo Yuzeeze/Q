@@ -57,6 +57,7 @@ export type StudyWebSelectionPayload = {
 };
 
 export type StudyWebCropStartResult = {
+  frameId?: number | null;
   dataUrl: string | null;
   bounds?: StudyWebBounds;
   state: StudyWebStateSnapshot | null;
@@ -109,7 +110,8 @@ export type StudyWebBridge = {
   }) => Promise<StudyWebStateSnapshot>;
   updateBounds: (bounds: StudyWebBounds) => Promise<boolean>;
   hide: (opts?: { key?: string; pauseVideo?: boolean }) => Promise<StudyWebStateSnapshot | null>;
-  freezeFrame: () => Promise<{ dataUrl: string | null; state: StudyWebStateSnapshot | null }>;
+  frameReady: (id: number) => Promise<boolean>;
+  freezeFrame: () => Promise<{ frameId?: number; dataUrl: string | null; state: StudyWebStateSnapshot | null }>;
   unfreeze: () => Promise<boolean>;
   beginCrop: () => Promise<StudyWebCropStartResult>;
   endCrop: (opts?: { resumeIfWasPlaying?: boolean; keepFrozen?: boolean }) => Promise<{
@@ -161,6 +163,7 @@ export type DesktopBridge = {
     nodeVersion: string;
     appVersion: string;
   }>;
+  closeWindow: () => Promise<boolean>;
   readonly studyWeb?: StudyWebBridge;
 };
 
@@ -185,7 +188,7 @@ function getDesktopBridge(): DesktopBridge | undefined {
   return window.qDesktop;
 }
 
-export function detectPlatformMode(
+function detectPlatformMode(
   envMode: string | undefined = import.meta.env?.MODE,
   bridge: DesktopBridge | undefined = getDesktopBridge(),
 ): PlatformMode {
@@ -228,6 +231,10 @@ export function createPlatformAdapter(options?: {
     async getRuntimeInfo() {
       if (mode === 'desktop' && bridge) return bridge.getRuntimeInfo();
       return { mode };
+    },
+    async closeWindow(): Promise<boolean> {
+      if (mode === 'desktop' && bridge) return bridge.closeWindow();
+      return false;
     },
     async copyText(text: string): Promise<boolean> {
       if (mode === 'desktop') {

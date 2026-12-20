@@ -70,10 +70,15 @@ try {
 
   // 1) Confirm Pages demo mode hides desktop/backend-only Studio button & makes zero /api/ calls
   assert.equal(await page.getByRole('button', { name: '精读画布', exact: true }).count(), 0);
+  assert.equal(await page.getByRole('button', { name: '退出应用', exact: true }).count(), 0);
   assert.deepEqual(apiAttempts, [], 'Pages demo must not call backend /api/* endpoints');
 
   // 2) Navigate to 线性代数 & open demo Markdown note + toggle preview
   const nav = page.getByRole('navigation', { name: '课程列表' });
+  await nav.getByRole('link', { name: '线性代数', exact: true }).click();
+  await page.getByRole('heading', { name: '线性代数', exact: true }).waitFor({ timeout: 8000 });
+  await page.getByRole('button', { name: '退出课程', exact: true }).click();
+  await page.getByRole('heading', { name: '首页', exact: true }).waitFor({ timeout: 8000 });
   await nav.getByRole('link', { name: '线性代数', exact: true }).click();
   await page.getByRole('heading', { name: '线性代数', exact: true }).waitFor({ timeout: 8000 });
 

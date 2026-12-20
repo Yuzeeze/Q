@@ -222,7 +222,7 @@ export function parseWechatEntries(doc: Dict): DashboardEntry[] {
   return item ? [item] : [];
 }
 
-export function parseDashboardSourceDocument(kind: InsightSource, doc: Dict): DashboardEntry[] {
+function parseDashboardSourceDocument(kind: InsightSource, doc: Dict): DashboardEntry[] {
   switch (kind) {
     case 'duowei':
       return parseDuoweiEntries(doc, false);

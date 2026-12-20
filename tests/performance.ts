@@ -11,6 +11,7 @@ import { readChatStream } from '../src/features/ai/readChatStream.ts';
 
 const dir = await mkdtemp(join(tmpdir(),'q-perf-'));
 const soak = Number(process.env.Q_SOAK_SECONDS || (process.argv.includes('--soak') ? 7200 : 0));
+const diag = process.env.Q_FRAME_DIAG === '1';
 const clock = () => performance.now();
 const report = (name:string, samples:number[]) => {
   const sorted = samples.slice().sort((a,b)=>a-b);
@@ -173,54 +174,202 @@ try {
     await page.bringToFront();
     const cdp=await page.context().newCDPSession(page);
     await cdp.send('Performance.enable');
-    await page.evaluate(()=>{
-      let frames=0,last=performance.now(),max=0;
-      const frame=(now:number)=>{ frames++;max=Math.max(max,now-last);last=now;requestAnimationFrame(frame); };
+    await page.evaluate((diag:boolean)=>{
+      let frames=0,last=performance.now(),max=0,maxAt=0;
+      let op='setup';
+      let ops:[string,number][]=[['setup',0]];
+      let longCount=0;
+      const top:{duration:number;at:number}[]=[];
+      // Diagnostics use epoch-aligned times (timeOrigin+now) so page, video and node events compare.
+      const origin=performance.timeOrigin;
+      const longFrames:{id:number;start:number;end:number;tsGap:number;cbGap:number;op:string;vis:string}[]=[];
+      let frameId=0;
+      const qStalls:{start:number;end:number}[]=[];
+      const tasks:{start:number;end:number}[]=[];
+      const loaf:{start:number;end:number;blocking:number}[]=[];
+      const vis:{at:number;state:DocumentVisibilityState}[]=[];
+      const push=(list:object[],item:object,max:number)=>{list.push(item);if(list.length>max)list.splice(0,list.length-max);};
+      const visAt=(t:number)=>{let state=document.visibilityState;for(const v of vis){if(v.at>t)break;state=v.state;}return state;};
+      let lastCb=performance.now();
+      const frame=(now:number)=>{
+        frames++;
+        const gap=now-last;
+        if(gap>max){max=gap;maxAt=now;}
+        if(diag){
+          const cb=performance.now();
+          const cbGap=cb-lastCb;
+          if(gap>=80||cbGap>=80)push(longFrames,{id:++frameId,start:last,end:Math.max(now,cb),tsGap:Math.round(gap),cbGap:Math.round(cbGap),op:opAt(last),vis:visAt(last)},200);
+          lastCb=cb;
+        }
+        last=now;requestAnimationFrame(frame);
+      };
       requestAnimationFrame(frame);
-      Object.assign(window,{sampleFrames:()=>{const result={frames,max};frames=0;max=0;return result;}});
+      // Attribution only: static operation labels and long-task timings, never page content.
+      const observer=new PerformanceObserver(list=>{
+        for(const entry of list.getEntries()){
+          longCount++;
+          top.push({duration:entry.duration,at:entry.startTime});
+          top.sort((a,b)=>b.duration-a.duration);
+          if(top.length>5)top.length=5;
+          if(diag)push(tasks,{start:entry.startTime,end:entry.startTime+entry.duration},200);
+        }
+      });
+      observer.observe({entryTypes:['longtask']});
+      const opAt=(t:number)=>{let label=ops[0][0];for(const [name,at] of ops){if(at>t)break;label=name;}return label;};
+      Object.assign(window,{
+        sampleFrames:()=>{
+          const result={frames,max,maxFrameOp:max?opAt(maxAt-max):op,
+            longTasks:{count:longCount,top:top.map(t=>({duration:Math.round(t.duration),at:Math.round(t.at),op:opAt(t.at)}))}};
+          frames=0;max=0;maxAt=0;longCount=0;top.length=0;ops=[[op,0]];
+          return result;
+        },
+        setPerfOp:(label:string)=>{op=label;ops.push([label,performance.now()]);},
+      });
+      if(diag){
+        vis.push({at:performance.now(),state:document.visibilityState});
+        const onVis=()=>push(vis,{at:performance.now(),state:document.visibilityState},50);
+        document.addEventListener('visibilitychange',onVis);
+        let lastTick=performance.now();
+        const timer=setInterval(()=>{
+          const t=performance.now();
+          if(t-lastTick>=80)push(qStalls,{start:lastTick,end:t},200);
+          lastTick=t;
+        },50);
+        const loafSupported=PerformanceObserver.supportedEntryTypes.includes('long-animation-frame');
+        let loafObserver:PerformanceObserver|undefined;
+        if(loafSupported)try{
+          loafObserver=new PerformanceObserver(list=>{
+            for(const entry of list.getEntries())push(loaf,{start:entry.startTime,end:entry.startTime+entry.duration,blocking:Math.round((entry as PerformanceEntry&{blockingDuration?:number}).blockingDuration||0)},100);
+          });
+          loafObserver.observe({type:'long-animation-frame'});
+        }catch{loafObserver=undefined;}
+        const span=(e:{start:number;end:number})=>({start:Math.round(e.start+origin),end:Math.round(e.end+origin)});
+        // Buffers are never reset per turn; longFrames carry monotonic ids so each event is reported once, even across a sample boundary.
+        Object.assign(window,{
+          sampleFrameDiag:()=>({
+            longFrames:longFrames.map(e=>({id:e.id,...span(e),tsGap:e.tsGap,cbGap:e.cbGap,op:e.op,vis:e.vis})),
+            qStalls:qStalls.map(span),tasks:tasks.map(span),
+            loaf:loaf.map(e=>({...span(e),blocking:e.blocking})),
+            loafSupported,
+            vis:vis.map(v=>({at:Math.round(v.at+origin),state:v.state})),
+            visNow:document.visibilityState,
+          }),
+          stopFrameDiag:()=>{clearInterval(timer);document.removeEventListener('visibilitychange',onVis);observer.disconnect();loafObserver?.disconnect();},
+        });
+      }
+    },diag);
+    const op=(label:string)=>page.evaluate(l=>(window as unknown as {setPerfOp:(s:string)=>void}).setPerfOp(l),label);
+    if(diag)await video.evaluate(()=>{
+      const origin=performance.timeOrigin;
+      const stalls:{start:number;end:number}[]=[];
+      let lastTick=performance.now();
+      const timer=setInterval(()=>{
+        const t=performance.now();
+        if(t-lastTick>=80){stalls.push({start:lastTick,end:t});if(stalls.length>200)stalls.splice(0,stalls.length-200);}
+        lastTick=t;
+      },50);
+      Object.assign(window,{
+        sampleVideoDiag:()=>({stalls:stalls.map(e=>({start:Math.round(e.start+origin),end:Math.round(e.end+origin)})),visNow:document.visibilityState}),
+        stopVideoDiag:()=>clearInterval(timer),
+      });
     });
+    const nodeStalls:{start:number;end:number}[]=[];
+    let nodeTimer:ReturnType<typeof setInterval>|undefined;
+    let lastFrameId=0;
+    if(diag){
+      let lastTick=performance.timeOrigin+performance.now();
+      nodeTimer=setInterval(()=>{
+        const t=performance.timeOrigin+performance.now();
+        if(t-lastTick>=80){nodeStalls.push({start:lastTick,end:t});if(nodeStalls.length>200)nodeStalls.splice(0,nodeStalls.length-200);}
+        lastTick=t;
+      },50);
+      nodeTimer.unref();
+    }
     const epoch=clock();
     let last=epoch,turn=0;
     while(clock()-epoch<soak*1000) {
+      await op('expandRestore');
       const sample=await cycle();
+      await op('ask');
       const input=page.locator('.studio-qa-window').first().getByLabel('卡片追问输入');
       await input.fill('解释矩阵的秩 '+turn);
       if(turn%10===0) {
         await input.press('Enter');
         await page.locator('.studio-qa-answer').getByText('模拟回答 '+turn,{exact:false}).first().waitFor();
       }
+      await op('pdfOpen');
       await btn('教材示例.pdf').click();
       const pdf=page.locator('.pdf-page-stage canvas');
       await pdf.waitFor().catch(async error=>{
         console.error('reader',await page.locator('.studio-reader-pane').innerText());
         throw error;
       });
+      await op('pdfTurn');
       const next=await btn('下一页').isEnabled()?'下一页':'上一页';
       await btn(next).click();
       await page.locator('.pdf-page-stage canvas[aria-label="PDF 第 '+(next==='下一页'?2:1)+' 页"]').waitFor();
       const width=await pdf.evaluate(c=>c.clientWidth);
+      await op('zoomIn');
       await btn('放大').click();
       await page.waitForFunction(w=>document.querySelector<HTMLCanvasElement>('.pdf-page-stage canvas')!.clientWidth>w,width);
+      await op('zoomOut');
       await btn('缩小').click();
       await page.waitForFunction(w=>document.querySelector<HTMLCanvasElement>('.pdf-page-stage canvas')!.clientWidth===w,width);
       await page.waitForTimeout(120);
+      await op('pdfSelect');
       const span=page.locator('.pdf-page-stage .pdf-text-host .textLayer span').filter({hasText:/Learning/}).first();
       await span.waitFor({state:'visible'});
       await span.evaluate(el=>{const r=document.createRange();r.selectNodeContents(el);const sel=getSelection()!;sel.removeAllRanges();sel.addRange(r);if(!sel.toString())throw Error('PDF selection');sel.removeAllRanges()});
+      await op('noteOpen');
       await btn('线性代数.md').click();
       await page.locator('.studio-reader-pane .markdown-preview').first().waitFor();
+      await op('idle');
       await page.waitForTimeout(Math.min(14000,Math.max(0,soak*1000-clock()+epoch)));
       const stats=await cdp.send('Performance.getMetrics');
-      const frame=await page.evaluate(()=> (window as unknown as {sampleFrames:()=>{frames:number;max:number}}).sampleFrames());
+      const frame=await page.evaluate(()=> (window as unknown as {sampleFrames:()=>{frames:number;max:number;maxFrameOp:string;longTasks:{count:number;top:{duration:number;at:number;op:string}[]}}}).sampleFrames());
       const now=clock();
-      console.log(JSON.stringify({turn,elapsed:(now-epoch)/1000,sample,fps:frame.frames*1000/(now-last),maxFrame:frame.max,saves,
+      console.log(JSON.stringify({turn,elapsed:(now-epoch)/1000,sample,fps:frame.frames*1000/(now-last),maxFrame:frame.max,maxFrameOp:frame.maxFrameOp,longTasks:frame.longTasks,saves,
         videoTime:await video.locator('video').evaluate(v=>(v as HTMLVideoElement).currentTime),
         ...Object.fromEntries(stats.metrics.filter(m=>['JSHeapUsedSize','Nodes','TaskDuration','Documents','JSEventListeners'].includes(m.name)).map(m=>[m.name,m.value]))}));
+      if(diag){
+        const until=performance.timeOrigin+performance.now();
+        const d=await page.evaluate(()=>(window as unknown as {sampleFrameDiag:()=>{longFrames:{id:number;start:number;end:number;tsGap:number;cbGap:number;op:string;vis:string}[];qStalls:{start:number;end:number}[];tasks:{start:number;end:number}[];loaf:{start:number;end:number;blocking:number}[];loafSupported:boolean;vis:{at:number;state:string}[];visNow:string}}).sampleFrameDiag());
+        const v=await video.evaluate(()=>(window as unknown as {sampleVideoDiag:()=>{stalls:{start:number;end:number}[];visNow:string}}).sampleVideoDiag());
+        const near=<T extends {start:number;end:number}>(list:T[],w:{start:number;end:number})=>list.filter(e=>e.end>=w.start&&e.start<=w.end).slice(0,6).map(e=>({...e,start:Math.round(e.start),end:Math.round(e.end)}));
+        const matched=d.longFrames.filter(e=>e.id>lastFrameId);
+        if(d.longFrames.length)lastFrameId=d.longFrames[d.longFrames.length-1].id;
+        // One block can trip two consecutive rAF records (pre-block timestamp gap vs post-block callback gap); merge adjacent windows overlapping >=80% of the shorter one so it is diagnosed once.
+        const merged:typeof matched=[];
+        for(const w of matched){
+          const prev=merged[merged.length-1];
+          const overlap=prev?Math.min(prev.end,w.end)-Math.max(prev.start,w.start):0;
+          const shorter=prev?Math.min(prev.end-prev.start,w.end-w.start):0;
+          if(prev&&overlap>0&&overlap>=shorter*0.8){
+            prev.end=Math.max(prev.end,w.end);
+            prev.tsGap=Math.max(prev.tsGap,w.tsGap);
+            prev.cbGap=Math.max(prev.cbGap,w.cbGap);
+          }else merged.push({...w});
+        }
+        // Keep stalls that began last turn: a new longFrame may overlap a cross-boundary node stall.
+        const ns=nodeStalls.filter(e=>e.start<=until);
+        // Overlap is correlation for locating stalls, not proof of causation.
+        const windows=merged.slice(0,8).map(w=>({start:w.start,end:w.end,tsGap:w.tsGap,cbGap:w.cbGap,op:w.op,visibility:w.vis,
+          qStalls:near(d.qStalls,w),videoStalls:near(v.stalls,w),nodeStalls:near(ns,w),
+          longTasks:near(d.tasks,w),loaf:near(d.loaf,w),
+          visChanges:d.vis.filter(e=>e.at>=w.start&&e.at<=w.end)}));
+        if(windows.length)console.log(JSON.stringify({turn,frameDiag:{visibility:d.visNow,videoVisibility:v.visNow,loafSupported:d.loafSupported,count:merged.length,windows}}));
+      }
       last=now;turn++;
       if(turn%200===0) {
+        await op('housekeep');
         await btn('自由问答').click();
         await page.getByRole('button',{name:'隐藏卡片'}).first().click();
       }
+    }
+    if(diag){
+      clearInterval(nodeTimer);
+      await page.evaluate(()=>(window as unknown as {stopFrameDiag?:()=>void}).stopFrameDiag?.());
+      await video.evaluate(()=>(window as unknown as {stopVideoDiag?:()=>void}).stopVideoDiag?.());
     }
     console.log('SOAK COMPLETE',turn);
   }

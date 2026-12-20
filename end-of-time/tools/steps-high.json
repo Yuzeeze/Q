@@ -1,7 +1,0 @@
-[
-  { "wait": 2000 },
-  { "eval": "(() => { const e = window.__eot; e.controls.cancelIntro(); e.state.auto = false; e.state.entropy = 0.2; e.camera.position.setLength(35); return 'set'; })()" },
-  { "wait": 20000 },
-  { "eval": "(() => { const e = window.__eot; return { clock: +e.state.clock.toFixed(2), entropy: e.state.entropy, dist: +e.camera.position.length().toFixed(2), calls: e.renderer.info.render.calls, points: e.renderer.info.render.points, pr: e.renderer.getPixelRatio() }; })()" },
-  { "shot": "02-high-e20" }
-]

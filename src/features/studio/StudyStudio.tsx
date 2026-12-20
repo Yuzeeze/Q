@@ -46,7 +46,7 @@ import { useStudioLayout } from './useStudioLayout.ts';
 import { isolateCard } from './CardBoundary.tsx';
 import { NoteCardWindow as NoteCard } from './NoteCardWindow.tsx';
 import { QaCardWindow as QaCard, type StagedFollowUpContext } from './QaCardWindow.tsx';
-import { rectsOverlap } from './rectOverlap.ts';
+import { useWebOcclusion } from './useWebOcclusion.ts';
 import type { NoteSessionSnapshot, StudioNoteHandle } from './StudioNotePane.tsx';
 import type { PdfSessionSnapshot, StudioPdfHandle } from './StudioPdfPane.tsx';
 import {
@@ -81,7 +81,7 @@ export default function StudyStudio({
   initialDoc?: StudioDocumentRef;
   appOccluded?: boolean;
   onRememberPdf?: (rootId: string, path: string, page: number) => void;
-  onAddAnchor?: (kind: 'review' | 'mistake', itemTitle: string, anchor: ReviewAnchor) => Promise<boolean>;
+  onAddAnchor?: (kind: 'review' | 'mistake', itemTitle: string, anchor?: ReviewAnchor) => Promise<boolean>;
   onOpenQuickJump?: () => void;
   onDirtyNotesChange?: (dirtyTitles: string[]) => void;
   onExit: () => void;
@@ -118,7 +118,7 @@ export default function StudyStudio({
       }
     }
     return docs;
-  }, [course, roots]);
+  }, [course]);
 
   const [activeDoc, setActiveDoc] = useState<StudioDocumentRef | undefined>(() => initialDoc ?? courseDocs[0]);
 
@@ -140,11 +140,16 @@ export default function StudyStudio({
   const webSessionsRef = useRef(new Map<string, WebSessionSnapshot>());
   const [dirtyNoteTitles, setDirtyNoteTitles] = useState<Record<string, string>>({});
 
-  // Strategy C primary / Strategy A fallback overlap geometry tracking
   const [webViewportRect, setWebViewportRect] = useState<DOMRect | null>(null);
   const tplPopoverRef = useRef<HTMLDivElement>(null);
   const aiPopoverRef = useRef<HTMLDivElement>(null);
-  const [popoverOverlapsWeb, setPopoverOverlapsWeb] = useState(false);
+  const {
+    occluded: webOccluded,
+    setModal: setWebModal,
+    setRect: setWebRect,
+    registerPopover: registerWebPopover,
+    clearByPrefix: clearWebOverlaysByPrefix,
+  } = useWebOcclusion(webViewportRect, [readerWidth, readerMax, dirWidth]);
 
   const connection = useStudioConnection();
   const { provider, model, aiReady, setAiStatusMsg } = connection;
@@ -157,7 +162,6 @@ export default function StudyStudio({
     image?: string;
     fromWebCrop?: boolean;
   } | null>(null);
-  const [askMenuRect, setAskMenuRect] = useState<DOMRect | null>(null);
   const [hoverPreview, setHoverPreview] = useState<{ text: string; x: number; y: number } | null>(null);
   const [anchorOrderMap, setAnchorOrderMap] = useState<Record<string, number>>({});
   const {
@@ -166,7 +170,6 @@ export default function StudyStudio({
   const [stagedQuoteByCard, setStagedQuoteByCard] = useState<Record<string, StagedFollowUpContext>>({});
   const [stagedSourceByCard, setStagedSourceByCard] = useState<Record<string, StudioSource>>({});
   const [activeCardId, setActiveCardId] = useState<string>('');
-  const [expandedCardIds, setExpandedCardIds] = useState<Record<string, boolean>>({});
   const [composerFocusTickByCard, setComposerFocusTickByCard] = useState<Record<string, number>>({});
   const [pendingWebJump, setPendingWebJump] = useState<{ docKey: string; jump: PendingWebJump } | null>(null);
   const noteHandle = useRef<StudioNoteHandle>(null);
@@ -189,8 +192,9 @@ export default function StudyStudio({
       setActiveDoc(initialDoc);
       setReaderOpen(true);
       setPendingMenu(null);
+      setWebRect('ask-menu', null);
     }
-  }, [initialDocKey]);
+  }, [initialDocKey, setWebRect]);
 
   // The session belongs to this mounted component. Revive only replays StrictMode effect setup.
   useEffect(() => {
@@ -225,7 +229,8 @@ export default function StudyStudio({
         setActiveCardId('');
         setPendingWebJump(null);
         setPendingMenu(null);
-        setAskMenuRect(null);
+        setWebRect('ask-menu', null);
+        clearWebOverlaysByPrefix('expanded:');
         setHoverPreview(null);
         void platform.studyWeb?.releaseAll().catch(() => undefined);
         setStudio(defaultStudioState(courseKey));
@@ -269,7 +274,7 @@ export default function StudyStudio({
       setSaveError(message(err));
     });
     return () => { active = false; };
-  }, [courseKey, courseSwitchAttempt, session, flushPendingSave, resetStreams]);
+  }, [courseKey, courseSwitchAttempt, session, flushPendingSave, resetStreams, setWebRect, clearWebOverlaysByPrefix]);
 
   // Ensure initial fallback doc is selected on first mount if activeDoc is unset
   useEffect(() => {
@@ -285,8 +290,8 @@ export default function StudyStudio({
       }
       return null;
     });
-    setAskMenuRect(null);
-  }, []);
+    setWebRect('ask-menu', null);
+  }, [setWebRect]);
 
   // Listen for shortcuts forwarded from embedded WebContentsView (Ctrl+K, non-fullscreen Escape)
   useEffect(() => {
@@ -304,20 +309,14 @@ export default function StudyStudio({
     });
   }, [onOpenQuickJump, dismissPendingMenu]);
 
-  // Strategy C primary / Strategy A fallback: measure ONLY actual DOM popover intersection with web viewport
   useLayoutEffect(() => {
-    if (!webViewportRect || (!tplMenuOpen && !aiMenuOpen)) {
-      setPopoverOverlapsWeb(false);
-      return;
-    }
-    const check = () => {
-      const tplHit = tplMenuOpen && rectsOverlap(tplPopoverRef.current?.getBoundingClientRect(), webViewportRect);
-      const aiHit = aiMenuOpen && rectsOverlap(aiPopoverRef.current?.getBoundingClientRect(), webViewportRect);
-      setPopoverOverlapsWeb(Boolean(tplHit || aiHit));
-    };
-    const raf = window.requestAnimationFrame(check);
-    return () => window.cancelAnimationFrame(raf);
-  }, [tplMenuOpen, aiMenuOpen, webViewportRect, readerWidth, readerMax, dirWidth]);
+    setWebModal('app', appOccluded);
+  }, [appOccluded, setWebModal]);
+
+  useLayoutEffect(() => {
+    registerWebPopover('tpl-popover', tplMenuOpen, tplPopoverRef);
+    registerWebPopover('ai-popover', aiMenuOpen, aiPopoverRef);
+  }, [tplMenuOpen, aiMenuOpen, registerWebPopover]);
 
   // Spawn coordinates on the spatial canvas
   const revealInList = useCallback((id: string) => {
@@ -351,7 +350,7 @@ export default function StudyStudio({
       if (!pendingMenu) return;
       const { source, image, fromWebCrop } = pendingMenu;
       setPendingMenu(null);
-      setAskMenuRect(null);
+      setWebRect('ask-menu', null);
       if (fromWebCrop) {
         void webHandle.current?.finishCrop(false);
       } else if (source.surface === 'web') {
@@ -399,7 +398,7 @@ export default function StudyStudio({
         void runCardStream(id, initialMessages, image);
       }
     },
-    [pendingMenu, nextCardFrame, provider, model, updateStudio, runCardStream, revealInList],
+    [pendingMenu, nextCardFrame, provider, model, updateStudio, runCardStream, revealInList, setWebRect],
   );
 
   // Minimal append-to-existing-card flow: reuses ephemeral pendingImage & follow-up composer without auto-sending
@@ -408,7 +407,7 @@ export default function StudyStudio({
       if (!pendingMenu) return;
       const { source, image, fromWebCrop } = pendingMenu;
       setPendingMenu(null);
-      setAskMenuRect(null);
+      setWebRect('ask-menu', null);
       if (fromWebCrop) {
         void webHandle.current?.finishCrop(false);
       } else if (source.surface === 'web') {
@@ -450,7 +449,7 @@ export default function StudyStudio({
         };
       }, true);
     },
-    [pendingMenu, updateStudio, revealInList],
+    [pendingMenu, updateStudio, revealInList, setWebRect],
   );
 
   const spawnFreeCard = useCallback(
@@ -615,6 +614,7 @@ export default function StudyStudio({
     }, true);
   }, [updateStudio]);
 
+  const prevChildrenRef = useRef(new Map<string, StudioCard[]>());
   const { byId, byParent } = useMemo(() => {
     const byId = new Map<string, StudioCard>();
     const byParent = new Map<string, StudioCard[]>();
@@ -626,6 +626,16 @@ export default function StudyStudio({
       children.push(card);
       byParent.set(parent, children);
     }
+    // Dragging rebuilds studio.cards every frame; reuse unchanged child arrays so
+    // memoized parent cards skip re-rendering and highlight DOM rebuilds.
+    const prev = prevChildrenRef.current;
+    for (const [parent, children] of byParent) {
+      const old = prev.get(parent);
+      if (old && old.length === children.length && old.every((c, i) => c === children[i])) {
+        byParent.set(parent, old);
+      }
+    }
+    prevChildrenRef.current = byParent;
     return { byId, byParent };
   }, [studio.cards]);
   const hiddenCandidate = byId.get(lastHiddenId);
@@ -668,14 +678,6 @@ export default function StudyStudio({
     : 1;
 
   const activeDocKeyStr = activeDoc ? studioDocKey(activeDoc) : '';
-  const askMenuOverlapsWeb = Boolean(
-    pendingMenu
-      && (pendingMenu.source.surface === 'web'
-        || rectsOverlap(pendingMenu.rect, webViewportRect)
-        || rectsOverlap(askMenuRect, webViewportRect)),
-  );
-  const hasExpandedCard = Object.keys(expandedCardIds).length > 0;
-  const webOccluded = Boolean(appOccluded || popoverOverlapsWeb || askMenuOverlapsWeb || hasExpandedCard);
 
   useEffect(() => {
     if (pendingWebJump && pendingWebJump.docKey !== activeDocKeyStr) {
@@ -691,7 +693,6 @@ export default function StudyStudio({
     if (!pendingMenu || !onAddAnchor) return;
     const { source } = pendingMenu;
     const anchor = reviewAnchorFor(source);
-    if (!anchor) return;
     return () => {
       void onAddAnchor(kind, (source.quote || source.title).slice(0, 240), anchor);
       dismissPendingMenu(false);
@@ -824,6 +825,7 @@ export default function StudyStudio({
           activeDoc={activeDoc} dirtyNoteTitles={dirtyNoteTitles}
           onOpen={(doc) => {
             setPendingMenu(null);
+            setWebRect('ask-menu', null);
             setActiveDoc(doc);
             setReaderOpen(true);
           }}
@@ -1021,10 +1023,10 @@ export default function StudyStudio({
               };
               const onDelete = () => deleteCard(card.id);
               const handleReviewCard = onAddAnchor
-                ? (kind: 'review' | 'mistake', targetCard: StudioCard) => {
-                    const anchor = reviewAnchorFor(targetCard.source);
-                    if (anchor) void onAddAnchor(kind, targetCard.title.slice(0, 240), anchor);
-                  }
+                ? (kind: 'review' | 'mistake', targetCard: StudioCard) =>
+                    // Web/free cards have no document anchor; they are still recorded
+                    // by title + course so Ctrl+K can find them. Never fake a jump.
+                    onAddAnchor(kind, targetCard.title.slice(0, 240), reviewAnchorFor(targetCard.source))
                 : undefined;
 
               if (card.kind === 'note') {
@@ -1123,14 +1125,7 @@ export default function StudyStudio({
                   onLocateSource={locateSource}
                   onHoverPreview={setHoverPreview}
                   onExpandedChange={(open) => {
-                    setExpandedCardIds((prev) => {
-                      const isOpen = Boolean(prev[card.id]);
-                      if (isOpen === open) return prev;
-                      const next = { ...prev };
-                      if (open) next[card.id] = true;
-                      else delete next[card.id];
-                      return next;
-                    });
+                    setWebModal(`expanded:${card.id}`, open);
                   }}
                   onAppendNote={(md) => noteHandle.current?.appendMarkdown(md)}
                   onAddReview={handleReviewCard}
@@ -1191,6 +1186,7 @@ export default function StudyStudio({
       {pendingMenu && (
         <AskTemplateMenu
           rect={pendingMenu.rect}
+          avoidRect={pendingMenu.source.surface === 'web' && !pendingMenu.fromWebCrop ? webViewportRect : null}
           templates={studio.templates}
           label={
             pendingMenu.image
@@ -1203,7 +1199,7 @@ export default function StudyStudio({
           defaultAppendCardId={activeCardId}
           onPick={handlePickTemplate}
           onAppendToCard={appendTargets.length > 0 ? handleAppendToCard : undefined}
-          onMenuRectChange={setAskMenuRect}
+          onMenuRectChange={(rect) => setWebRect('ask-menu', rect)}
           onReview={menuReviewAction('review')}
           onMistake={menuReviewAction('mistake')}
           onCopy={

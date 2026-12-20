@@ -1,12 +1,12 @@
 import { constants } from 'node:fs';
 import type { Stats } from 'node:fs';
-import { lstat, open, opendir, realpath } from 'node:fs/promises';
-import { basename, dirname, join } from 'node:path';
+import { lstat, open, opendir } from 'node:fs/promises';
+import { basename, dirname } from 'node:path';
 import { relativePathSchema } from '../shared/actions.ts';
 import { fileKind, MAX_NOTE_BYTES } from '../shared/files.ts';
 import { AppError, hasCode } from './filesystem.ts';
 import type { RootStore } from './roots.ts';
-import { inside } from './roots.ts';
+import { checkPath } from './resources.ts';
 import { localDay } from '../shared/home.ts';
 
 const MAX_VAULT_FILES = 5_000;
@@ -53,7 +53,6 @@ export interface VaultStatsService {
   getStats(query: VaultStatsQuery): Promise<VaultStats>;
   onThisDay(query: VaultStatsQuery & { today: string; useFrontmatterDate?: boolean }): Promise<OnThisDayResult>;
   invalidateRoot(rootId: string): void;
-  clearCache(): void;
 }
 
 export type OnThisDayResult = { files: { path: string; date: string }[]; limited: boolean };
@@ -62,38 +61,6 @@ interface CacheEntry {
   rootId: string;
   stats: VaultStats;
   expiresAt: number;
-}
-
-async function checkAuthorizedPath(root: string, relPath: string, directory = false): Promise<string> {
-  if (!relPath && directory) return root;
-  if (!relativePathSchema.safeParse(relPath).success) {
-    throw new AppError(400, 'invalid_file', '文件路径或目录格式无效。');
-  }
-  let current = root;
-  const pieces = relPath.split('/');
-  try {
-    for (const [index, piece] of pieces.entries()) {
-      current = join(current, piece);
-      const info = await lstat(current);
-      if (info.isSymbolicLink()) {
-        throw new AppError(403, 'symlink_denied', '不支持符号链接或目录联接。');
-      }
-      const expectDir = directory || index < pieces.length - 1;
-      if (expectDir ? !info.isDirectory() : !info.isFile() || info.nlink > 1) {
-        throw new AppError(400, 'invalid_file', '文件路径或类型无效。');
-      }
-    }
-    const canonical = await realpath(current);
-    if (!inside(root, canonical)) {
-      throw new AppError(403, 'path_escape', '路径超出了授权目录。');
-    }
-    return canonical;
-  } catch (error) {
-    if (hasCode(error, 'ENOENT') || hasCode(error, 'ENOTDIR')) {
-      throw new AppError(404, 'file_missing', '目标文件或目录不存在。');
-    }
-    throw error;
-  }
 }
 
 async function readBoundedMarkdown(path: string, limit: number, prefixOnly = false): Promise<Buffer | null> {
@@ -146,7 +113,7 @@ function isExcluded(relPath: string, excludes: readonly string[]): boolean {
 
 async function walkVault(root: string, folder: string, excludes: readonly string[], maxFiles: number,
   visit: (path: string, canonical: string, kind: 'markdown' | 'pdf', info: Stats) => Promise<void>, markdownOnly = false) {
-  const start = await checkAuthorizedPath(root, folder, true);
+  const start = await checkPath(root, folder, true);
   let scannedFiles = 0;
   let inspected = 0;
   let limited = false;
@@ -161,7 +128,7 @@ async function walkVault(root: string, folder: string, excludes: readonly string
       if (isExcluded(path, excludes)) continue;
       if (entry.isDirectory()) {
         try {
-          await walk(await checkAuthorizedPath(root, path, true), path, depth + 1);
+          await walk(await checkPath(root, path, true), path, depth + 1);
         } catch (error) {
           if (!skippable(error)) throw error;
           if (!(error instanceof AppError)) limited = true;
@@ -171,7 +138,7 @@ async function walkVault(root: string, folder: string, excludes: readonly string
       const kind = fileKind(entry.name);
       if (!entry.isFile() || !kind || (markdownOnly && kind !== 'markdown')) continue;
       try {
-        const canonical = await checkAuthorizedPath(root, path, false);
+        const canonical = await checkPath(root, path, false);
         const info = await lstat(canonical);
         if (!info.isFile() || info.isSymbolicLink() || info.nlink > 1) continue;
         scannedFiles++;
@@ -324,10 +291,6 @@ export function createVaultStatsService(
     }
   }
 
-  function clearCache(): void {
-    cache.clear();
-  }
-
   async function getStats(query: VaultStatsQuery): Promise<VaultStats> {
     const folder = query.folder ?? '';
     const excludes = normalizeExcludes(query.excludeFolders);
@@ -459,5 +422,5 @@ export function createVaultStatsService(
     return { files, limited };
   }
 
-  return { getStats, onThisDay, invalidateRoot, clearCache };
+  return { getStats, onThisDay, invalidateRoot };
 }

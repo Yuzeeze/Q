@@ -8,10 +8,8 @@ export interface RectLike {
 }
 
 /**
- * Pure geometric intersection check used by StudyStudio to enforce
- * Strategy C (layout-scoped non-overlapping overlays keep WebContentsView live)
- * with Strategy A (freeze-frame fallback) ONLY when an overlay actually overlaps
- * the native WebContentsView bounds.
+ * Returns whether an overlay intersects the native web viewport. Non-overlapping
+ * overlays keep the live view; actual intersections use a frozen frame.
  */
 export function rectsOverlap(a: RectLike | null | undefined, b: RectLike | null | undefined, margin = 2): boolean {
   if (!a || !b) return false;

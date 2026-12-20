@@ -118,6 +118,17 @@ async function shutdownGracefully(exitCode) {
     }
   }
   try {
+    // Only signal teardown after the close decision. A timed-out flush may
+    // still resolve later, after the user chose to stay in the workspace.
+    if (shellView && !shellView.webContents.isDestroyed() && !shellView.webContents.isCrashed()) {
+      let timeout;
+      try {
+        await Promise.race([
+          shellView.webContents.executeJavaScript("window.dispatchEvent(new Event('q-will-exit'))").catch(() => undefined),
+          new Promise(resolve => { timeout = setTimeout(resolve, 250); }),
+        ]);
+      } finally { clearTimeout(timeout); }
+    }
     if (studyWebManager) {
       await studyWebManager.releaseAll({ clearCheckpoints: true }).catch(() => undefined);
     }
@@ -277,6 +288,13 @@ function registerTrustedIpc() {
       nodeVersion: process.versions.node,
       appVersion,
     };
+  });
+
+  ipcMain.handle('q:window-close', (event) => {
+    assertTrustedIpcSender(event, shellView?.webContents, trustedOrigin);
+    if (!mainWindow || mainWindow.isDestroyed()) return false;
+    mainWindow.close();
+    return true;
   });
 
   studyWebManager = createStudyWebManager({
