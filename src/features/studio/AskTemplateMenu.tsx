@@ -11,6 +11,7 @@ export interface AppendCardTarget {
 
 export function AskTemplateMenu({
   rect,
+  avoidRect,
   templates,
   label,
   appendTargets,
@@ -24,6 +25,7 @@ export function AskTemplateMenu({
   onMenuRectChange,
 }: {
   rect: DOMRect;
+  avoidRect?: DOMRect | null;
   templates: StudioTemplate[];
   label?: string;
   appendTargets?: AppendCardTarget[];
@@ -62,29 +64,43 @@ export function AskTemplateMenu({
     const el = ref.current;
     if (!el) return;
     let active = true;
-    const virtualRef = { getBoundingClientRect: () => rect };
-    void computePosition(virtualRef, el, {
-      placement: 'bottom-start',
-      strategy: 'fixed',
-      middleware: [
-        offset(8),
-        flip({ fallbackPlacements: ['right-start', 'top-start', 'left-start'], padding: 12 }),
-        shift({ padding: 12, crossAxis: true }),
-      ],
-    }).then(({ x, y }) => {
-      if (!active) return;
-      setCoords({ x, y, ready: true });
-      window.requestAnimationFrame(() => {
-        if (active && ref.current) {
-          onMenuRectRef.current?.(ref.current.getBoundingClientRect());
-        }
-      });
-    });
+    let generation = 0;
+    const position = async () => {
+      const ticket = ++generation;
+      const { width, height } = el.getBoundingClientRect();
+      // Native web contents sit above the shell. Prefer an adjacent free column.
+      const side = avoidRect && (avoidRect.right + width + 20 <= window.innerWidth
+        ? avoidRect.right + 8
+        : avoidRect.left >= width + 20 ? avoidRect.left - width - 8 : null);
+      const { x, y } = side != null
+        ? { x: side, y: Math.max(12, Math.min(rect.top, window.innerHeight - height - 12)) }
+        : await computePosition({ getBoundingClientRect: () => rect }, el, {
+          placement: 'bottom-start',
+          strategy: 'fixed',
+          middleware: [
+            offset(8),
+            flip({ fallbackPlacements: ['right-start', 'top-start', 'left-start'], padding: 12 }),
+            shift({ padding: 12, crossAxis: true }),
+          ],
+        });
+      if (!active || ticket !== generation) return;
+      const left = Math.round(x);
+      const top = Math.round(y);
+      setCoords({ x: left, y: top, ready: true });
+      onMenuRectRef.current?.(new DOMRect(left, top, width, height));
+    };
+    void position();
+    const observer = new ResizeObserver(() => void position());
+    observer.observe(el);
+    window.addEventListener('resize', position);
     return () => {
       active = false;
-      onMenuRectRef.current?.(null);
+      observer.disconnect();
+      window.removeEventListener('resize', position);
     };
-  }, [rect]);
+  }, [rect, avoidRect]);
+
+  useLayoutEffect(() => () => onMenuRectRef.current?.(null), []);
 
   useEffect(() => {
     const onPointerDown = (event: PointerEvent) => {

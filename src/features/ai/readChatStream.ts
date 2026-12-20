@@ -1,8 +1,4 @@
-import { recordAiTiming } from './streamTiming.ts';
-
 export async function readChatStream(body: NonNullable<Response['body']>, onTextSoFar: (text: string) => void): Promise<string> {
-  const started = performance.now();
-  let parsing = 0;
   const reader = body.pipeThrough(new TextDecoderStream()).getReader();
   let buffer = '';
   let text = '';
@@ -26,9 +22,7 @@ export async function readChatStream(body: NonNullable<Response['body']>, onText
       buffer = lines.pop()!;
       for (const line of lines) {
         if (!line.trim()) continue;
-        const beforeParse = performance.now();
         const data = JSON.parse(line);
-        parsing += performance.now() - beforeParse;
         if (data.error) throw new Error(data.error + ' (' + data.code + ')');
         if (data.done && data.text) return String(data.text);
         if (data.delta) {
@@ -41,18 +35,12 @@ export async function readChatStream(body: NonNullable<Response['body']>, onText
       }
       if (first && text) {
         first = false;
-        const firstAt = performance.now();
-        recordAiTiming('firstDelta', firstAt - started);
         flush();
-        if (typeof requestAnimationFrame === 'function' && !document.hidden) {
-          requestAnimationFrame(() => requestAnimationFrame(() => recordAiTiming('nextPaint', performance.now() - firstAt)));
-        }
       }
     }
   } finally {
     if (timer !== undefined) clearTimeout(timer);
     if (frame !== undefined) cancelAnimationFrame(frame);
-    recordAiTiming('parse', parsing);
     await reader.cancel().catch(() => {});
   }
 }

@@ -1,7 +1,7 @@
 import { providers, type AiModel, type Provider } from '../../../shared/ai.ts';
 
-export const CUSTOM_MODELS_STORAGE_KEY = 'q.ai.customModels.v1';
-export const CUSTOM_MODEL_ID_PATTERN = /^[a-zA-Z0-9_.:/-]{1,200}$/;
+const CUSTOM_MODELS_STORAGE_KEY = 'q.ai.customModels.v1';
+const CUSTOM_MODEL_ID_PATTERN = /^[a-zA-Z0-9_.:/-]{1,200}$/;
 export type CustomModelMap = Partial<Record<Provider, string[]>>;
 
 function readCustomModels(): CustomModelMap {

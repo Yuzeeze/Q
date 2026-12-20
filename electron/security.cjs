@@ -245,7 +245,6 @@ module.exports = {
   isTrustedShellOrigin,
   isTrustedShellSubframeUrl,
   stripHeaderCaseInsensitive,
-  getHeaderCaseInsensitive,
   evaluateDesktopTokenInjection,
   assertTrustedIpcSender,
 };

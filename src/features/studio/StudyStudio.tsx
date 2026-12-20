@@ -118,7 +118,7 @@ export default function StudyStudio({
       }
     }
     return docs;
-  }, [course, roots]);
+  }, [course]);
 
   const [activeDoc, setActiveDoc] = useState<StudioDocumentRef | undefined>(() => initialDoc ?? courseDocs[0]);
 
@@ -140,7 +140,7 @@ export default function StudyStudio({
   const webSessionsRef = useRef(new Map<string, WebSessionSnapshot>());
   const [dirtyNoteTitles, setDirtyNoteTitles] = useState<Record<string, string>>({});
 
-  // Strategy C primary / Strategy A fallback overlap geometry tracking
+  // Track actual popover intersections with the native web viewport.
   const [webViewportRect, setWebViewportRect] = useState<DOMRect | null>(null);
   const tplPopoverRef = useRef<HTMLDivElement>(null);
   const aiPopoverRef = useRef<HTMLDivElement>(null);
@@ -304,7 +304,7 @@ export default function StudyStudio({
     });
   }, [onOpenQuickJump, dismissPendingMenu]);
 
-  // Strategy C primary / Strategy A fallback: measure ONLY actual DOM popover intersection with web viewport
+  // Freeze the native view only when a measured DOM popover actually intersects it.
   useLayoutEffect(() => {
     if (!webViewportRect || (!tplMenuOpen && !aiMenuOpen)) {
       setPopoverOverlapsWeb(false);
@@ -669,10 +669,7 @@ export default function StudyStudio({
 
   const activeDocKeyStr = activeDoc ? studioDocKey(activeDoc) : '';
   const askMenuOverlapsWeb = Boolean(
-    pendingMenu
-      && (pendingMenu.source.surface === 'web'
-        || rectsOverlap(pendingMenu.rect, webViewportRect)
-        || rectsOverlap(askMenuRect, webViewportRect)),
+    pendingMenu && rectsOverlap(askMenuRect, webViewportRect),
   );
   const hasExpandedCard = Object.keys(expandedCardIds).length > 0;
   const webOccluded = Boolean(appOccluded || popoverOverlapsWeb || askMenuOverlapsWeb || hasExpandedCard);
@@ -1191,6 +1188,7 @@ export default function StudyStudio({
       {pendingMenu && (
         <AskTemplateMenu
           rect={pendingMenu.rect}
+          avoidRect={pendingMenu.source.surface === 'web' && !pendingMenu.fromWebCrop ? webViewportRect : null}
           templates={studio.templates}
           label={
             pendingMenu.image

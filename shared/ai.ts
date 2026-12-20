@@ -24,10 +24,10 @@ export const aiAnchorSchema = z.strictObject({
 });
 export type AiAnchor = z.infer<typeof aiAnchorSchema>;
 
-// Strictly excludes local source anchors / filesystem paths so they can never be sent to AI providers.
 export const reasoningEfforts = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 export type ReasoningEffort = typeof reasoningEfforts[number];
 
+// Strictly excludes local source anchors / filesystem paths so they can never be sent to AI providers.
 export const chatSchema = z.strictObject({
   reasoningEffort: z.enum(reasoningEfforts).optional(),
   images: z.array(z.string().max(2_800_000).regex(/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/)).max(4).optional(),

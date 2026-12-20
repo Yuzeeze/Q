@@ -126,7 +126,7 @@ export function StudioWebPane({
   sessionState?: WebSessionSnapshot;
   /** Optional explicit jump target when mounting this pane from a QA card's locate button */
   initialJump?: PendingWebJump | null;
-  /** True ONLY when an actual DOM modal/popover physically overlaps this web viewport (Strategy A fallback). */
+  /** True only when a DOM modal or popover physically overlaps this web viewport. */
   occluded: boolean;
   cards?: StudioCard[];
   handleRef?: Ref<StudioWebHandle>;
@@ -147,10 +147,10 @@ export function StudioWebPane({
   onDismissMenuRef.current = onDismissMenu;
   const onAnchorOrderRef = useRef(onAnchorOrderChange);
   onAnchorOrderRef.current = onAnchorOrderChange;
-  const initialSessionRef = useRef(sessionState);
-  initialSessionRef.current = sessionState;
-  const initialJumpRef = useRef(initialJump);
-  initialJumpRef.current = initialJump;
+  const latestSessionRef = useRef(sessionState);
+  latestSessionRef.current = sessionState;
+  const latestJumpRef = useRef(initialJump);
+  latestJumpRef.current = initialJump;
 
   const [currentUrl, setCurrentUrl] = useState(sessionState?.url || url);
   const [pageTitle, setPageTitle] = useState(sessionState?.title || title);
@@ -166,9 +166,10 @@ export function StudioWebPane({
   const [cleanMode, setCleanMode] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [notice, setNotice] = useState('');
-  const [frozenImage, setFrozenImage] = useState<string | null>(null);
+  const [cropHint, setCropHint] = useState('');
+  const [frozenImage, setFrozenImage] = useState<{ src: string; id?: number | null } | null>(null);
 
-  // Stage 2.2: Region crop state (reuses shared PDF crop algorithm & prepareImage pipeline)
+  // Region crop reuses the PDF crop algorithm and image preparation pipeline.
   const [cropping, setCropping] = useState(false);
   const [cropBusy, setCropBusy] = useState(false);
   const [cropCapture, setCropCapture] = useState<CropCaptureState | null>(null);
@@ -259,6 +260,7 @@ export function StudioWebPane({
   const resetCropUi = useCallback(() => {
     cropDragRef.current = null;
     cropPendingMenuRef.current = false;
+    setCropHint('');
     setCropBox(null);
     setCropping(false);
     setCropCapture(null);
@@ -269,9 +271,9 @@ export function StudioWebPane({
   const finishCrop = useCallback(
     async (cancelled: boolean) => {
       const wasPlaying = Boolean(cropCapture?.wasPlaying);
-      resetCropUi();
       if (studyWeb) {
         const res = await studyWeb.endCrop({ resumeIfWasPlaying: cancelled }).catch(() => undefined);
+        resetCropUi();
         if (cancelled && wasPlaying && res && !res.resumed) {
           setNotice('已取消框选；未能自动恢复视频播放，请手动点击播放。');
         }
@@ -313,7 +315,7 @@ export function StudioWebPane({
         scrollY: res.scrollY ?? res.state?.scrollY ?? null,
       };
       setCropCapture(capture);
-      setFrozenImage(res.dataUrl);
+      setFrozenImage({ src: res.dataUrl, id: res.frameId });
       setCropping(true);
       setCropBox(null);
       setMediaCapability(capture.mediaCapability);
@@ -397,8 +399,8 @@ export function StudioWebPane({
     setNotice('');
     resetCropUi();
 
-    const saved = initialSessionRef.current;
-    const jump = initialJumpRef.current;
+    const saved = latestSessionRef.current;
+    const jump = latestJumpRef.current;
     setCurrentUrl(jump?.url || saved?.url || url);
     setPageTitle(saved?.title || title);
     setTimestampSec(typeof jump?.timestampSec === 'number' ? jump.timestampSec : (saved?.timestampSec ?? null));
@@ -541,7 +543,7 @@ export function StudioWebPane({
     };
   }, [studyWeb, viewKey]);
 
-  // Strategy A Fallback: freeze 1 frame ONLY when occluded === true (and not already frozen by active crop)
+  // Freeze one frame only while occluded and not already frozen for an active crop.
   const occludedOnceRef = useRef(false);
   useEffect(() => {
     if (!studyWeb) return;
@@ -551,7 +553,7 @@ export function StudioWebPane({
       occludedOnceRef.current = true;
       void studyWeb.freezeFrame().then((res) => {
         if (cancelled) return;
-        setFrozenImage(res?.dataUrl ?? null);
+        setFrozenImage(res?.dataUrl ? { src: res.dataUrl, id: res.frameId } : null);
         if (res?.state?.key === viewKey) {
           onSessionRef.current?.({
             url: res.state.url || currentUrl,
@@ -564,8 +566,10 @@ export function StudioWebPane({
         }
       }).catch(() => undefined);
     } else if (occludedOnceRef.current) {
-      setFrozenImage(null);
-      void studyWeb.unfreeze();
+      occludedOnceRef.current = false;
+      void studyWeb.unfreeze().then(() => {
+        if (!cancelled) setFrozenImage(null);
+      });
     }
     return () => { cancelled = true; };
   }, [studyWeb, occluded, viewKey, cropping]);
@@ -584,7 +588,7 @@ export function StudioWebPane({
       const rect = stage.getBoundingClientRect();
       const mapped = mapBoxToCanvasPixels(box, rect.width, rect.height, sourceCanvas.width, sourceCanvas.height);
       if (!mapped) {
-        setNotice('框选区域太小，请重新框选或按 Esc 取消。');
+        setCropHint('框选区域太小，请重新框选或按 Esc 取消。');
         return;
       }
       const cropped = cropCanvasRegion(sourceCanvas, mapped);
@@ -749,7 +753,7 @@ export function StudioWebPane({
           </button>
           <button
             type="button"
-            className={cropping ? 'primary' : 'quiet-button'}
+            className={cropping ? 'quiet-button is-active-toggle' : 'quiet-button'}
             aria-pressed={cropping}
             disabled={cropBusy}
             title="框选网页或视频区域提问（仅本轮发送，不落盘）"
@@ -768,9 +772,9 @@ export function StudioWebPane({
         </div>
       </div>
 
-      {cropping && (
-        <div className="studio-doc-banner" role="status">
-          {cropCapture?.hasVideo
+      {cropping && !notice && (
+        <div className="studio-doc-banner studio-crop-hint" role="status">
+          {cropHint || (cropCapture?.hasVideo
             ? cropCapture.pausedNow
               ? cropCapture.wasPlaying
                 ? '视频已暂停 · 拖动框选代码、公式或图表，松开后选择提问模板（按 Esc 取消并恢复原播放状态）。'
@@ -778,18 +782,32 @@ export function StudioWebPane({
               : cropCapture.pauseFailed
                 ? '未能确认视频已暂停：视频可能仍在播放。已截取当前画面，仍可继续框选（按 Esc 取消）。'
                 : '已截取当前可见画面 · 拖动框选代码、公式或图表，松开后选择提问模板（按 Esc 取消）。'
-            : '已截取当前可见画面 · 拖动框选代码、公式或图表，松开后选择提问模板（按 Esc 取消）。'}
+            : '已截取当前可见画面 · 拖动框选代码、公式或图表，松开后选择提问模板（按 Esc 取消）。')}
         </div>
       )}
-      {notice && <div className="studio-doc-banner" role="status">{notice}</div>}
+      {notice && <div className={cropping ? 'studio-doc-banner studio-crop-hint' : 'studio-doc-banner'} role="status">{notice}</div>}
       {loadError && <div className="studio-doc-banner is-error" role="alert">{loadError}</div>}
 
       <div ref={stageRef} className="studio-web-stage" aria-label={`网页资料视图：${pageTitle || title}`}>
         {frozenImage ? (
           <img
-            src={frozenImage}
+            key={frozenImage.id}
+            src={frozenImage.src}
             alt=""
-            className={cropping ? 'studio-web-freeze is-crop-frame' : 'studio-web-freeze'}
+            className="studio-web-freeze"
+            onLoad={(event) => {
+              const image = event.currentTarget;
+              const id = frozenImage.id;
+              if (id == null) return;
+              requestAnimationFrame(() => requestAnimationFrame(() => {
+                if (image.isConnected) void studyWeb.frameReady(id);
+              }));
+            }}
+            onError={() => {
+              if (cropping) void cancelCrop();
+              else if (frozenImage.id != null) void studyWeb.frameReady(frozenImage.id);
+              setNotice('网页截图加载失败，请重试。');
+            }}
             draggable={false}
           />
         ) : loading ? (
@@ -804,6 +822,7 @@ export function StudioWebPane({
             onPointerDown={(event) => {
               if (event.button !== 0 || !stageRef.current) return;
               event.preventDefault();
+              setCropHint('');
               event.currentTarget.setPointerCapture(event.pointerId);
               const rect = stageRef.current.getBoundingClientRect();
               const sx = Math.max(0, Math.min(rect.width, event.clientX - rect.left));

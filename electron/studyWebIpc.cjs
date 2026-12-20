@@ -20,14 +20,15 @@ function registerStudyWebIpc(ipcMain, studyWebManager, getShellContents, getTrus
   handle('q:study-web-hide', async (opts) => {
     return studyWebManager.hide(opts || {});
   });
+  handle('q:study-web-frame-ready', (id) => studyWebManager.frameReady(id));
   handle('q:study-web-freeze', async () => {
-    return studyWebManager.freezeFrame();
+    return studyWebManager.freezeFrame(true);
   });
   handle('q:study-web-unfreeze', () => {
     return studyWebManager.unfreeze();
   });
   handle('q:study-web-begin-crop', async () => {
-    return studyWebManager.beginCrop();
+    return studyWebManager.beginCrop(true);
   });
   handle('q:study-web-end-crop', async (opts) => {
     return studyWebManager.endCrop(opts || {});

@@ -93,7 +93,7 @@ export const pluginPackageSchema = z.strictObject({
   apiVersion: z.union([z.literal(1), z.literal(2), z.literal(3)]),
   id: idSchema,
   name: titleSchema,
-  version: z.string().regex(/^\d{1,4}\.\d{1,4}\.\d{1,4}$/u),
+  version: z.string().regex(/^\d{1,4}\.\d{1,4}\.\d{1,4}$/u, '版本号格式须为 x.y.z'),
   description: z.string().max(800),
   icon: z.enum(pluginIcons).optional(),
   slots: z.array(z.enum(pluginSlots)).min(1).max(pluginSlots.length)

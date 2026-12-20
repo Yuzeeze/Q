@@ -101,10 +101,6 @@ export class RssFeedCache {
 
 const defaultFeedCache = new RssFeedCache();
 
-export function clearRssFeedCache(): void {
-  defaultFeedCache.clear();
-}
-
 function rawAuthorityHasAtSign(rawUrl: string): boolean {
   const schemeEnd = rawUrl.indexOf('://');
   if (schemeEnd === -1) return false;

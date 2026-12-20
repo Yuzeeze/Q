@@ -133,7 +133,7 @@ function lerpRgb(a: [number, number, number], b: [number, number, number], t: nu
   ];
 }
 
-export function skyPhaseForMinute(minuteOfDay: number, solar?: SolarSchedule): { phase: SkyPhase; label: string; poem: string } {
+function skyPhaseForMinute(minuteOfDay: number, solar?: SolarSchedule): { phase: SkyPhase; label: string; poem: string } {
   const m = ((minuteOfDay % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY;
   const b = resolveSkyBoundaries(solar);
   if (m >= b.dawnStart && m < b.morningStart) return { phase: 'dawn', label: '拂晓', poem: '微光初醒' };

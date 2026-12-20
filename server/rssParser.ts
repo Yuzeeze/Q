@@ -398,7 +398,7 @@ function findElements(xml: string, tagName: string, limit = Infinity): XmlElemen
     const openIdx = lowerXml.indexOf(openToken, cursor);
     if (openIdx === -1) break;
     if (cdataIdx !== -1 && cdataIdx < openIdx) {
-      const cdataEnd = xml.indexOf(']]>', cdataStartEnd(cdataIdx));
+      const cdataEnd = xml.indexOf(']]>', cdataIdx + 9);
       if (cdataEnd === -1) break;
       cursor = cdataEnd + 3;
       continue;
@@ -482,10 +482,6 @@ function findElements(xml: string, tagName: string, limit = Infinity): XmlElemen
   }
 
   return matches;
-}
-
-function cdataStartEnd(cdataIdx: number): number {
-  return cdataIdx + 9;
 }
 
 function findFirstElement(xml: string, tagNames: readonly string[]): XmlElementMatch | null {

@@ -28,14 +28,13 @@ const {
     cleanModeSupported: boolean;
     defaultCleanMode: boolean;
     cleanCss: string;
-    preserveOriginalPage: boolean;
   };
   isKnownEmbedPlayerUrl: (url: string) => boolean;
   scoreVideoCandidate: (candidate: Record<string, unknown>, preferredFrameKey?: string | null) => number;
 };
 
 async function withTempDir(fn: (dir: string) => Promise<void>) {
-  const dir = await mkdtemp(join(tmpdir(), 'mlw-stage2-3-'));
+  const dir = await mkdtemp(join(tmpdir(), 'mlw-web-video-adapters-'));
   try {
     await fn(dir);
   } finally {
@@ -59,7 +58,6 @@ test('siteAdapters progressively enhance Bilibili/YouTube while strictly preserv
   const cs50 = detectSiteProfile('https://cs50.harvard.edu/x/2024/weeks/4/');
   assert.equal(cs50.id, 'course');
   assert.equal(cs50.cleanModeSupported, false);
-  assert.equal(cs50.preserveOriginalPage, true);
   assert.equal(cs50.cleanCss, '');
 
   const cs61a = detectSiteProfile('https://cs61a.org/');
@@ -70,7 +68,6 @@ test('siteAdapters progressively enhance Bilibili/YouTube while strictly preserv
   const coursera = detectSiteProfile('https://www.coursera.org/learn/machine-learning');
   assert.equal(coursera.id, 'coursera');
   assert.equal(coursera.cleanModeSupported, false);
-  assert.equal(coursera.preserveOriginalPage, true);
   assert.equal(coursera.cleanCss, '');
 
   const generic = detectSiteProfile('https://developer.mozilla.org/en-US/docs/Web/API/HTMLMediaElement');
@@ -212,7 +209,7 @@ test('computeVideoFocusLayout expands reader while keeping right thinking canvas
   assert.equal(studioStateSchema.safeParse(stateWithExtra).success, true);
 });
 
-test('Electron studyWebManager Stage 2.3: iframe video control, multi-video active ranking, SPA timestamp reset, and honest degradation', { timeout: 120_000 }, async () => {
+test('Electron studyWebManager: iframe video control, multi-video active ranking, SPA timestamp reset, and honest degradation', { timeout: 120_000 }, async () => {
   await withTempDir(async (dir) => {
     const fixtureServer = createServer((req, res) => {
       const parsed = new URL(req.url || '/', 'http://127.0.0.1');
@@ -329,7 +326,7 @@ test('Electron studyWebManager Stage 2.3: iframe video control, multi-video acti
     const port = (fixtureServer.address() as { port: number }).port;
     const baseUrl = `http://127.0.0.1:${port}`;
 
-    const workerScript = join(dir, 'stage2-3-worker.cjs');
+    const workerScript = join(dir, 'web-video-adapters-worker.cjs');
     const userDataDir = join(dir, 'electron-userdata');
     await writeFile(workerScript, `'use strict';
 const { app, BaseWindow, session } = require('electron');
@@ -342,7 +339,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 app.whenReady().then(async () => {
   const win = new BaseWindow({ width: 1280, height: 820, show: true });
-  const webSes = session.fromPartition('persist:test-stage23-web');
+  const webSes = session.fromPartition('persist:test-web-video-adapters-web');
   const baseUrl = ${JSON.stringify(baseUrl)};
 
   const events = [];

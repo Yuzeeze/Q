@@ -64,6 +64,11 @@ export function StudioPdfPane({
   const [zoom, setZoom] = useState(sessionState?.zoom ?? 1.1);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(''), 4000);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
   const [cropping, setCropping] = useState(false);
   const [cropBox, setCropBox] = useState<LocalBox | null>(null);
   const [pageTextCache, setPageTextCache] = useState('');
@@ -77,15 +82,15 @@ export function StudioPdfPane({
   const cropDrag = useRef<{ startX: number; startY: number; pointerId: number } | null>(null);
   const scrollTopRef = useRef<number>(sessionState?.scrollTop ?? 0);
   const restoredScrollRef = useRef(false);
-  const initialSessionRef = useRef(sessionState);
-  initialSessionRef.current = sessionState;
+  const latestSessionRef = useRef(sessionState);
+  latestSessionRef.current = sessionState;
   const onSessionRef = useRef(onSessionChange);
   onSessionRef.current = onSessionChange;
 
   const number = pdf ? Math.max(1, Math.min(pdf.numPages, page)) : 1;
 
   useEffect(() => {
-    const saved = initialSessionRef.current;
+    const saved = latestSessionRef.current;
     setPage(saved?.page ?? initialPage ?? 1);
     setZoom(saved?.zoom ?? 1.1);
     scrollTopRef.current = saved?.scrollTop ?? 0;
@@ -306,10 +311,11 @@ export function StudioPdfPane({
           </button>
           <button
             type="button"
-            className={cropping ? 'primary' : 'quiet-button'}
+            className={cropping ? 'quiet-button is-active-toggle' : 'quiet-button'}
             aria-pressed={cropping}
             disabled={!pdf}
             onClick={() => {
+              setNotice('');
               setCropping((v) => !v);
               setCropBox(null);
             }}
@@ -319,8 +325,8 @@ export function StudioPdfPane({
         </div>
       </div>
 
-      {cropping && <div className="studio-doc-banner">在下方 PDF 上拖动框选公式或图表，松开后选择提问模板（Esc 取消）。</div>}
-      {notice && <div className="studio-doc-banner" role="status">{notice}</div>}
+      {cropping && !notice && <div className="studio-doc-banner studio-crop-hint">在下方 PDF 上拖动框选公式或图表，松开后选择提问模板（Esc 取消）。</div>}
+      {notice && <div className="studio-doc-banner studio-crop-hint" role="status">{notice}</div>}
       {error && <div className="studio-doc-banner is-error" role="alert">{error}</div>}
       {!pdf && !error && <p className="studio-doc-empty">正在加载 PDF…</p>}
 

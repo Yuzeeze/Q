@@ -34,12 +34,12 @@
   }
 
   :where(.workbench, dialog, .course-management-actions) :focus-visible { outline-offset: 2px; }
-  :where(.workbench, dialog) :where(button, input:not([type='checkbox'], [type='radio']), select, .button-like) {
+  :where(.workbench, dialog) :where(button, input:not([type='checkbox'], [type='radio']), select) {
     min-height: var(--desktop-control);
     border-radius: var(--desktop-radius);
   }
-  :where(.workbench, dialog) :where(button, .button-like) { font-size: var(--desktop-label); }
-  :where(.workbench, dialog) :where(button:not(.drawer-shade, .habit-day), .button-like, .course-nav-course):active:enabled,
+  :where(.workbench, dialog) :where(button) { font-size: var(--desktop-label); }
+  :where(.workbench, dialog) :where(button:not(.drawer-shade, .habit-day), .course-nav-course):active:enabled,
   .workbench a.course-nav-course:active {
     box-shadow: inset 0 0 0 1px var(--accent), inset 0 0 0 100px var(--desktop-press);
   }

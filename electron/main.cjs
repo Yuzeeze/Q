@@ -279,6 +279,13 @@ function registerTrustedIpc() {
     };
   });
 
+  ipcMain.handle('q:window-close', (event) => {
+    assertTrustedIpcSender(event, shellView?.webContents, trustedOrigin);
+    if (!mainWindow || mainWindow.isDestroyed()) return false;
+    mainWindow.close();
+    return true;
+  });
+
   studyWebManager = createStudyWebManager({
     getMainWindow: () => mainWindow,
     getShellView: () => shellView,

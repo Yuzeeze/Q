@@ -1,11 +1,10 @@
-# Q 工作台工程交接
+# Q 工作台工程说明
 
-更新：2026-12-20。本文只描述当前代码和仍然有效的约束；历史实现过程由 Git 保存。
+更新：2026-12-20。本文描述当前代码和仍然有效的约束。
 
 ## 当前事实来源
 
-- 实际桌面代码位于 `studystudio_web_learning_space` worktree，分支 `stage-2.3-acceptance`。
-- 架构清理前的完整现场保存在本地提交 `6b37216`。不要用主检出或其他 worktree 判断当前行为。
+- 实际桌面代码位于 `studystudio_web_learning_space` worktree，分支 `stage-2.3-acceptance`。不要用主检出或其他 worktree 判断当前行为。
 - `npm run desktop` 会先执行类型检查和前端构建，再启动 Electron；已有最新 `dist/` 时使用 `npm run desktop:run`。
 - 当前没有安装包/asar 发布路径。Electron 直接运行 `electron/main.cjs`，加载 `dist/`、`server/` 和 `shared/`。
 - 真实桌面通过 `MLW_DATA_DIR` 指定真实工作区，并使用默认 Electron 用户配置。不要用同一真实数据目录并行启动多个实例。
@@ -81,19 +80,13 @@ node --check tests/desktopSecurityVerification.cjs
 完整回归：
 
 ```bash
-node --test --test-concurrency=1 tests/*.test.ts
-node tests/workspace.e2e.ts
+npm test
+npm run test:e2e
 ```
 
+`npm test` 先构建当前源码，避免桌面行为测试读取陈旧 `dist`。Pages 子路径与插件沙箱分别使用 `npm run test:e2e:pages` 和 `npm run test:e2e:plugins`；后者需要有头浏览器环境。
+
 `workspace.e2e.ts` 是一条有共享状态的完整学习旅程，不是独立场景集合。修改局部模块时优先运行对应的独立测试，再运行完整旅程；不要把完整旅程通过等同于真实账号或真实外部网站授权完成。
-
-## 本次架构清理验收
-
-- 目标 worktree 的 `npm run build` 退出码 0，包含类型检查和 Vite 生产构建。
-- 155 项非 GUI 测试通过；21 项桌面/浏览器行为测试通过。CDP 截图回退首次失败，单独复跑通过，仍按时序波动观察。
-- `node tests/workspace.e2e.ts` 退出码 0。
-- 真实生产首页、精读画布打开与返回正常；未对真实数据执行保存故障注入。
-- 最终生产启动时 360 已重新运行，启动仍为 16728 ms。稳定低于 3 秒仍是未解决的环境目标，详见 `PERFORMANCE.md`。
 
 ## 长期维护规则
 
@@ -103,4 +96,4 @@ node tests/workspace.e2e.ts
 - 新 session、队列或控制器必须有明确销毁语义，并检查 StrictMode、快速切换和组件卸载。
 - 纯解析器、安全校验和原子写入可以保留领域必要的复杂度，不因行数机械拆分。
 - 新增跨层 IPC 必须同步更新契约和不可信发送者拒绝测试。
-- 不越过 Stage 2.3 已定义的账号授权与真实外部服务验收门槛。
+- 不绕过账号授权与真实外部服务验收门槛。

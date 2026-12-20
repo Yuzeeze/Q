@@ -1,9 +1,8 @@
 import { lazy, Suspense, useMemo, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { PanelLeftClose, PanelLeftOpen, Search, Volume2 } from 'lucide-react';
+import { PanelLeftClose, PanelLeftOpen, Search, Volume2, X } from 'lucide-react';
 import type { AiAnchor } from '../shared/ai.ts';
 import type { StudioDocumentRef } from './features/studio/studioDocuments.ts';
-import { ambientAudio } from './services/ambientAudio.ts';
-import type { AmbientSoundId } from './services/ambientAudio.ts';
+import { ambientAudio, ambientSoundLabels } from './services/ambientAudio.ts';
 import { defaultAppearance, resolveEffectiveAppearance } from '../shared/appearance.ts';
 import type { Appearance } from '../shared/appearance.ts';
 import { builtinPlugins, installPlugin, MAX_PLUGIN_PACKAGES, pluginIntentAllowed, pluginMissingBuiltins } from '../shared/plugins.ts';
@@ -59,9 +58,6 @@ function StudyStudio(props: React.ComponentProps<typeof LazyStudio>) {
   return <Panel {...props} />;
 }
 const narrowScreen = '(max-width: 760px)';
-const ambientLabels: Record<AmbientSoundId, string> = {
-  rain: '细雨', wind: '微风', fireplace: '炉火', pink: '粉红噪音', brown: '深沉棕噪', cafe: '咖啡馆',
-};
 
 export function App() {
   const state = useWorkspace();
@@ -98,7 +94,7 @@ export function App() {
   const [quickReview, setQuickReview] = useState<NonNullable<Home['reviewItems']>[number]>();
   const [focusCompleted, setFocusCompleted] = useState<FocusTimer>();
   const [jump, setJump] = useState(false);
-  const [aiOpen, setAiOpen] = useState(false);
+  const [studioOpen, setStudioOpen] = useState(false);
   const [studioDoc, setStudioDoc] = useState<StudioDocumentRef>();
   const studioDirtyNotesRef = useRef<string[]>([]);
   const [appearancePreview, setAppearancePreview] = useState<Appearance>();
@@ -363,7 +359,7 @@ export function App() {
   }, navigation ? 'page-navigation' : 'changes');
 
   function confirmStudioLeave(actionLabel: string): boolean {
-    if (!aiOpen || studioDirtyNotesRef.current.length === 0) return true;
+    if (!studioOpen || studioDirtyNotesRef.current.length === 0) return true;
     const names = studioDirtyNotesRef.current.join('、');
     const ok = window.confirm(`当前有未保存的笔记草稿（${names}）。确定放弃未保存修改并${actionLabel}吗？`);
     if (ok) studioDirtyNotesRef.current = [];
@@ -682,16 +678,16 @@ export function App() {
         <span className="jump-label">快速跳转</span><kbd>Ctrl K</kbd>
       </button>
       <div className="masthead-end">
-        {!isPagesDemo && <button type="button" aria-label="精读画布" aria-expanded={aiOpen} onClick={() => {
-          if (aiOpen && !confirmStudioLeave('退出精读画布')) return;
+        {!isPagesDemo && <button type="button" aria-label="精读画布" aria-expanded={studioOpen} onClick={() => {
+          if (studioOpen && !confirmStudioLeave('退出精读画布')) return;
           setStudioDoc(undefined);
-          setAiOpen(!aiOpen);
+          setStudioOpen(!studioOpen);
         }}>精读画布</button>}
         {ambientPluginEnabled && ambientState.active && <button type="button" className="quiet-button topbar-ambient-pill"
-          title={`正在播放环境音「${ambientLabels[ambientState.active]}」，点击停止`}
+          title={`正在播放环境音「${ambientSoundLabels[ambientState.active]}」，点击停止`}
           onClick={() => ambientAudio.stop()}>
           <Volume2 className="tool-icon" aria-hidden="true" />
-          <span>{ambientLabels[ambientState.active]}</span>
+          <span>{ambientSoundLabels[ambientState.active]}</span>
         </button>}
         <FocusDaemon timer={workspace.home.timer} disabled={disabled} compact={!home || scrolled} settle={updateHome}
           onComplete={(timer) => {
@@ -701,6 +697,10 @@ export function App() {
         {isPagesDemo && <small className="muted" title="更改只保存在当前浏览器">在线体验版</small>}
         <span aria-live="polite" className="save-status" data-pending={saveStatus !== '已保存'}>{saveStatus}</span>
         <button type="button" className="quiet-button settings-trigger" onClick={() => { setPluginTab('manage'); setSettings('appearance'); }}>设置</button>
+        {platform.isDesktop && <button type="button" className="quiet-button settings-trigger app-exit-button"
+          aria-label="退出应用" title="保存并退出应用" onClick={() => {
+            void platform.closeWindow().catch(() => setToast('退出失败，请重试。'));
+          }}><X className="tool-icon" aria-hidden="true" /></button>}
       </div>
     </header>
     <div className={'shell' + (sidebar ? '' : ' sidebar-hidden')} data-drawer={drawerOpen}>
@@ -814,13 +814,13 @@ export function App() {
               openWeb: platform.isDesktop && !isPagesDemo ? (item) => {
                 setViewer(undefined);
                 setStudioDoc({ kind: 'web', resourceId: item.id, url: item.url, title: item.title });
-                setAiOpen(true);
+                setStudioOpen(true);
               } : undefined,
             }}
             editCourse={() => setForm(course)} saveCourse={saveCourse} showHome={showHome}
             draft={layouts.drafts.get(course.id)} startLayout={() => layouts.begin(course)} editLayout={(widgets) => layouts.edit(course.id, widgets)}
             undoLayout={() => layouts.undo(course.id)} closeLayout={() => layouts.discard(course.id)}
-            openStudio={!isPagesDemo ? () => { setStudioDoc(undefined); setAiOpen(true); } : undefined}
+            openStudio={!isPagesDemo ? () => { setStudioDoc(undefined); setStudioOpen(true); } : undefined}
             canMoveUp={siblingIndex > 0} canMoveDown={siblingIndex < siblings.length - 1}
             shiftCourse={(shift) => {
               const other = siblings[siblingIndex + shift];
@@ -847,7 +847,7 @@ export function App() {
           </section>}
       </main>
     </div>
-    {aiOpen && !isPagesDemo && (
+    {studioOpen && !isPagesDemo && (
       <Suspense fallback={<div className="studio-shell"><p className="studio-doc-empty">正在进入精读画布…</p></div>}>
         <StudyStudio
           course={home ? undefined : course}
@@ -865,7 +865,7 @@ export function App() {
           onAddAnchor={addAnchor}
           onExit={() => {
             studioDirtyNotesRef.current = [];
-            setAiOpen(false);
+            setStudioOpen(false);
           }}
         />
       </Suspense>
@@ -966,7 +966,7 @@ export function App() {
               const target: StudioDocumentRef = { kind: 'markdown', rootId: viewer.rootId, path: viewer.path, title: viewer.title };
               setViewer(undefined);
               setStudioDoc(target);
-              setAiOpen(true);
+              setStudioOpen(true);
             } : undefined}
             close={closeViewer} />
           : <PdfViewer location={viewer} title={viewer.title} lastPage={viewer.initialPage ?? viewingPosition?.page ?? 1}
@@ -977,7 +977,7 @@ export function App() {
               const target: StudioDocumentRef = { kind: 'pdf', rootId: viewer.rootId, path: viewer.path, title: viewer.title, page: viewer.initialPage ?? viewingPosition?.page ?? 1 };
               setViewer(undefined);
               setStudioDoc(target);
-              setAiOpen(true);
+              setStudioOpen(true);
             } : undefined}
             onOpenAnchor={(anchor) => {
               if (roots.length > 0 && !roots.some((root) => root.id === anchor.rootId)) {

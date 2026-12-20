@@ -58,7 +58,7 @@ export type AcquireDataDirectoryLockOptions = {
   port: number;
   appVersion: string;
   schemaVersion: number;
-  /** Optional port to probe for a pre-Stage-1 legacy web server lacking server.lock support. */
+  /** Optional port to probe for a legacy web server lacking server.lock support. */
   legacyProbePort?: number;
   /** Injectable OS process inspector for deterministic PID-reuse testing. */
   inspectProcess?: InspectProcessFn;
@@ -185,7 +185,7 @@ async function readWorkspaceRevision(dataDirectory: string): Promise<string | nu
 }
 
 /**
- * Detects an already-running pre-Stage-1 legacy Q web server (which does not recognize server.lock)
+ * Detects an already-running legacy Q web server (which does not recognize server.lock)
  * serving the exact same dataDirectory on `port`.
  * Uses an instant (<1ms) bind probe so free ports incur near-zero startup latency on Windows.
  */
@@ -208,7 +208,7 @@ export async function probeLegacyWebInstance(
       return { detected: false, port };
     }
 
-    // Confirm it lacks Stage 1's /api/runtime/health endpoint (legacy web backend fingerprint)
+    // The legacy web backend has no /api/runtime/health endpoint.
     const healthRes = await fetch(`${origin}/api/runtime/health`, {
       signal: AbortSignal.timeout(300),
     }).catch(() => null);
@@ -346,7 +346,7 @@ export async function acquireDataDirectoryLock(
 ): Promise<DataDirectoryLockHandle> {
   await mkdir(dataDirectory, { recursive: true });
 
-  // Detect pre-Stage-1 legacy web server lacking server.lock support on the same dataDirectory
+  // Detect legacy web server lacking server.lock support on the same dataDirectory
   if (typeof meta.legacyProbePort === 'number' && meta.legacyProbePort > 0) {
     const legacy = await probeLegacyWebInstance(meta.legacyProbePort, dataDirectory);
     if (legacy.detected) {

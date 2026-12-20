@@ -563,7 +563,6 @@ export default function PdfViewer({
       </> : !loadError && <p role="status">正在加载 PDF…</p>}
     </div>
     {pdf && <ReaderAssistant
-      mode="reader"
       open={assistant}
       close={() => setAssistant(false)}
       courseContext={courseContext}

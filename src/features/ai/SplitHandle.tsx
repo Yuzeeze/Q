@@ -1,8 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { clampSplitWidth } from './splitBounds.ts';
 
-export { clampSplitWidth };
-
 export interface SplitConfig {
   storageKey: string;
   defaultWidth: number;

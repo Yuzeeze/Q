@@ -514,7 +514,6 @@ export default function NoteViewer({
       />
     </div>
     {loaded && <ReaderAssistant
-      mode="reader"
       open={assistant}
       close={() => setAssistant(false)}
       courseContext={courseContext}

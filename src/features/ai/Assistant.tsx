@@ -1,6 +1,5 @@
 import { ReasoningControl, useReasoning } from './ReasoningControl.tsx';
 import { ConversationHistory, useHistoryControls } from './ConversationHistory.tsx';
-import { recordAiTiming } from '../ai/streamTiming.ts';
 import { readChatStream } from './readChatStream.ts';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -77,14 +76,12 @@ function sameAnchor(a: AiAnchor, b: AiAnchor): boolean {
 }
 
 async function generate(chat: Chat, signal: AbortSignal, update: (s: string) => void) {
-  const started = performance.now();
   const response = await fetch('/api/ai/chat', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(chat),
     signal,
   });
-  recordAiTiming('responseHeaders', performance.now() - started);
   if (!response.ok || !response.body) throw Error((await response.json()).message);
   return readChatStream(response.body, update);
 }

@@ -328,12 +328,12 @@ test('PID reuse detection recovers lock when OS reassigns stale PID to a differe
   });
 });
 
-test('new desktop/web detects pre-Stage-1 legacy web server lacking server.lock on same data directory, without false positives', { timeout: 20_000 }, async () => {
+test('new desktop/web detects legacy web server lacking server.lock on same data directory, without false positives', { timeout: 20_000 }, async () => {
   await withTempDir(async (dir) => {
     const store = createStore(dir);
     const snap = await store.load();
 
-    // Simulate pre-Stage-1 legacy Q web server: serves GET /api/workspace (same data dir), NO server.lock, NO /api/runtime/health
+    // Simulate legacy Q web server: serves GET /api/workspace (same data dir), NO server.lock, NO /api/runtime/health
     const legacyServer = createServer((req, res) => {
       if (req.url === '/api/workspace') {
         res.writeHead(200, { 'Content-Type': 'application/json', Connection: 'close' });

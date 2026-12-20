@@ -117,7 +117,7 @@ function prepareWindowsPicker(shutdown: AbortSignal) {
   };
 
   shutdown.addEventListener('abort', () => worker?.stop(), { once: true });
-  return { choose, warmup() { if (supported && !shutdown.aborted) ready(); } };
+  return { choose };
 }
 
 async function identifyObsidian(path: string, note: boolean): Promise<LocalPickerResult> {
@@ -178,7 +178,6 @@ export function createLocalPicker(roots: RootStore, resources: ReturnType<typeof
   }
   return {
     pick,
-    warmup: () => windows?.warmup(),
     close: () => shutdown.abort(),
   };
 }

@@ -2,19 +2,16 @@ import { useCallback, useRef, useState } from 'react';
 import type { Chat, Provider, ReasoningEffort } from '../../../shared/ai.ts';
 import { buildTitlePrompt, deriveCardTitle, type StudioState } from '../../../shared/studio.ts';
 import { message } from '../../services/api.ts';
-import { recordAiTiming } from '../ai/streamTiming.ts';
 import { readChatStream } from '../ai/readChatStream.ts';
 import type { StudioSession, StudioSessionToken } from './studioSession.ts';
 
 async function streamStudioChat(chat: Chat, signal: AbortSignal, onTextSoFar: (full: string) => void): Promise<string> {
-  const started = performance.now();
   const response = await fetch('/api/ai/chat', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(chat),
     signal,
   });
-  recordAiTiming('responseHeaders', performance.now() - started);
   if (!response.ok || !response.body) {
     const errBody = await response.json().catch(() => ({ message: 'AI 请求失败。' }));
     throw new Error(errBody.message || 'AI 请求失败。');

@@ -4,7 +4,6 @@ import { resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import { registerHistory } from './aiHistory.ts';
-import { registerStudio } from './studio.ts';
 import { inspectRasterImage } from './rasterImage.ts';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -50,7 +49,6 @@ export function registerAi(app: FastifyInstance, directory: string, client?: Cha
   const account = client ?? createAccount(directory, url => launch?.(url));
   const root = resolve(directory, 'ai');
   registerHistory(app, root);
-  registerStudio(app, root);
   const file = (provider: Provider) => resolve(root, provider + '.protected');
   const keyFingerprints = new Map<Provider, string>();
   const hashAccount = (provider: Provider, value: string) =>

@@ -12,10 +12,12 @@ contextBridge.exposeInMainWorld('qDesktop', Object.freeze({
   openExternal: (url) => ipcRenderer.invoke('q:open-external', url),
   copyText: (text) => ipcRenderer.invoke('q:copy-text', text),
   getRuntimeInfo: () => ipcRenderer.invoke('q:runtime-info'),
+  closeWindow: () => ipcRenderer.invoke('q:window-close'),
   studyWeb: Object.freeze({
     attach: (payload) => ipcRenderer.invoke('q:study-web-attach', payload),
     updateBounds: (bounds) => ipcRenderer.invoke('q:study-web-bounds', bounds),
     hide: (opts) => ipcRenderer.invoke('q:study-web-hide', opts),
+    frameReady: (id) => ipcRenderer.invoke('q:study-web-frame-ready', id),
     freezeFrame: () => ipcRenderer.invoke('q:study-web-freeze'),
     unfreeze: () => ipcRenderer.invoke('q:study-web-unfreeze'),
     beginCrop: () => ipcRenderer.invoke('q:study-web-begin-crop'),

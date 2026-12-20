@@ -32,7 +32,7 @@ export function exportConfig(workspace: Workspace) {
   downloadJson('learning-workspace.json', workspace);
 }
 
-export function exportMlwPack(workspace: Workspace) {
+function exportMlwPack(workspace: Workspace) {
   const pack: MlwPack = {
     format: 'mlw-pack',
     version: 1,

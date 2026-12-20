@@ -106,7 +106,7 @@ h3 { font-size: .96rem; font-weight: 630; line-height: 1.4; letter-spacing: -.00
 button, input, select, textarea, optgroup, option { font: inherit; }
 optgroup, option { background-color: var(--surface); color: var(--text); }
 ::selection { background: color-mix(in srgb, var(--accent) 24%, transparent); color: inherit; }
-:where(button, .button-like, input, select, textarea) {
+:where(button, input, select, textarea) {
   min-height: 2.35rem;
   padding: .38rem .78rem;
   color: inherit;
@@ -114,7 +114,7 @@ optgroup, option { background-color: var(--surface); color: var(--text); }
   border: 1px solid color-mix(in srgb, var(--border) 88%, var(--control-border) 24%);
   border-radius: var(--radius-sm);
 }
-:where(button, .button-like) {
+:where(button) {
   box-shadow: var(--shadow-control);
 }
 :where(input, select, textarea) {
@@ -145,17 +145,16 @@ input::file-selector-button:hover {
   border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
 }
 input:disabled::file-selector-button { opacity: .5; cursor: default; }
-button, .button-like { cursor: pointer; line-height: 1.4; letter-spacing: -.005em; }
-button, .button-like, .course-nav-course, .jump-results [role='option'] {
+button { cursor: pointer; line-height: 1.4; letter-spacing: -.005em; }
+button, .course-nav-course, .jump-results [role='option'] {
   touch-action: manipulation;
   transition: color var(--motion-fade) var(--ease-out), background-color var(--motion-fade) var(--ease-out),
     border-color var(--motion-fade) var(--ease-out), box-shadow 200ms var(--ease-out);
 }
-:where(button, .button-like):active:enabled:not(.drawer-shade, .habit-day), .course-nav-course:active,
+:where(button):active:enabled:not(.drawer-shade, .habit-day), .course-nav-course:active,
 .jump-results [role='option']:active { box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 34%, transparent), inset 0 1px 3px color-mix(in srgb, var(--text) 8%, transparent); }
 :where(button:not(.habit-day)):hover:enabled,
-:where(.workbench[data-saving='true'], .plugin-widget[data-busy='true'], .plugin-panel[data-busy='true']) :where(button:not(.habit-day)):hover:disabled,
-:where(.button-like):hover {
+:where(.workbench[data-saving='true'], .plugin-widget[data-busy='true'], .plugin-panel[data-busy='true']) :where(button:not(.habit-day)):hover:disabled {
   background: color-mix(in srgb, var(--accent) 8%, var(--surface));
   border-color: color-mix(in srgb, var(--accent) 54%, var(--border));
 }
@@ -1103,6 +1102,8 @@ dialog .panel { margin-bottom: 0; box-shadow: none; background: color-mix(in srg
 .note-editor .cm-editor .cm-activeLine, .note-editor .cm-editor .cm-activeLineGutter { background: var(--accent-soft); }
 .note-editor .cm-editor .cm-content, .note-editor .cm-editor .cm-gutterElement { caret-color: var(--text); }
 .markdown-preview { padding: 14px; overflow-wrap: anywhere; }
+.markdown-preview .markdown-table-scroll { max-width: 100%; overflow-x: auto; }
+.markdown-preview .markdown-table-scroll > table { margin: 0; }
 /* Task-list checkboxes must not inherit the global full-width input rule, or they stretch and force a horizontal scrollbar */
 .markdown-preview input[type="checkbox"],
 .markdown-preview input[type="radio"] { width: auto; min-width: 0; vertical-align: middle; }
@@ -1188,7 +1189,7 @@ dialog .panel { margin-bottom: 0; box-shadow: none; background: color-mix(in srg
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  button, .button-like, .course-nav-course, .jump-results [role='option'], .course-nav-chevron,
+  button, .course-nav-course, .jump-results [role='option'], .course-nav-chevron,
   .sliding-pill, .save-status::before, input::file-selector-button,
   .app-header, .brand-mark i, .sidebar-toggle-icon > svg, .workspace-toast { transition: none; animation: none; }
 }

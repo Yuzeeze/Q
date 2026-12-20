@@ -47,7 +47,7 @@ const CONTEXT_BLOCK_TAGS = new Set([
  * Extracts clean plain text from a rendered Markdown block, replacing KaTeX nodes with their
  * original TeX annotation (`$...$` / `$$...$$`) and skipping MathML/HTML duplicates.
  */
-export function extractCleanBlockText(el: Element): string {
+function extractCleanBlockText(el: Element): string {
   const readAnnotation = (katex: Element) =>
     katex.querySelector('annotation[encoding="application/x-tex"]')?.textContent?.trim() ?? '';
 
@@ -186,8 +186,8 @@ export function StudioNotePane({
   const editorViewRef = useRef<EditorView | null>(null);
   const scrollTopRef = useRef<number>(sessionState?.scrollTop ?? 0);
   const restoredScrollRef = useRef(false);
-  const initialSessionRef = useRef(sessionState);
-  initialSessionRef.current = sessionState;
+  const latestSessionRef = useRef(sessionState);
+  latestSessionRef.current = sessionState;
   const onSessionRef = useRef(onSessionChange);
   onSessionRef.current = onSessionChange;
   const onAnchorOrderChangeRef = useRef(onAnchorOrderChange);
@@ -217,7 +217,7 @@ export function StudioNotePane({
   useEffect(() => {
     let active = true;
     const abort = new AbortController();
-    const saved = initialSessionRef.current;
+    const saved = latestSessionRef.current;
     setError('');
     setFeedback('');
     setConflicted(false);

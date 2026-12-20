@@ -1,7 +1,45 @@
 import { useFrameUpdate } from './useFrameUpdate.ts';
-import { useLayoutEffect, useState, useRef, type CSSProperties, type ReactNode, type RefObject } from 'react';
-import { Sparkles } from 'lucide-react';
+import { useEffect, useLayoutEffect, useState, useRef, type ReactNode, type RefObject } from 'react';
+import { ChevronDown, RotateCcw, Sparkles, Type } from 'lucide-react';
 import type { StudioState } from '../../../shared/studio.ts';
+
+type CanvasMode = 'auto' | 'list' | 'free';
+type AnswerFont = 'system' | 'serif' | 'kai';
+
+interface CanvasPreferences {
+  mode: CanvasMode;
+  fontSize: number;
+  font: AnswerFont;
+  color: string;
+}
+
+const CANVAS_PREFERENCES_KEY = 'q.studio.canvasPreferences.v1';
+const DEFAULT_CANVAS_PREFERENCES: CanvasPreferences = { mode: 'auto', fontSize: 15, font: 'system', color: '' };
+const ANSWER_FONTS: Record<AnswerFont, string> = {
+  system: '"Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif',
+  serif: '"Source Han Serif SC", "Noto Serif CJK SC", "Songti SC", "SimSun", serif',
+  kai: '"KaiTi", "STKaiti", "Kaiti SC", serif',
+};
+const ANSWER_COLORS = ['#292d28', '#4b4036', '#334155', '#55374f'];
+
+function loadCanvasPreferences(): CanvasPreferences {
+  if (typeof window === 'undefined') return { ...DEFAULT_CANVAS_PREFERENCES };
+  try {
+    const raw = window.localStorage.getItem(CANVAS_PREFERENCES_KEY);
+    if (!raw) return { ...DEFAULT_CANVAS_PREFERENCES };
+    const value = JSON.parse(raw) as Record<string, unknown>;
+    return {
+      mode: value.mode === 'list' || value.mode === 'free' ? value.mode : 'auto',
+      fontSize: typeof value.fontSize === 'number' && Number.isFinite(value.fontSize)
+        ? Math.max(12, Math.min(24, Math.round(value.fontSize)))
+        : 15,
+      font: value.font === 'serif' || value.font === 'kai' ? value.font : 'system',
+      color: typeof value.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(value.color) ? value.color : '',
+    };
+  } catch {
+    return { ...DEFAULT_CANVAS_PREFERENCES };
+  }
+}
 
 export function StudioCanvas({ canvasRef, viewport, empty, widestCard, onPan, onCommit, children }: {
   canvasRef: RefObject<HTMLDivElement | null>;
@@ -16,9 +54,50 @@ export function StudioCanvas({ canvasRef, viewport, empty, widestCard, onPan, on
   const panDrag = useRef<{ sx: number; sy: number; vx: number; vy: number; id: number } | null>(null);
 
   const [width, setWidth] = useState(0);
-  const [mode, setMode] = useState<'auto' | 'list' | 'free'>('auto');
-  const [fontSize, setFontSize] = useState(15);
+  const [preferences, setPreferences] = useState<CanvasPreferences>(loadCanvasPreferences);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const settingsRef = useRef<HTMLDivElement>(null);
+  const settingsTriggerRef = useRef<HTMLButtonElement>(null);
+  const { mode, fontSize, font, color } = preferences;
   const stacked = !empty && (mode === 'list' || (mode === 'auto' && width > 0 && width < Math.max(600, widestCard + 48)));
+  const updatePreferences = (patch: Partial<CanvasPreferences>) => {
+    setPreferences((current) => ({ ...current, ...patch }));
+  };
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(CANVAS_PREFERENCES_KEY, JSON.stringify(preferences));
+    } catch {
+      // Settings remain active for this session when storage is unavailable.
+    }
+  }, [preferences]);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.style.setProperty('--studio-answer-size', `${fontSize}px`);
+    root.style.setProperty('--studio-answer-font', ANSWER_FONTS[font]);
+    root.style.setProperty('--studio-answer-color', color || 'var(--text)');
+  }, [fontSize, font, color]);
+
+  useEffect(() => {
+    if (!settingsOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!settingsRef.current?.contains(event.target as Node)) setSettingsOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.stopPropagation();
+      setSettingsOpen(false);
+      settingsTriggerRef.current?.focus();
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [settingsOpen]);
+
   useLayoutEffect(() => {
     const host = canvasRef.current;
     if (!host) return;
@@ -42,7 +121,6 @@ export function StudioCanvas({ canvasRef, viewport, empty, widestCard, onPan, on
     <div
       ref={canvasRef}
       className={stacked ? "studio-canvas is-stacked" : "studio-canvas"}
-      style={{ "--answer-size": fontSize + "px" } as CSSProperties}
       aria-label="AI 思考画布"
       onPointerDown={(event) => {
         if (stacked || event.button !== 0) return;
@@ -97,15 +175,104 @@ export function StudioCanvas({ canvasRef, viewport, empty, widestCard, onPan, on
       )}
 
       {!empty && (
-        <div className="studio-view-tools" role="group" aria-label="右栏显示">
-          <select aria-label="卡片布局" value={mode} onChange={event => setMode(event.target.value as typeof mode)}>
+        <div className={`studio-view-tools ${settingsOpen ? 'is-open' : ''}`} role="group" aria-label="右栏显示">
+          <select
+            aria-label="卡片布局"
+            title="单列模式可拖动卡片底边调整高度；自由画布可拖动卡片边缘调整宽高"
+            value={mode}
+            onChange={event => updatePreferences({ mode: event.target.value as CanvasMode })}
+          >
             <option value="auto">自动 · {stacked ? '单列' : '画布'}</option>
             <option value="list">单列阅读</option>
             <option value="free">自由画布</option>
           </select>
-          <button type="button" aria-label="缩小回答文字" disabled={fontSize <= 13} onClick={() => setFontSize(fontSize - 1)}>A−</button>
-          <button type="button" aria-label="恢复回答字号" title="恢复默认字号" onClick={() => setFontSize(15)}>{fontSize}px</button>
-          <button type="button" aria-label="放大回答文字" disabled={fontSize >= 22} onClick={() => setFontSize(fontSize + 1)}>A+</button>
+          <div className="studio-reading-settings" ref={settingsRef}>
+            <button
+              ref={settingsTriggerRef}
+              type="button"
+              className="studio-reading-trigger"
+              aria-label="回答阅读设置"
+              aria-expanded={settingsOpen}
+              aria-controls="studio-reading-panel"
+              onClick={() => setSettingsOpen((open) => !open)}
+            >
+              <Type size={14} />
+              <span>阅读设置</span>
+              <ChevronDown size={12} />
+            </button>
+            {settingsOpen && (
+              <div className="studio-reading-popover" id="studio-reading-panel" role="dialog" aria-label="回答阅读设置面板">
+                <div className="studio-reading-head">
+                  <div>
+                    <strong>阅读设置</strong>
+                    <span>应用于所有问答卡片</span>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="重置阅读设置"
+                    onClick={() => updatePreferences({ fontSize: 15, font: 'system', color: '' })}
+                  >
+                    <RotateCcw size={12} /> 重置
+                  </button>
+                </div>
+                <div className="studio-reading-field">
+                  <span>字号</span>
+                  <div className="studio-font-stepper" role="group" aria-label="回答字号">
+                    <button type="button" aria-label="缩小回答文字" disabled={fontSize <= 12} onClick={() => updatePreferences({ fontSize: fontSize - 1 })}>A−</button>
+                    <output aria-live="polite">{fontSize}<small>px</small></output>
+                    <button type="button" aria-label="放大回答文字" disabled={fontSize >= 24} onClick={() => updatePreferences({ fontSize: fontSize + 1 })}>A+</button>
+                  </div>
+                </div>
+                <label className="studio-reading-field">
+                  <span>字体</span>
+                  <select aria-label="回答字体" value={font} onChange={event => updatePreferences({ font: event.target.value as AnswerFont })}>
+                    <option value="system">系统黑体</option>
+                    <option value="serif">宋体 / 衬线</option>
+                    <option value="kai">楷体</option>
+                  </select>
+                </label>
+                <div className="studio-reading-field studio-reading-colors">
+                  <span>文字颜色</span>
+                  <div className="studio-color-options" role="group" aria-label="回答文字颜色">
+                    <button
+                      type="button"
+                      className="studio-color-theme"
+                      aria-label="回答文字跟随主题"
+                      aria-pressed={!color}
+                      title="跟随主题"
+                      onClick={() => updatePreferences({ color: '' })}
+                    >Aa</button>
+                    {ANSWER_COLORS.map((value) => (
+                      <button
+                        key={value}
+                        type="button"
+                        className="studio-color-swatch"
+                        style={{ background: value }}
+                        aria-label={`回答文字颜色 ${value}`}
+                        aria-pressed={color.toLowerCase() === value}
+                        title={value}
+                        onClick={() => updatePreferences({ color: value })}
+                      />
+                    ))}
+                    <input
+                      type="color"
+                      aria-label="自定义回答文字颜色"
+                      title="自定义颜色"
+                      value={color || '#292d28'}
+                      onChange={event => updatePreferences({ color: event.target.value })}
+                    />
+                  </div>
+                </div>
+                <div
+                  className="studio-reading-preview"
+                  style={{ fontFamily: ANSWER_FONTS[font], fontSize: `${fontSize}px`, color: color || 'var(--text)' }}
+                >
+                  <strong>Aa</strong>
+                  <span>清晰阅读，专注思考。</span>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       )}
       <div

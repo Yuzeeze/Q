@@ -22,7 +22,7 @@ function electronSpawnEnv(): NodeJS.ProcessEnv {
 }
 
 async function withTempDir(fn: (dir: string) => Promise<void>) {
-  const dir = await mkdtemp(join(tmpdir(), 'mlw-stage2-1-'));
+  const dir = await mkdtemp(join(tmpdir(), 'mlw-web-view-lifecycle-'));
   try {
     await fn(dir);
   } finally {
@@ -30,22 +30,22 @@ async function withTempDir(fn: (dir: string) => Promise<void>) {
   }
 }
 
-test('Strategy C vs A geometric overlap helper only flags real physical intersections', () => {
+test('geometric overlap helper only flags real physical intersections', () => {
   const webRect = { left: 260, top: 96, right: 780, bottom: 860, width: 520, height: 764 };
 
-  // Popover anchored over the right canvas (top-right) does NOT overlap the middle web pane -> Strategy C (no freeze!)
+  // A popover outside the native viewport keeps the live view.
   const rightCanvasPopover = { left: 1020, top: 58, right: 1330, bottom: 380, width: 310, height: 322 };
   assert.equal(rectsOverlap(webRect, rightCanvasPopover), false);
 
-  // Floating menu inside the right canvas does NOT overlap -> Strategy C
+  // A floating menu outside the native viewport does not trigger freezing.
   const rightAskMenu = { left: 820, top: 240, right: 1088, bottom: 480, width: 268, height: 240 };
   assert.equal(rectsOverlap(webRect, rightAskMenu), false);
 
-  // Popover when reader pane is maximized (right edge extends to 1360) DOES overlap -> Strategy A freeze!
+  // A popover intersecting the maximized native viewport requires a frozen frame.
   const maximizedWebRect = { left: 260, top: 96, right: 1360, bottom: 860, width: 1100, height: 764 };
   assert.equal(rectsOverlap(maximizedWebRect, rightCanvasPopover), true);
 
-  // Overlapping modal / QuickJump centered across screen DOES overlap -> Strategy A freeze!
+  // A centered modal intersecting the native viewport also requires a frozen frame.
   const centeredModal = { left: 420, top: 140, right: 960, bottom: 620, width: 540, height: 480 };
   assert.equal(rectsOverlap(webRect, centeredModal), true);
 
@@ -56,7 +56,7 @@ test('Strategy C vs A geometric overlap helper only flags real physical intersec
 
 test('studio encrypted storage refuses to overwrite future/incompatible schema and keeps .bak backup on valid writes', async () => {
   await withTempDir(async (dir) => {
-    const token = 'stage21-test-token';
+    const token = 'web-view-test-token';
     const app = createApp({
       dataDirectory: dir,
       staticDirectory: resolve('dist'),
@@ -154,15 +154,14 @@ test('studio encrypted storage refuses to overwrite future/incompatible schema a
 
 test('Electron studyWebManager enforces security boundaries, max-2 LRU eviction, pause-on-hide, freeze-frame, and releaseAll', { timeout: 90_000 }, async () => {
   await withTempDir(async (dir) => {
-    // Serve three deterministic test pages with an HTML5 <video>-like mock & real <video> element
-    // (Using a generated silent WebM/MP4 is unnecessary when we can embed a tiny valid synthetic video via MediaSource/canvas captureStream!)
+    // Serve deterministic pages with a controllable real video element.
     const fixtureServer = createServer((req, res) => {
       const pathName = new URL(req.url || '/', 'http://127.0.0.1').pathname;
       const pageId = pathName.replace(/^\//, '') || 'video-1';
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', Connection: 'close' });
       res.end(`<!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><title>Stage2.1 ${pageId}</title>
+<head><meta charset="utf-8"><title>Web fixture ${pageId}</title>
 <style>body{margin:0;padding:18px;font-family:system-ui;background:#0f172a;color:#f8fafc}</style>
 </head>
 <body>
@@ -261,8 +260,14 @@ app.whenReady().then(async () => {
   const aReused = await mgr.attach({ key: 'course:webA', url: baseUrl + '/video-A', bounds });
   await wait(400);
 
-  // Freeze frame (Strategy A) -> returns PNG dataUrl and hides view; unfreeze restores
-  const frozenRes = await mgr.freezeFrame();
+  // Freeze returns a PNG data URL and hides the view; unfreeze restores it.
+  const stale = await mgr.freezeFrame(true);
+  await mgr.unfreeze();
+  if (await mgr.frameReady(stale.frameId)) throw new Error('cancelled frame hid the page');
+  const frozenRes = await mgr.freezeFrame(true);
+  if (mgr.getDebugInfo().frozen) throw new Error('page hidden before shell paint');
+  if (await mgr.frameReady(stale.frameId)) throw new Error('old frame replaced new capture');
+  if (!await mgr.frameReady(frozenRes.frameId)) throw new Error('painted frame rejected');
   const debugWhileFrozen = mgr.getDebugInfo();
   await mgr.unfreeze();
   const debugAfterUnfreeze = mgr.getDebugInfo();
@@ -363,7 +368,7 @@ app.whenReady().then(async () => {
       assert.equal(statusAfterHideA.paused, true, 'hide() must pause playing video');
       assert.ok(statusAfterHideA.pauseCount >= 1);
       assert.equal(result.aReusedFlag, true, 're-attaching warm pool entry must reuse without reload');
-      assert.equal(result.frozenHasPng, true, 'Strategy A freezeFrame must produce non-empty PNG dataUrl');
+      assert.equal(result.frozenHasPng, true, 'freezeFrame must produce a non-empty PNG data URL');
       assert.equal((result.debugWhileFrozen as { frozen: boolean }).frozen, true);
       assert.equal((result.debugAfterUnfreeze as { frozen: boolean; visible: boolean }).frozen, false);
       assert.equal((result.debugAfterUnfreeze as { visible: boolean }).visible, true);
@@ -481,7 +486,7 @@ test('StudyStudio preserves Markdown unsaved draft/scroll, PDF page/zoom, canvas
       await page.getByRole('button', { name: '编辑原文' }).click();
       await page.locator('.cm-content').waitFor({ timeout: 5000 });
       await page.locator('.cm-content').click();
-      await page.keyboard.type('STAGE2_1_UNSAVED_DRAFT_MARKER ');
+      await page.keyboard.type('WEB_VIEW_UNSAVED_DRAFT_MARKER ');
       await page.getByRole('button', { name: '阅读视图' }).click();
       await readerScroll.waitFor({ timeout: 5000 });
       await readerScroll.evaluate((el) => {
@@ -495,6 +500,16 @@ test('StudyStudio preserves Markdown unsaved draft/scroll, PDF page/zoom, canvas
       // 2) Switch to PDF -> advance to page 2 -> zoom in (110% -> 125%)
       await page.locator('.studio-sidebar').getByRole('button', { name: /示例教材/ }).click();
       await page.locator('.studio-pdf-pages').getByText('1 / 2').waitFor({ timeout: 10_000 });
+      const pdfStage = page.locator('.pdf-page-stage');
+      await pdfStage.locator('canvas').waitFor();
+      const pdfBox = await pdfStage.boundingBox();
+      assert.ok(pdfBox);
+      await page.getByRole('button', { name: '框选提问', exact: true }).click();
+      await page.locator('.pdf-crop-overlay').waitFor();
+      assert.deepEqual(await pdfStage.boundingBox(), pdfBox);
+      await page.keyboard.press('Escape');
+      await page.locator('.pdf-crop-overlay').waitFor({ state: 'detached' });
+      assert.deepEqual(await pdfStage.boundingBox(), pdfBox);
       await page.getByRole('button', { name: '下一页' }).click();
       await page.locator('.studio-pdf-pages').getByText('2 / 2').waitFor({ timeout: 8000 });
       await page.getByRole('button', { name: '放大', exact: true }).click();
@@ -506,7 +521,7 @@ test('StudyStudio preserves Markdown unsaved draft/scroll, PDF page/zoom, canvas
       // 3) Switch back to Markdown -> unsaved draft & scrollTop must BOTH be preserved!
       await page.locator('.studio-sidebar').getByRole('button', { name: /示例笔记/ }).click();
       await readerScroll.waitFor({ timeout: 8000 });
-      await page.getByText('STAGE2_1_UNSAVED_DRAFT_MARKER').waitFor({ timeout: 5000 });
+      await page.getByText('WEB_VIEW_UNSAVED_DRAFT_MARKER').waitFor({ timeout: 5000 });
       await page.waitForFunction(() => {
         const el = document.querySelector('.studio-reader-scroll');
         return Boolean(el && el.scrollTop >= 350);

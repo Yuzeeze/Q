@@ -1,6 +1,5 @@
 export interface StudioSessionToken {
   readonly courseKey: string;
-  readonly generation: number;
 }
 
 export type StudioSwitchResult = 'switched' | 'unchanged' | 'resumed' | 'superseded';
@@ -16,14 +15,13 @@ interface StudioSwitchHandlers {
  * changes only after its final save has reached disk.
  */
 export function createStudioSession(initialCourseKey: string) {
-  let generation = 0;
   let operation = 0;
-  let current: StudioSessionToken = { courseKey: initialCourseKey, generation };
+  let current: StudioSessionToken = { courseKey: initialCourseKey };
   let switching = false;
   let disposed = false;
 
   const replaceCurrent = (courseKey: string) => {
-    current = { courseKey, generation: ++generation };
+    current = { courseKey };
   };
 
   return {

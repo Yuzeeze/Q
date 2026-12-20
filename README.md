@@ -13,7 +13,7 @@
 
 在弹窗阅读器中仍保留「问 AI」与分栏拖动，支持粘贴/拖放/选择最多 4 张 20 MB 以内 PNG/JPEG/WebP、区域截图、本页截图及最近 15 轮上下文发送。ChatGPT 通过官方页面授权套餐，DeepSeek 与 Gemini 支持独立 API 密钥，均不会自动切换提供方。ChatGPT 本地组件的非商业许可与构建说明见 [SDK 说明](vendor/siwc.md)。
 
-### 桌面 Learning Space（阶段 2）
+### 桌面 Learning Space
 
 Q 桌面端在精读画布中通过隔离的 Electron `WebContentsView` 打开课程网页、YouTube、Bilibili 与官方课程页（最多同时保留 2 个网页实例，按最近使用回收）。视频播放器既可以位于网页主文档，也可以位于跨域 `iframe`（例如 CS50 课程页嵌入的播放器）：
 
@@ -46,14 +46,11 @@ $env:MLW_PORT = '5173'
 npm.cmd start
 ~~~
 
-### 桌面版启动与安全回滚规范
+### 桌面版启动与数据目录互斥
 
-桌面版运行 `npm.cmd run desktop`（或构建后运行 `npm.cmd run desktop:run`），通过 Electron 安全壳承载同一套本地 Fastify 后端与 `data/` 目录。新版桌面端与新版网页端共享唯一写入者锁 `data/server.lock`，禁止同时写入同一数据目录；如异常崩溃残留锁或 PID 被系统复用，下次启动会自动先将 `workspace.json` 备份至 `data/backups/` 再安全接管。
+桌面版运行 `npm.cmd run desktop`（或构建后运行 `npm.cmd run desktop:run`），通过 Electron 安全壳承载同一套本地 Fastify 后端与 `data/` 目录。桌面端与网页端共享唯一写入者锁 `data/server.lock`，禁止同时写入同一数据目录；如异常崩溃残留锁或 PID 被系统复用，下次启动会自动先将 `workspace.json` 备份至 `data/backups/` 再安全接管。
 
-> **回滚至桌面化之前旧分支的安全操作流程（必读）**：桌面化之前的旧分支不认识新版 `data/server.lock`。如果新版桌面版仍在运行而直接切换旧分支并启动旧网页后端，可能产生并发写入风险（尽管新版启动时会主动探测端口 `5173` 上是否已有旧版网页端运行并拒绝冲突启动）。回滚前必须严格按以下顺序操作：
-> 1. 完全关闭桌面版窗口（及任务管理器中确认无残留 Q `electron.exe` / `node.exe` 进程）。
-> 2. 确认 `data/server.lock` 已被自动清理（若未清理，先确认进程已退出，再手动备份 `data/workspace.json` 后移除 `server.lock`）。
-> 3. 再执行 `git checkout <旧分支>` 与 `npm.cmd start`，确保同一时刻仅有一个版本操作 `data/`。
+切换版本或启动方式前必须完全关闭旧实例，并确认没有残留进程操作同一数据目录。不要绕过 `server.lock` 并行启动多个写入者。
 
 ## 使用
 
@@ -91,11 +88,11 @@ npm.cmd start
 ## 验证
 
 ~~~powershell
-npm.cmd run typecheck
 npm.cmd test
-npm.cmd run build
 npm.cmd run test:e2e
 ~~~
+
+`npm test` 会先构建当前源码，再串行运行单元、服务和桌面行为测试，避免使用陈旧 `dist`。Pages 子路径与插件沙箱可分别运行 `npm.cmd run test:e2e:pages` 和 `npm.cmd run test:e2e:plugins`；后者使用有头浏览器。
 
 端到端测试需要本机已安装 Microsoft Edge，通过 Playwright 启动隔离的无头浏览器和临时数据服务。它验证课程与布局隔离、重启后恢复、真实新标签、目录授权、Markdown 原文写入与冲突、PDF 渲染与页码、任务与进度，以及向全新数据目录导入配置。端到端检查会验证桌面协议链接的格式，原生应用启动由 Windows 处理。
 

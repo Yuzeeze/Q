@@ -17,7 +17,7 @@ type QueuedJob = {
 
 const MAX_PENDING_JOBS = 48;
 
-export class PluginCancelledError extends Error {
+class PluginCancelledError extends Error {
   constructor() {
     super('插件任务已被新刷新取代。');
     this.name = 'PluginCancelledError';
