@@ -1,9 +1,45 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { chromium, type Browser } from 'playwright-core';
+import { createApp } from '../server/app.ts';
 import { createDemo } from '../server/demo.ts';
 import type { Workspace } from '../shared/workspace.ts';
 import { createPdfPositionQueue, mergePdfPositions } from '../src/services/pdfPositionQueue.ts';
+
+function createMultiPagePdf(pageCount: number): Buffer {
+  const kids = Array.from({ length: pageCount }, (_, i) => `${3 + i} 0 R`).join(' ');
+  const fontObjId = 3 + pageCount;
+  const pageObjs = Array.from({ length: pageCount }, (_, i) => {
+    const contentObjId = fontObjId + 1 + i;
+    return `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 420 320] /Resources << /Font << /F1 ${fontObjId} 0 R >> >> /Contents ${contentObjId} 0 R >>`;
+  });
+  const contentObjs = Array.from({ length: pageCount }, (_, i) => {
+    const commands = `BT /F1 18 Tf 30 260 Td (PDF Queue E2E Page ${i + 1}) Tj ET\n`;
+    return `<< /Length ${commands.length} >>\nstream\n${commands}endstream`;
+  });
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    `<< /Type /Pages /Kids [${kids}] /Count ${pageCount} >>`,
+    ...pageObjs,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    ...contentObjs,
+  ];
+  let pdf = '%PDF-1.4\n';
+  const offsets: number[] = [];
+  for (const [index, object] of objects.entries()) {
+    offsets.push(pdf.length);
+    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
+  }
+  const xref = pdf.length;
+  pdf += `xref\n0 ${offsets.length + 1}\n0000000000 65535 f \n`;
+  for (const offset of offsets) pdf += `${String(offset).padStart(10, '0')} 00000 n \n`;
+  pdf += `trailer\n<< /Size ${offsets.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(pdf, 'ascii');
+}
 
 function cloneWorkspace(): Workspace {
   return structuredClone(createDemo());
@@ -157,4 +193,126 @@ test('flushForClose cancels pending debounce timer and writes immediately before
   await queue.flushForClose();
   assert.equal(commitCount, 1, 'flushForClose must bypass debounce timer and persist immediately');
   assert.deepEqual(latest.pdfPositions, [{ rootId: 'demo', path: 'notes.pdf', page: 18 }]);
+});
+
+test('E2E: rapid PDF turns in StudyStudio coalesce, q-before-close flushes before shutdown, and 503 failure blocks silent close until retried', { timeout: 90_000 }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'q-pdf-queue-e2e-'));
+  const dataDir = join(dir, 'data');
+  const app = createApp({ dataDirectory: dataDir, staticDirectory: resolve('dist'), deferBackgroundInit: true });
+  let browser: Browser | undefined;
+  try {
+    const address = await app.listen({ host: '127.0.0.1', port: 0 });
+    // Initialize default workspace and demo root, then replace demo PDF with a 6-page PDF
+    await fetch(`${address}/api/workspace`);
+    await fetch(`${address}/api/roots`);
+    await writeFile(join(dataDir, 'examples', '教材示例.pdf'), createMultiPagePdf(6));
+
+    browser = await chromium.launch({ channel: 'msedge', headless: true });
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    page.setDefaultTimeout(15_000);
+    await page.route('**/api/ai/**', route => route.request().url().endsWith('/models')
+      ? route.fulfill({ json: [] })
+      : route.fulfill({ json: { status: 'disconnected' } }));
+
+    let putCount = 0;
+    let failWorkspacePut = false;
+    await page.route('**/api/workspace', async (route) => {
+      if (route.request().method() === 'PUT') {
+        putCount += 1;
+        if (failWorkspacePut) {
+          return route.fulfill({
+            status: 503,
+            contentType: 'application/json',
+            body: JSON.stringify({ error: 'simulated_unavailable', message: '模拟后端暂不可用' }),
+          });
+        }
+      }
+      return route.continue();
+    });
+
+    await page.goto(address);
+    await page.getByRole('heading', { name: '习惯打卡' }).waitFor();
+    await page.getByRole('navigation', { name: '课程列表' }).getByRole('link', { name: '线性代数', exact: true }).click();
+    await page.getByRole('heading', { name: '线性代数', exact: true }).waitFor();
+    await page.getByRole('button', { name: '精读画布', exact: true }).first().click();
+    await page.locator('.studio-shell').waitFor();
+
+    // Switch to the 6-page PDF inside StudyStudio
+    const studio = page.locator('.studio-shell');
+    await studio.getByRole('button', { name: /示例教材/ }).first().click();
+    await page.locator('.studio-pdf-pages', { hasText: '1 / 6' }).waitFor();
+    // Wait for any initial course-navigation save to settle before measuring PDF saves
+    await delay(300);
+    const baselinePuts = putCount;
+
+    // Rapidly turn 4 pages (1 -> 2 -> 3 -> 4 -> 5) well within the 500ms debounce window
+    const nextBtn = page.getByRole('button', { name: '下一页' });
+    for (let i = 0; i < 4; i += 1) {
+      await nextBtn.click();
+    }
+    await page.locator('.studio-pdf-pages', { hasText: '5 / 6' }).waitFor();
+
+    // Immediately trigger Electron's exact q-before-close protocol before debounce timer expires
+    const closeResult1 = await page.evaluate(async () => {
+      const detail: Promise<unknown>[] = [];
+      window.dispatchEvent(new CustomEvent('q-before-close', { detail }));
+      await Promise.all(detail);
+      return { count: detail.length };
+    });
+    assert.ok(closeResult1.count >= 2, 'both workspace and pdfQueue must register q-before-close hooks');
+    assert.equal(putCount - baselinePuts, 1, `4 rapid page turns + immediate close should coalesce into 1 PUT, got ${putCount - baselinePuts}`);
+
+    const afterTurn1 = await fetch(`${address}/api/workspace`).then(r => r.json()) as { workspace: Workspace };
+    assert.deepEqual(
+      afterTurn1.workspace.pdfPositions.filter(p => p.rootId === 'demo' && p.path === '教材示例.pdf'),
+      [{ rootId: 'demo', path: '教材示例.pdf', page: 5 }],
+    );
+
+    // Simulate backend 503 failure: turning page + dispatching q-before-close MUST reject (blocking silent exit)
+    failWorkspacePut = true;
+    await page.getByRole('button', { name: '上一页' }).click();
+    await page.locator('.studio-pdf-pages', { hasText: '4 / 6' }).waitFor();
+
+    const blockedClose = await page.evaluate(async () => {
+      const detail: Promise<unknown>[] = [];
+      window.dispatchEvent(new CustomEvent('q-before-close', { detail }));
+      try {
+        await Promise.all(detail);
+        return { rejected: false, error: '' };
+      } catch (err) {
+        return { rejected: true, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+    assert.equal(blockedClose.rejected, true, 'q-before-close must reject when PDF workspace save fails with 503');
+
+    // Recover backend, exit studio, click retry save, and confirm page 4 is cleanly persisted and close succeeds
+    failWorkspacePut = false;
+    await studio.getByRole('button', { name: /退出精读|返回课程|返回/ }).first().click();
+    await page.getByRole('button', { name: '重试保存' }).click();
+    await page.getByRole('button', { name: '重试保存' }).waitFor({ state: 'detached' });
+
+    const closeAfterRetry = await page.evaluate(async () => {
+      const detail: Promise<unknown>[] = [];
+      window.dispatchEvent(new CustomEvent('q-before-close', { detail }));
+      await Promise.all(detail);
+      return true;
+    });
+    assert.equal(closeAfterRetry, true);
+
+    const afterRecovery = await fetch(`${address}/api/workspace`).then(r => r.json()) as { workspace: Workspace };
+    assert.deepEqual(
+      afterRecovery.workspace.pdfPositions.filter(p => p.rootId === 'demo' && p.path === '教材示例.pdf'),
+      [{ rootId: 'demo', path: '教材示例.pdf', page: 4 }],
+    );
+  } finally {
+    try {
+      if (browser) await browser.close();
+    } finally {
+      try {
+        await app.close();
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    }
+  }
 });
