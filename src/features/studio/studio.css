@@ -1032,6 +1032,15 @@ mark.studio-mark:hover {
   scrollbar-gutter: stable;
 }
 
+.studio-qa-thread > .studio-qa-answer {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 180px;
+}
+
+.studio-qa-thread > .studio-qa-answer.is-streaming {
+  content-visibility: visible;
+}
+
 .studio-qa-hint { color: var(--muted); font-size: 12.5px; margin: 4px 0; }
 
 .studio-qa-user {
