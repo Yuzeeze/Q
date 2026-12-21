@@ -3,7 +3,17 @@ import { useEffect, useMemo, useState, type Dispatch, type SetStateAction, type 
 import { providers, type AiModel, type Account, type Provider } from '../../../shared/ai.ts';
 import { platform } from '../../platform/adapter.ts';
 import { api, isPagesDemo, message, testAiConnection } from '../../services/api.ts';
-import { addCustomModels, loadCustomModels, mergeModels, pickDefaultModel, removeCustomModel } from '../ai/modelPreferences.ts';
+import {
+  addCustomModels,
+  loadCustomModels,
+  loadSelectedModel,
+  loadSelectedProvider,
+  mergeModels,
+  removeCustomModel,
+  resolvePreferredModel,
+  saveSelectedModel,
+  saveSelectedProvider,
+} from '../ai/modelPreferences.ts';
 const providerNames: Record<Provider, string> = {
   chatgpt: 'ChatGPT',
   deepseek: 'DeepSeek',
@@ -16,10 +26,10 @@ const postAi = <T,>(path: string, body: object, signal?: AbortSignal) =>
 
 export function useStudioConnection() {
   // AI provider connection
-  const [provider, setProvider] = useState<Provider>('chatgpt');
+  const [provider, setProviderState] = useState<Provider>(() => loadSelectedProvider());
   const [account, setAccount] = useState<Account>();
   const [models, setModels] = useState<AiModel[]>([]);
-  const [model, setModel] = useState('');
+  const [model, setModelState] = useState('');
   const [apiKeyDraft, setApiKeyDraft] = useState('');
   const [aiStatusMsg, setAiStatusMsg] = useState('');
   const [aiLoading, setAiLoading] = useState(false);
@@ -27,6 +37,20 @@ export function useStudioConnection() {
   const [customModelDraft, setCustomModelDraft] = useState('');
   const [aiTestMsg, setAiTestMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [accountTick, setAccountTick] = useState(0);
+
+  function setProvider(next: Provider) {
+    if (next === provider) return;
+    saveSelectedProvider(next);
+    setProviderState(next);
+    setAccount(undefined);
+    setModels([]);
+    setModelState('');
+  }
+
+  function setModel(next: string) {
+    setModelState(next);
+    if (next) saveSelectedModel(provider, next);
+  }
 
   const gpt = provider === 'chatgpt';
   const connected = account?.status === 'connected';
@@ -54,14 +78,13 @@ export function useStudioConnection() {
           const list = await postAi<AiModel[]>('models', { provider }, stop.signal);
           if (stop.signal.aborted) return;
           const merged = mergeModels(list, loadCustomModels(provider));
+          const preferred = loadSelectedModel(provider);
           setModels(list);
-          setModel((old) =>
-            merged.some((m) => m.slug === old) ? old : pickDefaultModel(merged),
-          );
+          setModelState((old) => resolvePreferredModel(merged, preferred, old));
           setAiStatusMsg('');
         } else {
           setModels([]);
-          setModel('');
+          setModelState('');
         }
       } catch (err) {
         if (!stop.signal.aborted) setAiStatusMsg(message(err));
@@ -94,8 +117,9 @@ export function useStudioConnection() {
         setAiTestMsg({ ok: true, text: `连接成功 · ${result.latencyMs} ms · 发现 ${result.models.length} 个模型` });
       } else {
         const merged = mergeModels(result.models, customModels);
+        const preferred = loadSelectedModel(provider);
         setModels(result.models);
-        setModel((old) => (merged.some((m) => m.slug === old) ? old : pickDefaultModel(merged)));
+        setModelState((old) => resolvePreferredModel(merged, preferred, old));
         setAiTestMsg({ ok: true, text: `连接正常 · ${result.latencyMs} ms · 发现 ${result.models.length} 个模型` });
       }
     } catch (err) {
@@ -113,7 +137,9 @@ export function useStudioConnection() {
     setAiTestMsg(null);
     if (added.length) {
       const merged = mergeModels(models, next);
-      setModel((old) => (old && merged.some((m) => m.slug === old) ? old : added[0]));
+      if (!model || !merged.some((m) => m.slug === model)) {
+        setModel(added[0]);
+      }
     }
   }
 
@@ -121,7 +147,14 @@ export function useStudioConnection() {
     const next = removeCustomModel(provider, id);
     setCustomModels(next);
     const merged = mergeModels(models, next);
-    setModel((old) => (merged.some((m) => m.slug === old) ? old : pickDefaultModel(merged)));
+    const preferred = loadSelectedModel(provider);
+    if (!model || model === id || !merged.some((m) => m.slug === model)) {
+      const fallback = resolvePreferredModel(merged, preferred === id ? '' : preferred);
+      setModelState(fallback);
+      saveSelectedModel(provider, fallback);
+    } else if (preferred === id) {
+      saveSelectedModel(provider, model);
+    }
     setAiTestMsg(null);
   }
 

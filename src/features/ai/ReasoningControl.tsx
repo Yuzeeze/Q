@@ -1,12 +1,13 @@
 import { useState } from 'react';
 import { reasoningEfforts, type AiModel, type Provider, type ReasoningEffort } from '../../../shared/ai.ts';
+import { loadReasoningChoices, saveReasoningChoice, type ReasoningChoiceMap } from './modelPreferences.ts';
 
 const labels: Record<ReasoningEffort, string> = {
   none: '关闭', minimal: '极低', low: '低', medium: '中', high: '高', xhigh: '很高', max: '最高',
 };
 
 export function useReasoning(provider: Provider, model: string, models: AiModel[]) {
-  const [choices, setChoices] = useState<Record<string, string>>({});
+  const [choices, setChoices] = useState<ReasoningChoiceMap>(() => loadReasoningChoices());
   const selected = provider === 'chatgpt' && models.find(item => item.slug === model);
   const advertised = selected ? selected.reasoningEfforts : undefined;
   const levels = selected ? reasoningEfforts.filter(level => !advertised || advertised.includes(level)) : [];
@@ -14,7 +15,7 @@ export function useReasoning(provider: Provider, model: string, models: AiModel[
   return {
     effort, levels, known: advertised !== undefined,
     label: effort ? labels[effort] : '模型默认',
-    choose: (value: string) => setChoices(previous => ({ ...previous, [model]: value })),
+    choose: (value: string) => setChoices(previous => saveReasoningChoice(model, value, previous)),
   };
 }
 

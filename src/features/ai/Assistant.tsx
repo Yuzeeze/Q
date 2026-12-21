@@ -32,9 +32,11 @@ import { api, message, testAiConnection } from '../../services/api.ts';
 import {
   addCustomModels,
   loadCustomModels,
+  loadSelectedModel,
   mergeModels,
-  pickDefaultModel,
   removeCustomModel,
+  resolvePreferredModel,
+  saveSelectedModel,
 } from './modelPreferences.ts';
 import './assistant.css';
 
@@ -271,12 +273,9 @@ function Conversation({
           const list = await post<AiModel[]>('models', { provider }, stop.signal);
           if (stop.signal.aborted) return;
           const merged = mergeModels(list, loadCustomModels(provider));
+          const preferred = loadSelectedModel(provider);
           setModels(list);
-          setModel((old) =>
-            merged.some((m) => m.slug === old)
-              ? old
-              : pickDefaultModel(merged),
-          );
+          setModel((old) => resolvePreferredModel(merged, preferred, old));
           if (!merged.length) setError('账号没有返回可用模型。');
         } else {
           setModels([]);
@@ -526,8 +525,9 @@ function Conversation({
         setTestMessage({ ok: true, text: `连接成功 · ${result.latencyMs} ms · 发现 ${result.models.length} 个模型` });
       } else {
         const merged = mergeModels(result.models, customModels);
+        const preferred = loadSelectedModel(provider);
         setModels(result.models);
-        setModel((old) => (merged.some((m) => m.slug === old) ? old : pickDefaultModel(merged)));
+        setModel((old) => resolvePreferredModel(merged, preferred, old));
         setTestMessage({ ok: true, text: `连接正常 · ${result.latencyMs} ms · 发现 ${result.models.length} 个模型` });
       }
     } catch (e) {
@@ -544,7 +544,10 @@ function Conversation({
     setTestMessage(invalid.length ? { ok: false, text: '已忽略格式无效的模型 ID。' } : null);
     if (added.length) {
       const merged = mergeModels(models, next);
-      setModel((old) => (old && merged.some((m) => m.slug === old) ? old : added[0]));
+      if (!model || !merged.some((m) => m.slug === model)) {
+        setModel(added[0]);
+        saveSelectedModel(provider, added[0]);
+      }
     }
   }
 
@@ -552,7 +555,14 @@ function Conversation({
     const next = removeCustomModel(provider, id);
     setCustomModels(next);
     const merged = mergeModels(models, next);
-    setModel((old) => (merged.some((m) => m.slug === old) ? old : pickDefaultModel(merged)));
+    const preferred = loadSelectedModel(provider);
+    if (!model || model === id || !merged.some((m) => m.slug === model)) {
+      const fallback = resolvePreferredModel(merged, preferred === id ? '' : preferred);
+      setModel(fallback);
+      saveSelectedModel(provider, fallback);
+    } else if (preferred === id) {
+      saveSelectedModel(provider, model);
+    }
     setTestMessage(null);
   }
 
@@ -960,7 +970,15 @@ function Conversation({
           }}
         >
           <div className="q-options">
-            <select aria-label="AI 模型" disabled={busy || loading} value={model} onChange={(e) => setModel(e.target.value)}>
+            <select
+              aria-label="AI 模型"
+              disabled={busy || loading}
+              value={model}
+              onChange={(e) => {
+                setModel(e.target.value);
+                if (e.target.value) saveSelectedModel(provider, e.target.value);
+              }}
+            >
               {!allModels.length && <option value="">{loading ? '正在获取模型' : '模型列表不可用'}</option>}
               {allModels.map((m) => (
                 <option value={m.slug} key={m.slug}>
