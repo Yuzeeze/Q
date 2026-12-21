@@ -1,16 +1,16 @@
 # Q 工作台工程说明
 
-更新：2026-12-20。本文描述当前代码和仍然有效的约束。
+更新：2026-12-21。本文描述当前代码和仍然有效的约束。
 
 ## M0 保存与回退（2026-12-20）
 
-- 日常验收使用生产工作树 `studystudio_web_learning_space`、`stage-2.3-acceptance`、`Documents/Q/data` 和默认 Electron 用户配置。启动前确认正在运行的实例和压测状态。已有压测在启动时复制了当时的 dist，不能将其结果归于后来重建的版本。
+- 当时验收使用生产工作树 `studystudio_web_learning_space`、`stage-2.3-acceptance`、`Documents/Q/data` 和默认 Electron 用户配置。启动前确认正在运行的实例和压测状态。已有压测在启动时复制了当时的 dist，不能将其结果归于后来重建的版本。
 - 工作区保存必须在执行同步校验和空更新前登记正在进行的 Promise。两种 PDF 阅读器均保留编辑保存期间的翻页。某批写入失败时，所有等待中的调用都应得到失败结果，保留每份文档的最新页码供重试。关闭时等待工作区和 PDF 保存完成。超时应报告失败，保留现场供检查，禁止强杀或手工删除锁。
 - 代码回退只撤销本次代码差异并重新构建。不要用旧 data 目录覆盖当前数据，旧备份可能缺少后续课程、卡片和阅读进度。若确需恢复数据，先正常关闭 Q，备份最新数据，核对版本和差异，再取得用户对具体恢复范围的明确确认。不能保证用历史快照恢复会零损失。
 
 ## 当前事实来源
 
-- 实际桌面代码位于 `studystudio_web_learning_space` worktree，分支 `stage-2.3-acceptance`。不要用主检出或其他 worktree 判断当前行为。
+- 2026-12-21 核对时，主检出 `main` 已包含 `stage-2.3-acceptance` 和 `save_model_config`。验收前用 `git worktree list` 核对检出目录，并对照 Electron 进程路径与构建时间。已打开的窗口可能仍在运行旧资源。
 - `npm run desktop` 会先执行类型检查和前端构建，再启动 Electron；已有最新 `dist/` 时使用 `npm run desktop:run`。
 - 当前没有安装包/asar 发布路径。Electron 直接运行 `electron/main.cjs`，加载 `dist/`、`server/` 和 `shared/`。
 - 真实桌面通过 `MLW_DATA_DIR` 指定真实工作区，并使用默认 Electron 用户配置。不要用同一真实数据目录并行启动多个实例。

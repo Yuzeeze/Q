@@ -1,6 +1,30 @@
-# My Learning Workspace
+# Q · My Learning Workspace
 
-在 Windows 11 上运行的个人学习工作台。课程、组件和学习记录保存在本机。默认启动会创建五门演示课程，并生成一份示例笔记和一份两页的示例教材。
+Q 是面向 Windows 11 的本地学习工作台。你可以把课程资料放在一起，阅读 Markdown 和 PDF，针对选中的段落或图表提问，再把回答整理成带原文位置的复习卡片。桌面版还支持在课程网页和视频里定位提问。
+
+## 快速开始
+
+安装 Node.js 24 或更新版本，在项目根目录打开 PowerShell。首次安装依赖后，选择一种启动方式。
+
+```powershell
+npm.cmd ci
+npm.cmd run desktop
+```
+
+如需浏览器版，先退出桌面版，再运行 `npm.cmd start`，打开 [本机工作台](http://127.0.0.1:5173/)。首次启动可用演示课程体验阅读和笔记。使用 AI 前需单独配置提供方，发送的提问和所选材料会交给相应服务处理。
+
+## 代码与数据如何组织
+
+| 功能 | 主要入口 | 数据流 |
+| --- | --- | --- |
+| 课程与工作台 | `src/App.tsx`、`src/services/useWorkspace.ts` | React 管理草稿，Fastify 校验版本，`server/store.ts` 写入工作区 JSON |
+| 精读与问答 | `src/features/studio/`、`src/features/ai/` | 按课程管理卡片与流式回答，通过本机服务连接模型 |
+| 桌面网页 | `src/platform/adapter.ts`、`electron/` | 预加载脚本提供限定的 IPC 接口，主进程管理网页视图 |
+| 共享数据结构 | `shared/` | 前端和本机服务共用类型与校验规则 |
+
+**模型偏好**保存在当前页面来源的 `localStorage` 中。刷新后可恢复服务商、各服务商选中的模型和按模型记录的推理强度。可用模型列表改变时可能回退到默认模型。更换浏览器配置、端口或清除站点数据后，偏好可能需要重新设置。复制工作区 JSON 不会迁移这些偏好。
+
+源码包不含个人学习记录。迁移学习数据请先查看[备份与恢复](#备份与恢复)。开发者可继续阅读[工程说明](docs/ENGINEERING.md)、[插件 SDK](PLUGIN_SDK.md) 和 [AI 组件说明](vendor/siwc.md)。
 
 ## 本机 AI 精读画布（Study Studio）
 
@@ -81,7 +105,7 @@ npm.cmd start
 
 在线版从示例课程开始。课程、任务、首页布局和外观的更改只保存在当前浏览器，可以在设置里下载备份。示例笔记和 PDF 可查看。访问电脑上的资料、自定义插件和实时文章抓取请使用本机完整版。
 
-推送代码到 GitHub 的 `main` 分支后，GitHub Actions 会运行测试、构建体验版，并更新[在线工作台](https://auro-drifter.github.io/my-learning-workspace/)。构建和部署状态可以在 [Actions 页面](https://github.com/Auro-Drifter/my-learning-workspace/actions/workflows/pages.yml)查看。在本机可运行 `npm.cmd run build:pages` 生成独立的 `dist-pages` 目录。
+仓库附带的 [Pages 工作流](.github/workflows/pages.yml) 会在推送到 `main` 时触发。实际发布取决于仓库配置与权限。本机可运行 `npm.cmd run build:pages` 生成独立的 `dist-pages` 目录。
 
 自动部署只上传构建出的体验版。把电脑上的资料和导出的备份放在仓库外，工作台默认的 `data/` 目录由 Git 忽略。GitHub 仓库是公开的，提交代码前可用 `git diff --cached --name-only` 核对暂存文件。
 
