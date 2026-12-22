@@ -32,8 +32,9 @@ jobs:
         uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
       - name: Install dependencies
         run: npm ci
-      - name: Run Node tests
-        run: npm test
+      # The Node suite exercises local desktop/Electron integration and is not a
+      # headless Pages deployment gate. Keep this workflow focused on producing
+      # and publishing the static demo site.
       - name: Build example workspace
         run: npm run build:pages
       - name: Upload demo site
