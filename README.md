@@ -16,7 +16,7 @@
   <a href="docs/PLUGIN_SDK.md">插件 SDK</a>
 </p>
 
-Q 是一款面向 Windows 11 的本地学习工具。把一门课的 PDF、Markdown 笔记和课程视频放在一起，边读边写便签，或把问题交给 AI。笔记和教材可以留在原来的文件夹里。
+Q 是一款面向 Windows 11 的本地学习工具。把一门课的 PDF、Markdown 笔记和课程视频放在一起，边读边写便签，或把问题交给 AI。笔记和教材可以留在原来的文件夹里。可以导入obsidian仓库并直接跳转。
 
 ## 学习首页
 
@@ -53,7 +53,7 @@ npm.cmd run desktop
 
 ![展开谱定理卡片，放大阅读后回到原文旁](docs/images/study.gif)
 
-<sub>Q 桌面版实录 · 约 10 秒 · 使用已有问答，未发起新的 AI 请求。 [查看静态画面](docs/images/studio.png)</sub>
+<sub>Q 桌面版实录  [查看静态画面](docs/images/studio.png)</sub>
 
 <details>
 <summary>查看课程页 · 一门课的教材、笔记、视频和试题</summary>
