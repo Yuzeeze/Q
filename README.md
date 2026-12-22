@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/images/q.png" width="88" alt="Q">
+  <img src="docs/images/q.png" width="68" alt="Q">
 </p>
 
 <h1 align="center">Q · 个人学习工作台</h1>
@@ -7,6 +7,7 @@
 <p align="center">在原文旁提问，复习时回到那一页、那一段，或视频里的那一秒。</p>
 
 <p align="center">
+  <a href="#画布演示">画布演示</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="docs/GUIDE.md">使用指南</a> ·
   <a href="docs/DEVELOPMENT.md">开发指南</a> ·
@@ -15,6 +16,10 @@
 </p>
 
 Q 是一款面向 Windows 11 的本地学习工具。把一门课的 PDF、Markdown 笔记和课程视频放在一起，边读边写便签，或把问题交给 AI。笔记和教材可以留在原来的文件夹里。
+
+[![Q 桌面版精读画布，左侧为章节目录，中间是特征值与特征向量，右侧展开谱定理问答](docs/images/studio.png)](docs/images/studio.png)
+
+<p align="center"><sub>线性代数 · 第六章　｜　左侧切换章节，中间读教材，右侧对照问答。点击图片查看原图。</sub></p>
 
 ## 快速开始
 
@@ -28,6 +33,18 @@ npm.cmd run desktop
 ```
 
 如果只看本地文档，也可以用 `npm.cmd start` 启动浏览器版，打开 [127.0.0.1:5173](http://127.0.0.1:5173/)。切换版本前先退出当前实例，同一数据目录一次只能由一个实例写入。
+
+## 画布演示
+
+读到特征向量时，想回顾实对称矩阵为什么可以正交对角化？展开右侧的「谱定理」卡片，放大查看证明思路，再点「返回画布」。原文仍停在刚才读到的位置。
+
+![展开谱定理卡片，放大阅读后回到原文旁](docs/images/study.gif)
+
+<sub>Q 桌面版实录 · 约 10 秒 · 使用已有问答，未发起新的 AI 请求。 [查看静态画面](docs/images/studio.png)</sub>
+
+| [![首页的习惯打卡与继续学习入口](docs/images/home.png)](docs/images/home.png) | [![线性代数课程的教材、笔记与试题入口](docs/images/course.png)](docs/images/course.png) |
+| :---: | :---: |
+| **首页** · 查看打卡记录，继续上次的课程 | **课程** · 集中打开教材、笔记和试题 |
 
 ## 第一次精读
 
