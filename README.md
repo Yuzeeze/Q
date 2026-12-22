@@ -4,7 +4,7 @@
 
 <h1 align="center">Q · 个人学习工作台</h1>
 
-<p align="center">从首页接着上次的课，在原文旁提问，复习时回到那一页或那一秒。</p>
+<p align="center">从首页承接上次课程，在原文旁随心提问，复习时回到那一页、那一秒。</p>
 
 <p align="center">
   <a href="#学习首页">学习首页</a> ·
